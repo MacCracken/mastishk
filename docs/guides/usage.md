@@ -171,6 +171,10 @@ net.add_synapse(a, b, 1.5, 2.0).unwrap(); // weight=1.5, delay=2ms
 // Enable STDP learning
 net.stdp = Some(StdpRule::default());
 
+// Sustained external drive (current clamp), added to synaptic input each tick.
+// Regular-spiking cells fire tonically from I ≈ 4; ~21 Hz at I = 10.
+net.set_input(a, 10.0).unwrap();
+
 // Simulate 100ms in 0.5ms steps
 for _ in 0..200 {
     net.tick(0.5).unwrap();
@@ -201,6 +205,23 @@ brain.coupling.dmn_hpa_gain = 0.6;            // stronger rumination→stress
 brain.coupling.circuit_gain.k_ne = 0.5;       // stronger NE→circuit modulation
 brain.coupling.region.ne_amygdala_gain = 0.4;  // stronger NE→amygdala amplification
 brain.coupling.max_step_seconds = 1.0;        // internal step for long dt (default 1 s)
+```
+
+## Stress Pacing (HPA Kinetics)
+
+The HPA axis uses physiological timescales by default: an acute stressor
+peaks ~50 min later and clears over ~3 h, and allostatic load ("burnout")
+takes ~10 days of sustained stress to become chronic. For game pacing,
+compress just the slow load timescales:
+
+```rust
+use mastishk::hpa::HpaKinetics;
+
+// A day of chronic stress counts like 24 days; acute responses unchanged.
+brain.hpa.kinetics = HpaKinetics::default().scale_load_timescales(1.0 / 24.0);
+
+// Or tune individual constants:
+brain.hpa.kinetics.cortisol_half_life_s = 1800.0;
 ```
 
 ## Tick Rate and Time Skips

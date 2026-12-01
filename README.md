@@ -15,7 +15,7 @@ Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bod
 | `pharmacology` | Drug profiles with Hill equation, transporters (SERT/DAT/NET), receptor bindings, Bateman PK, partial agonism, releasers, indirect agonism (SSRI 5-HT1A lag), withdrawal/rebound. Presets: fluoxetine, sertraline, diazepam, alprazolam, amphetamine, methylphenidate |
 | `regions` | 10 brain regions: PFC (executive/WM), amygdala (threat/fear), hippocampus (memory), basal ganglia (Go/NoGo/habits), cerebellum (motor/timing), VTA/NAc (wanting/craving), locus coeruleus (NE tonic/phasic), raphe (5-HT source), ACC (conflict monitoring), insula (interoception) |
 | `circuit` | Rate-model neural populations, synaptic propagation, neuromodulatory gain, Hebbian plasticity |
-| `spiking` | Full-fidelity Izhikevich (4 presets) + LIF neurons, SpikingNetwork with STDP, BCM rule. Standalone ms-timescale |
+| `spiking` | Full-fidelity Izhikevich (4 presets) + LIF neurons (refractory), SpikingNetwork with per-synapse spike queues, external input currents, STDP, BCM rule. Standalone ms-timescale |
 | `sleep` | Borbely two-process model, automated ultradian cycle (NREM1-3/REM), stage transitions |
 | `hpa` | CRH->ACTH->cortisol cascade (realistic 5-15min timing), allostatic load, stress sensitization/kindling |
 | `dmn` | DMN/TPN anticorrelation, rumination, meditation suppression |

@@ -34,6 +34,10 @@ pub struct SleepState {
     pub total_sleep: f32,
     /// Number of completed ultradian cycles.
     pub cycles_completed: u32,
+    /// Whether the current NREM2 period is the brief return to NREM2 that
+    /// follows NREM3 (REM comes next), rather than the cycle's opening NREM2.
+    #[serde(default)]
+    pub post_nrem3: bool,
 }
 
 impl Default for SleepState {
@@ -45,6 +49,7 @@ impl Default for SleepState {
             time_in_stage: 0.0,
             total_sleep: 0.0,
             cycles_completed: 0,
+            post_nrem3: false,
         }
     }
 }
@@ -130,6 +135,7 @@ impl SleepState {
             self.time_in_stage = 0.0;
             self.total_sleep = 0.0;
             self.cycles_completed = 0;
+            self.post_nrem3 = false;
             tracing::debug!("sleep onset");
         }
     }
@@ -140,6 +146,7 @@ impl SleepState {
         if self.stage != SleepStage::Wake {
             self.stage = SleepStage::Wake;
             self.time_in_stage = 0.0;
+            self.post_nrem3 = false;
             tracing::debug!(
                 cycles = self.cycles_completed,
                 total_sleep = self.total_sleep,
@@ -151,14 +158,15 @@ impl SleepState {
     /// Advance sleep stage transitions based on time in stage.
     ///
     /// Models the ~90-minute ultradian cycle:
-    /// NREM1 → NREM2 → NREM3 → REM → (cycle complete) → NREM2 → ...
+    /// NREM1 → NREM2 → NREM3 → NREM2 → REM → (cycle complete) → NREM2 → ...
     ///
     /// - **NREM3** length tracks Process S (`adenosine`): slow-wave sleep is
     ///   front-loaded, fades after the third cycle, and rebounds after sleep
     ///   deprivation. Skipped once pressure is low.
     /// - **REM** periods lengthen each cycle (~10 → ~40 min).
-    /// - **NREM2** fills the rest of the 90-minute cycle, including the brief
-    ///   return to NREM2 that usually follows NREM3.
+    /// - **NREM2** opens each cycle and fills the rest of the 90 minutes; a
+    ///   brief (~9 min) return to NREM2 follows NREM3 before REM
+    ///   ([`Self::post_nrem3`]).
     ///
     /// A normal night (adenosine ~0.62 at onset) gives ~17% NREM3, ~25% REM,
     /// ~56% NREM2. Does nothing during Wake.
@@ -182,6 +190,7 @@ impl SleepState {
             if self.stage == SleepStage::Rem {
                 self.cycles_completed += 1;
             }
+            self.post_nrem3 = self.stage == SleepStage::Nrem3 && next == SleepStage::Nrem2;
             tracing::trace!(from = ?self.stage, to = ?next, cycle = self.cycles_completed, "sleep stage transition");
             self.stage = next;
             self.time_in_stage -= duration;
@@ -197,15 +206,21 @@ impl SleepState {
             SleepStage::Nrem1 if self.time_in_stage > NREM1_HOURS => {
                 Some((SleepStage::Nrem2, NREM1_HOURS))
             }
+            // Brief return to NREM2 after NREM3, then REM.
+            SleepStage::Nrem2 if self.post_nrem3 => (self.time_in_stage > RETURN_NREM2_HOURS)
+                .then_some((SleepStage::Rem, RETURN_NREM2_HOURS)),
+            // The cycle's opening NREM2 fills what the other stages leave.
             SleepStage::Nrem2 => {
                 let onset = if self.cycles_completed == 0 {
                     NREM1_HOURS
                 } else {
                     0.0
                 };
-                let nrem2 = (CYCLE_HOURS - nrem3 - rem - onset).max(MIN_NREM2_HOURS);
+                let has_nrem3 = nrem3 > MIN_NREM3_HOURS;
+                let ret = if has_nrem3 { RETURN_NREM2_HOURS } else { 0.0 };
+                let nrem2 = (CYCLE_HOURS - nrem3 - ret - rem - onset).max(MIN_NREM2_HOURS);
                 if self.time_in_stage > nrem2 {
-                    let next = if nrem3 > MIN_NREM3_HOURS {
+                    let next = if has_nrem3 {
                         SleepStage::Nrem3
                     } else {
                         SleepStage::Rem
@@ -215,7 +230,7 @@ impl SleepState {
                     None
                 }
             }
-            SleepStage::Nrem3 if self.time_in_stage > nrem3 => Some((SleepStage::Rem, nrem3)),
+            SleepStage::Nrem3 if self.time_in_stage > nrem3 => Some((SleepStage::Nrem2, nrem3)),
             // Start a new cycle
             SleepStage::Rem if self.time_in_stage > rem => Some((SleepStage::Nrem2, rem)),
             _ => None,
@@ -243,6 +258,8 @@ impl SleepState {
 const CYCLE_HOURS: f32 = 1.5;
 /// NREM1 at sleep onset (hours).
 const NREM1_HOURS: f32 = 0.1;
+/// Return to NREM2 between NREM3 and REM (hours, 9 min).
+const RETURN_NREM2_HOURS: f32 = 0.15;
 /// Shortest NREM2 period per cycle (hours).
 const MIN_NREM2_HOURS: f32 = 0.33;
 /// NREM3 hours per unit of adenosine above the floor.
@@ -474,6 +491,46 @@ mod tests {
         assert!(n3_cycles[3] < 1e-6, "N3 in cycle 4: {}", n3_cycles[3]);
         // REM periods lengthen across the night.
         assert!(rem_cycles[3] > 2.0 * rem_cycles[0], "{rem_cycles:?}");
+    }
+
+    #[test]
+    fn test_nrem3_returns_to_nrem2_before_rem() {
+        let mut s = SleepState {
+            adenosine: 0.62,
+            ..Default::default()
+        };
+        s.fall_asleep();
+        let mut sequence = vec![s.stage];
+        for _ in 0..(4 * 60) {
+            s.tick_adenosine(1.0 / 60.0).unwrap();
+            s.tick_stage_transitions(1.0 / 60.0);
+            if *sequence.last().unwrap() != s.stage {
+                sequence.push(s.stage);
+            }
+        }
+        use SleepStage::*;
+        assert_eq!(&sequence[..6], &[Nrem1, Nrem2, Nrem3, Nrem2, Rem, Nrem2]);
+        // REM is never entered straight from NREM3.
+        assert!(!sequence.windows(2).any(|w| w == [Nrem3, Rem]));
+    }
+
+    #[test]
+    fn test_post_nrem3_flag_resets() {
+        let mut s = SleepState {
+            adenosine: 0.62,
+            ..Default::default()
+        };
+        s.fall_asleep();
+        for _ in 0..(3 * 60) {
+            if s.stage == SleepStage::Nrem2 && s.post_nrem3 {
+                break;
+            }
+            s.tick_adenosine(1.0 / 60.0).unwrap();
+            s.tick_stage_transitions(1.0 / 60.0);
+        }
+        assert!(s.post_nrem3, "never reached the post-NREM3 NREM2");
+        s.wake_up();
+        assert!(!s.post_nrem3);
     }
 
     #[test]

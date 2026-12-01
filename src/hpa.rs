@@ -6,28 +6,124 @@
 use crate::error::{MastishkError, validate_dt};
 use serde::{Deserialize, Serialize};
 
-/// CRH clearance time constant (s).
-const CRH_CLEARANCE_TAU: f32 = 900.0;
-/// Time constant of cortisol feedback suppressing CRH, per unit cortisol × gain (s).
-const CRH_FEEDBACK_TAU: f32 = 900.0;
-/// ACTH time constant (s): plasma half-life ~10 min.
-const ACTH_TAU: f32 = 866.0;
-/// Cortisol plasma half-life (s): ~66 min (Weitzman 1971).
-const CORTISOL_HALF_LIFE: f32 = 3960.0;
-/// Steady-state cortisol excess at saturating adrenal secretion.
-const ADRENAL_GAIN: f32 = 2.5;
-/// ACTH level giving half-maximal adrenal secretion.
-const ADRENAL_HALF_SATURATION: f32 = 0.4;
-/// Pituitary glucocorticoid feedback strength (per unit cortisol excess).
-const PITUITARY_FEEDBACK: f32 = 8.0;
-/// Allostatic load gained per second per unit of cortisol above baseline:
-/// +0.5 sustained for 10 days reaches 1.0.
-const ALLOSTATIC_ACCUMULATION: f32 = 1.0 / (0.5 * 10.0 * 86_400.0);
-/// Allostatic load cleared per second while cortisol is near baseline:
-/// 1.0 clears in 30 days.
-const ALLOSTATIC_RECOVERY: f32 = 1.0 / (30.0 * 86_400.0);
-/// Sensitization (kindling) time constant (s): ~4 days.
-const SENSITIZATION_TAU: f32 = 4.0 * 86_400.0;
+const SECONDS_PER_DAY: f32 = 86_400.0;
+
+/// Rate constants of the HPA cascade and of the slow stress-load processes.
+///
+/// Defaults are physiological. The cascade constants set how a single
+/// stressor plays out over hours; the three `*_days` fields set how chronic
+/// stress accumulates over days to weeks. A game that wants burnout within a
+/// play session can shorten the latter with
+/// [`scale_load_timescales`](Self::scale_load_timescales).
+///
+/// A non-positive or NaN time constant (`*_tau_s`, `cortisol_half_life_s`)
+/// means "instant". A non-positive or non-finite `*_days` value disables
+/// that process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HpaKinetics {
+    /// CRH first-order clearance time constant (s). Default 900 (15 min).
+    pub crh_clearance_tau_s: f32,
+    /// Cortisol → CRH negative-feedback time constant per unit
+    /// `cortisol × feedback_gain` (s). Default 900.
+    pub crh_feedback_tau_s: f32,
+    /// ACTH time constant (s). Default 866 (plasma half-life ~10 min).
+    pub acth_tau_s: f32,
+    /// Cortisol plasma half-life (s). Default 3960 (~66 min; Weitzman 1971).
+    pub cortisol_half_life_s: f32,
+    /// Steady-state cortisol excess at saturating adrenal secretion.
+    /// Default 2.5.
+    pub adrenal_gain: f32,
+    /// ACTH level giving half-maximal adrenal secretion. Default 0.4.
+    pub adrenal_half_saturation: f32,
+    /// Pituitary glucocorticoid feedback per unit cortisol excess. Default 8.
+    pub pituitary_feedback: f32,
+    /// Days of +0.5 cortisol excess for allostatic load to reach 1.0
+    /// (`is_chronic`). Default 10 (McEwen 1998).
+    pub allostatic_days_to_chronic: f32,
+    /// Days for allostatic load to clear from 1.0 to 0 while cortisol is near
+    /// baseline. Default 30.
+    pub allostatic_recovery_days: f32,
+    /// Sensitization (kindling) time constant (days). Default 4.
+    pub sensitization_tau_days: f32,
+}
+
+impl Default for HpaKinetics {
+    fn default() -> Self {
+        Self {
+            crh_clearance_tau_s: 900.0,
+            crh_feedback_tau_s: 900.0,
+            acth_tau_s: 866.0,
+            cortisol_half_life_s: 3960.0,
+            adrenal_gain: 2.5,
+            adrenal_half_saturation: 0.4,
+            pituitary_feedback: 8.0,
+            allostatic_days_to_chronic: 10.0,
+            allostatic_recovery_days: 30.0,
+            sensitization_tau_days: 4.0,
+        }
+    }
+}
+
+impl HpaKinetics {
+    /// Multiply the three slow stress-load timescales (allostatic build-up,
+    /// allostatic recovery, sensitization) by `factor`, leaving the acute
+    /// cascade unchanged. `factor = 1.0 / 24.0` makes a day of chronic stress
+    /// count like the default 24 days. Non-positive or non-finite factors are
+    /// ignored.
+    #[must_use]
+    pub fn scale_load_timescales(mut self, factor: f32) -> Self {
+        if factor.is_finite() && factor > 0.0 {
+            self.allostatic_days_to_chronic *= factor;
+            self.allostatic_recovery_days *= factor;
+            self.sensitization_tau_days *= factor;
+        }
+        self
+    }
+
+    /// Allostatic load gained per second per unit of cortisol excess.
+    #[inline]
+    fn allostatic_accumulation_rate(&self) -> f32 {
+        per_second(0.5 * self.allostatic_days_to_chronic * SECONDS_PER_DAY)
+    }
+
+    /// Allostatic load cleared per second near baseline.
+    #[inline]
+    fn allostatic_recovery_rate(&self) -> f32 {
+        per_second(self.allostatic_recovery_days * SECONDS_PER_DAY)
+    }
+}
+
+/// `1 / duration`, or 0 (process disabled) for a non-positive or non-finite
+/// duration.
+#[inline]
+fn per_second(duration_s: f32) -> f32 {
+    if duration_s.is_finite() && duration_s > 0.0 {
+        1.0 / duration_s
+    } else {
+        0.0
+    }
+}
+
+/// `1/τ` as a rate: 0 for an infinite τ, `+∞` ("instant") for a
+/// non-positive or NaN τ.
+#[inline]
+fn rate(tau: f32) -> f32 {
+    if tau > 0.0 { 1.0 / tau } else { f32::INFINITY }
+}
+
+/// `e^(−dt/τ)`: 1 when no time elapses (`dt ≤ 0`) or τ is infinite;
+/// 0 ("instant") for a non-positive or NaN τ.
+#[inline]
+fn decay(dt: f32, tau: f32) -> f32 {
+    if dt <= 0.0 {
+        1.0
+    } else if tau > 0.0 {
+        (-dt / tau).exp()
+    } else {
+        0.0
+    }
+}
 
 /// HPA axis state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +145,9 @@ pub struct HpaState {
     /// Driven by allostatic_load accumulation.
     #[serde(default)]
     pub sensitization: f32,
+    /// Rate constants (physiological defaults; tunable per consumer).
+    #[serde(default)]
+    pub kinetics: HpaKinetics,
 }
 
 impl Default for HpaState {
@@ -61,6 +160,7 @@ impl Default for HpaState {
             allostatic_load: 0.0,
             feedback_gain: 0.5,
             sensitization: 0.0,
+            kinetics: HpaKinetics::default(),
         }
     }
 }
@@ -97,45 +197,57 @@ impl HpaState {
             allostatic_load = self.allostatic_load,
             "ticking HPA axis"
         );
-        // CRH: first-order clearance plus cortisol negative feedback.
-        let fb_rate = self.cortisol * self.feedback_gain / CRH_FEEDBACK_TAU;
-        self.crh *= (-(1.0 / CRH_CLEARANCE_TAU + fb_rate) * dt).exp();
-        self.crh = self.crh.clamp(0.0, 1.0);
+        if dt == 0.0 {
+            // Every update below is a no-op for zero elapsed time.
+            return Ok(());
+        }
+        let k = &self.kinetics;
+
+        // CRH: first-order clearance plus cortisol negative feedback, as one
+        // combined rate (one exp).
+        let drive = self.cortisol * self.feedback_gain;
+        let feedback_rate = if drive > 0.0 {
+            drive * rate(k.crh_feedback_tau_s)
+        } else {
+            0.0
+        };
+        let crh_rate = rate(k.crh_clearance_tau_s) + feedback_rate;
+        self.crh = (self.crh * (-crh_rate * dt).exp()).clamp(0.0, 1.0);
 
         // CRH → ACTH, with fast glucocorticoid feedback at the pituitary
-        // bounding ACTH under sustained drive. ACTH half-life ~10 min.
+        // bounding ACTH under sustained drive.
         let excess = (self.cortisol - self.cortisol_baseline).max(0.0);
-        let acth_target = (self.crh * 1.67).min(1.0) / (1.0 + PITUITARY_FEEDBACK * excess);
-        let acth_alpha = 1.0 - (-dt / ACTH_TAU).exp();
-        self.acth += (acth_target - self.acth) * acth_alpha;
-        self.acth = self.acth.clamp(0.0, 1.0);
+        let acth_target = (self.crh * 1.67).min(1.0) / (1.0 + k.pituitary_feedback * excess);
+        let acth_keep = decay(dt, k.acth_tau_s);
+        self.acth = (acth_target + (self.acth - acth_target) * acth_keep).clamp(0.0, 1.0);
 
         // ACTH → cortisol: saturating adrenal secretion against first-order
-        // elimination toward the circadian baseline (half-life ~66 min;
-        // Weitzman 1971). Solved exactly with ACTH held over the step.
-        let k_el = core::f32::consts::LN_2 / CORTISOL_HALF_LIFE;
-        let secretion = self.acth / (self.acth + ADRENAL_HALF_SATURATION);
-        let cort_target = self.cortisol_baseline + ADRENAL_GAIN * secretion;
-        self.cortisol = cort_target + (self.cortisol - cort_target) * (-k_el * dt).exp();
-        self.cortisol = self.cortisol.clamp(0.0, 1.0);
+        // elimination toward the circadian baseline. Solved exactly with ACTH
+        // held over the step.
+        let half_sat = k.adrenal_half_saturation.max(f32::EPSILON);
+        let secretion = self.acth / (self.acth + half_sat);
+        let cort_target = self.cortisol_baseline + k.adrenal_gain * secretion;
+        let cort_keep = decay(dt, k.cortisol_half_life_s / core::f32::consts::LN_2);
+        self.cortisol = (cort_target + (self.cortisol - cort_target) * cort_keep).clamp(0.0, 1.0);
 
-        // Allostatic load accumulates slowly while cortisol is elevated:
-        // about 10 days at +0.5 above baseline reaches 1.0 (McEwen 1998).
+        // Allostatic load accumulates slowly while cortisol is elevated
+        // (default: 10 days at +0.5 above baseline reaches 1.0; McEwen 1998).
         if self.cortisol > self.cortisol_baseline + 0.1 {
             self.allostatic_load +=
-                (self.cortisol - self.cortisol_baseline) * ALLOSTATIC_ACCUMULATION * dt;
+                (self.cortisol - self.cortisol_baseline) * k.allostatic_accumulation_rate() * dt;
         }
-        // Slow recovery when cortisol is low: 1.0 clears in about 30 days.
+        // Slow recovery when cortisol is low (default: 1.0 clears in 30 days).
         if self.cortisol < self.cortisol_baseline + 0.05 {
-            self.allostatic_load = (self.allostatic_load - ALLOSTATIC_RECOVERY * dt).max(0.0);
+            self.allostatic_load =
+                (self.allostatic_load - k.allostatic_recovery_rate() * dt).max(0.0);
         }
 
         // Stress sensitization driven by allostatic load (Post 1992 kindling)
         // High load → increased sensitization, low load → slow recovery
         let sens_target = (self.allostatic_load / 3.0).min(1.0);
-        let sens_alpha = 1.0 - (-dt / SENSITIZATION_TAU).exp();
-        self.sensitization += (sens_target - self.sensitization) * sens_alpha;
-        self.sensitization = self.sensitization.clamp(0.0, 1.0);
+        let sens_keep = decay(dt, k.sensitization_tau_days * SECONDS_PER_DAY);
+        self.sensitization =
+            (sens_target + (self.sensitization - sens_target) * sens_keep).clamp(0.0, 1.0);
 
         Ok(())
     }
@@ -293,6 +405,104 @@ mod tests {
         }
         assert!(h.is_chronic(), "load {}", h.allostatic_load);
         assert!(h.sensitization > 0.2, "sensitization {}", h.sensitization);
+    }
+
+    #[test]
+    fn test_default_kinetics_match_documented_values() {
+        let k = HpaKinetics::default();
+        assert!((k.cortisol_half_life_s - 3960.0).abs() < f32::EPSILON);
+        assert!((k.allostatic_days_to_chronic - 10.0).abs() < f32::EPSILON);
+        // 10 days at +0.5 reaches exactly 1.0.
+        let load = 0.5 * k.allostatic_accumulation_rate() * 10.0 * SECONDS_PER_DAY;
+        assert!((load - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_scaled_load_timescales_for_games() {
+        let fast = |h: &mut HpaState| {
+            h.kinetics = HpaKinetics::default().scale_load_timescales(1.0 / 24.0);
+        };
+        let mut h = HpaState::default();
+        fast(&mut h);
+        // ~14 hours of sustained stress now reaches what took two weeks.
+        for _ in 0..(14 * 60) {
+            h.stress(0.3);
+            h.tick(60.0).unwrap();
+        }
+        assert!(h.is_chronic(), "load {}", h.allostatic_load);
+        // The acute cascade is unchanged by the scaling.
+        let scaled = HpaKinetics::default().scale_load_timescales(0.01);
+        assert!((scaled.cortisol_half_life_s - 3960.0).abs() < f32::EPSILON);
+        // Invalid factors are ignored.
+        assert_eq!(
+            HpaKinetics::default().scale_load_timescales(-1.0),
+            HpaKinetics::default()
+        );
+    }
+
+    #[test]
+    fn test_degenerate_kinetics_stay_finite() {
+        let mut h = HpaState {
+            kinetics: HpaKinetics {
+                crh_clearance_tau_s: 0.0,
+                acth_tau_s: -1.0,
+                cortisol_half_life_s: f32::NAN,
+                adrenal_half_saturation: 0.0,
+                allostatic_days_to_chronic: 0.0,
+                allostatic_recovery_days: f32::INFINITY,
+                sensitization_tau_days: -3.0,
+                ..HpaKinetics::default()
+            },
+            ..HpaState::default()
+        };
+        h.stress(1.0);
+        for dt in [0.0, 1.0, 3600.0] {
+            h.tick(dt).unwrap();
+            for v in [
+                h.crh,
+                h.acth,
+                h.cortisol,
+                h.allostatic_load,
+                h.sensitization,
+            ] {
+                assert!(v.is_finite(), "dt={dt}: {h:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_decay_helper() {
+        assert!((decay(0.0, -1.0) - 1.0).abs() < f32::EPSILON); // no time, no change
+        assert!(decay(1.0, 0.0).abs() < f32::EPSILON); // instant
+        assert!((decay(1.0, f32::INFINITY) - 1.0).abs() < f32::EPSILON);
+        assert!((decay(900.0, 900.0) - (-1.0_f32).exp()).abs() < 1e-6);
+        // Zero feedback gain must not wipe CRH even with an "instant" τ.
+        let mut h = HpaState {
+            feedback_gain: 0.0,
+            kinetics: HpaKinetics {
+                crh_feedback_tau_s: 0.0,
+                ..HpaKinetics::default()
+            },
+            ..HpaState::default()
+        };
+        h.stress(1.0);
+        let crh = h.crh;
+        h.tick(1.0).unwrap();
+        assert!(h.crh > 0.99 * crh);
+    }
+
+    #[test]
+    fn test_old_save_gets_default_kinetics() {
+        let json = r#"{"crh":0.1,"acth":0.1,"cortisol":0.2,"cortisol_baseline":0.2,
+            "allostatic_load":0.0,"feedback_gain":0.5,"sensitization":0.0}"#;
+        let h: HpaState = serde_json::from_str(json).unwrap();
+        assert_eq!(h.kinetics, HpaKinetics::default());
+        // Partially specified kinetics fill the rest from defaults.
+        let json = r#"{"crh":0.1,"acth":0.1,"cortisol":0.2,"cortisol_baseline":0.2,
+            "allostatic_load":0.0,"feedback_gain":0.5,"kinetics":{"acth_tau_s":600.0}}"#;
+        let h: HpaState = serde_json::from_str(json).unwrap();
+        assert!((h.kinetics.acth_tau_s - 600.0).abs() < f32::EPSILON);
+        assert!((h.kinetics.cortisol_half_life_s - 3960.0).abs() < f32::EPSILON);
     }
 
     #[test]

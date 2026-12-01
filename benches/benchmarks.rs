@@ -254,6 +254,46 @@ fn bench_spiking(c: &mut Criterion) {
     });
 }
 
+/// The 100-neuron network from `bench_spiking`, held active by external input
+/// currents (~22 Hz per neuron, ~1.1 spikes per 0.5 ms tick at steady state),
+/// so spike queueing, delivery and STDP are measured under load.
+fn bench_spiking_active(c: &mut Criterion) {
+    let mut net = SpikingNetwork::new();
+    let mut drive = Vec::with_capacity(100);
+    for i in 0..100 {
+        let (neuron, current) = if i % 5 == 0 {
+            (
+                SpikingNeuron::Izhikevich(IzhikevichNeuron::fast_spiking()),
+                5.0,
+            )
+        } else if i % 2 == 0 {
+            (
+                SpikingNeuron::Izhikevich(IzhikevichNeuron::regular_spiking()),
+                6.0,
+            )
+        } else {
+            (SpikingNeuron::Lif(LifNeuron::default_params()), 1.1)
+        };
+        net.add_neuron(neuron);
+        drive.push(current);
+    }
+    for i in 0..100 {
+        for k in [1, 13, 37] {
+            let w = if i % 5 == 0 { -2.0 } else { 3.0 };
+            net.add_synapse(i, (i + k) % 100, w, 1.0).unwrap();
+        }
+    }
+    net.stdp = Some(StdpRule::default());
+    net.set_inputs(&drive).unwrap();
+    // Settle activity and STDP weights (25 s simulated).
+    for _ in 0..50_000 {
+        net.tick(0.5).unwrap();
+    }
+    c.bench_function("spiking_network_100n_active_tick_0_5ms", |b| {
+        b.iter(|| net.tick(black_box(0.5)).unwrap())
+    });
+}
+
 criterion_group!(
     benches,
     bench_neurotransmitter_tick,
@@ -265,6 +305,7 @@ criterion_group!(
     bench_inplace,
     bench_pharmacology,
     bench_circuit_32,
-    bench_spiking
+    bench_spiking,
+    bench_spiking_active
 );
 criterion_main!(benches);

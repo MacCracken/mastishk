@@ -1,6 +1,6 @@
 # Development Roadmap
 
-> **Status**: Released | **Current**: 1.2.1
+> **Status**: Released | **Current**: 1.3.0
 
 ## Accuracy Follow-ups (P(-1) audit, 2026-11-20)
 
@@ -29,18 +29,22 @@ CHANGELOG for numbers and citations.
       ~6–8 h, resolved within 2–3 days.
 - [x] **Spiking event queue + f64 clock** (1.2.1) — every spike is delivered;
       no precision loss over long runs.
-- [ ] **LIF refractory period** — needs new public `LifNeuron` fields; held
-      for a minor release.
-- [ ] **NREM2 return after NREM3** — the cycle runs NREM2 → NREM3 → REM; telling
-      the post-N3 NREM2 apart needs a new `SleepState` field (minor release).
+- [x] **LIF refractory period** (1.3.0) — `LifNeuron::refractory_ms`, default 2 ms.
+- [x] **NREM2 return after NREM3** (1.3.0) — `SleepState::post_nrem3`; cycles
+      run NREM2 → NREM3 → NREM2 → REM.
 - [ ] **Exact region couplings** — couplings apply drive and relaxation as
       separate exponential updates; a combined exact update per coupling would
       make `BrainState` sub-stepping unnecessary (performance only; accuracy is
       already handled by sub-stepping).
-- [ ] **Allostatic/HPA tunables** — rates are documented constants; consumers
-      wanting game-paced burnout cannot yet tune them without a new field.
+- [x] **Allostatic/HPA tunables** (1.3.0) — `HpaState::kinetics`
+      (`HpaKinetics`), with `scale_load_timescales` for game pacing.
 
 ## Backlog
+
+### Simulation API
+
+- [x] `SpikingNetwork` external input currents (1.3.0) and an active-network
+      benchmark (`spiking_network_100n_active_tick_0_5ms`).
 
 ### AI Integration
 

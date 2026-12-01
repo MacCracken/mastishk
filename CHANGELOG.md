@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-01
+
+Completes the 1.2.0 accuracy follow-ups that needed new public fields.
+
+### Breaking
+
+New public fields, all `#[serde(default)]`, so saved states load unchanged:
+
+- `LifNeuron::refractory_ms` (default 2.0) and
+  `LifNeuron::refractory_remaining_ms`.
+- `SleepState::post_nrem3`.
+- `HpaState::kinetics` (new `HpaKinetics` struct).
+
+**Migration:** code that builds these structs with exhaustive struct
+literals must add the fields. Build from `LifNeuron::default_params()` /
+`Default::default()` with `..` instead:
+`LifNeuron { tau_m: 20.0, ..LifNeuron::default_params() }`. To keep the
+pre-1.3 LIF behavior, set `refractory_ms: 0.0`.
+
+### Added
+
+- **spiking** — absolute refractory period for `LifNeuron`: after a spike
+  the membrane is held at `v_reset` and input is ignored for `refractory_ms`.
+  This caps the rate at `1000 / refractory_ms` Hz. A step that ends the
+  refractory period mid-way integrates only the remainder. Old saves get the
+  2 ms default.
+- **sleep** — explicit return to NREM2 after NREM3: cycles run
+  NREM2 → NREM3 → NREM2 (~9 min) → REM, tracked by `SleepState::post_nrem3`.
+  The opening NREM2 shortens to match, so stage proportions are unchanged
+  (~17% NREM3, ~25% REM on a normal night). REM is never entered directly
+  from NREM3.
+- **hpa** — `HpaKinetics` exposes the cascade constants (CRH clearance and
+  feedback, ACTH, cortisol half-life, adrenal gain and saturation, pituitary
+  feedback) and the slow stress-load timescales
+  (`allostatic_days_to_chronic`, `allostatic_recovery_days`,
+  `sensitization_tau_days`). Defaults equal the 1.2.1 constants.
+  `HpaKinetics::scale_load_timescales(factor)` compresses only the load
+  timescales, e.g. `1.0 / 24.0` makes a day of chronic stress count like
+  24. A non-positive time constant means "instant"; a non-positive `*_days`
+  disables that process. Partially specified `kinetics` in JSON fill the rest
+  from defaults.
+- **spiking** — external input currents for `SpikingNetwork`:
+  `set_input(neuron, current)`, `set_inputs(&[f32])`, `input(neuron)` and
+  `clear_inputs()`. A sustained current (current clamp) is added to each
+  neuron's synaptic input every tick until changed. Previously neurons could
+  only be driven through synapses. Units match synaptic input: a
+  regular-spiking Izhikevich cell fires from `I ≈ 4` (~7 Hz) and at ~21 Hz at
+  `I = 10`; the default LIF neuron fires above `I = 1.0` (~29 Hz at 1.2).
+  Out-of-range neurons and non-finite currents are rejected, inputs are
+  serialized, and old saves load with no inputs.
+- **benches** — `spiking_network_100n_active_tick_0_5ms`: the 100-neuron
+  network held active by external drive (~22 Hz per neuron, ~1.1 spikes per
+  tick), so queueing, delivery and STDP are measured under load. The
+  existing spiking bench falls silent at steady state.
+- 17 regression tests (refractory rate cap and step splitting, old-save
+  defaults, NREM3 → NREM2 → REM sequence, flag reset, default kinetics,
+  game-paced load, degenerate kinetics, decay helper, partial JSON, input
+  drive and rates, input/synapse summation, input validation, serde, driven
+  network stays active): 282 unit + 36 integration with default features.
+
+### Performance
+
+1.2.1 code vs 1.3.0 code, identical bench definitions. The final
+measurement ran while other builds were loading the machine, so it
+interleaves 1.2.1 and 1.3.0 per benchmark over two rounds and takes the best
+median of each. It agrees with a clean back-to-back run taken before the
+input API landed. Everything not listed moved within noise (±4%).
+
+| Benchmark | 1.2.1 | 1.3.0 | Δ |
+|---|---|---|---|
+| `hpa_tick` | 27.5 ns | 30.5 ns | +11% |
+| `spiking_network_100n_300syn_tick_0_5ms` | 321.1 ns | 337.4 ns | +5% |
+| `spiking_network_100n_active_tick_0_5ms` | — | ~876 ns | new |
+
+- `hpa_tick`: tunable kinetics turn compile-time constants into runtime
+  divisions (~3 ns per tick, < 1% of a brain tick). CRH clearance and
+  feedback share one `exp`, and `dt = 0` returns early. Before those two
+  changes the cost was +21%.
+- Spiking (idle network): the refractory check runs on every LIF step
+  (~0.5 ns per neuron). The external-input buffer adds nothing measurable.
+- The active-network figure is an upper bound measured under load; record a
+  clean baseline with `make bench` on an idle machine. `bench-history.csv`
+  has no 1.3.0 row yet for the same reason.
+
 ## [1.2.1] - 2026-12-01
 
 Accuracy follow-ups from the 1.2.0 domain review. Every item below changes

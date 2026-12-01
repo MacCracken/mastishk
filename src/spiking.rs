@@ -156,7 +156,7 @@ impl IzhikevichNeuron {
 ///
 /// ```text
 /// tau_m * dv/dt = -(v - v_rest) + r_m * I
-/// if v >= v_thresh: spike, v = v_reset
+/// if v >= v_thresh: spike, v = v_reset, then held for refractory_ms
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LifNeuron {
@@ -172,6 +172,18 @@ pub struct LifNeuron {
     pub tau_m: f32,
     /// Membrane resistance (MOhm). Scales input current to voltage.
     pub r_m: f32,
+    /// Absolute refractory period after a spike (ms). Typically 1–5; during
+    /// it the membrane is held at `v_reset` and input is ignored, which caps
+    /// the firing rate at `1000 / refractory_ms` Hz.
+    #[serde(default = "default_refractory_ms")]
+    pub refractory_ms: f32,
+    /// Refractory time still to run (ms). State, not a parameter.
+    #[serde(default)]
+    pub refractory_remaining_ms: f32,
+}
+
+fn default_refractory_ms() -> f32 {
+    2.0
 }
 
 impl LifNeuron {
@@ -185,6 +197,8 @@ impl LifNeuron {
             v_reset: -70.0,
             tau_m: 15.0,
             r_m: 10.0,
+            refractory_ms: default_refractory_ms(),
+            refractory_remaining_ms: 0.0,
         }
     }
 
@@ -194,16 +208,35 @@ impl LifNeuron {
     /// solved exactly (`v∞ + (v − v∞)·e^(−dt/τm)`, with `v∞ = v_rest + r_m·I`),
     /// so it is stable for any `dt_ms`; forward Euler diverges once
     /// `dt_ms > 2·tau_m`. A non-finite or non-positive `dt_ms` is a no-op.
+    ///
+    /// After a spike the neuron is refractory for `refractory_ms`: the
+    /// membrane stays at `v_reset` and input is ignored. If the refractory
+    /// period ends within a step, only the rest of the step is integrated.
     #[inline]
     pub fn tick(&mut self, input: f32, dt_ms: f32) -> bool {
         if !(dt_ms.is_finite() && dt_ms > 0.0) {
             return false;
         }
+        let mut dt = dt_ms;
+        if self.refractory_remaining_ms > 0.0 {
+            self.v = self.v_reset;
+            if dt <= self.refractory_remaining_ms {
+                self.refractory_remaining_ms -= dt;
+                return false;
+            }
+            dt -= self.refractory_remaining_ms;
+            self.refractory_remaining_ms = 0.0;
+        }
         let tau = self.tau_m.max(f32::EPSILON);
         let v_inf = self.v_rest + self.r_m * input;
-        self.v = v_inf + (self.v - v_inf) * (-dt_ms / tau).exp();
+        self.v = v_inf + (self.v - v_inf) * (-dt / tau).exp();
         if self.v >= self.v_thresh {
             self.v = self.v_reset;
+            self.refractory_remaining_ms = if self.refractory_ms.is_finite() {
+                self.refractory_ms.max(0.0)
+            } else {
+                0.0
+            };
             return true;
         }
         false
@@ -360,6 +393,10 @@ impl Ord for SpikeEvent {
 /// has elapsed, so a neuron can have several spikes in flight on the same
 /// synapse. Time is kept internally in `f64` milliseconds; [`Self::time_ms`]
 /// mirrors it as `f32` for compatibility.
+///
+/// Neurons can also receive a sustained external input current
+/// ([`Self::set_input`]), added to their synaptic input every tick until
+/// changed — a current clamp, or drive from the rest of a simulation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpikingNetwork {
     /// Neurons in the network.
@@ -372,6 +409,9 @@ pub struct SpikingNetwork {
     last_spiked: Vec<usize>,
     /// Pooled input buffer (reused each tick to avoid allocation).
     inputs: Vec<f32>,
+    /// Sustained external input current per neuron (0.0 = none).
+    #[serde(default)]
+    external: Vec<f32>,
     /// Spikes in flight, earliest arrival first.
     #[serde(default)]
     in_flight: BinaryHeap<SpikeEvent>,
@@ -405,6 +445,7 @@ impl SpikingNetwork {
             last_spiked: Vec::new(),
             inputs: Vec::new(),
             in_flight: BinaryHeap::new(),
+            external: Vec::new(),
             spiked: Vec::new(),
             clock_ms: 0.0,
             time_ms: 0.0,
@@ -417,6 +458,7 @@ impl SpikingNetwork {
         let idx = self.neurons.len();
         self.neurons.push(neuron);
         self.inputs.push(0.0);
+        self.external.push(0.0);
         self.spike_times.push(None);
         idx
     }
@@ -447,6 +489,75 @@ impl SpikingNetwork {
         Ok(())
     }
 
+    /// Set a sustained external input current for `neuron`, added to its
+    /// synaptic input on every tick until changed.
+    ///
+    /// Units match synaptic input: the Izhikevich `I` term (regular-spiking
+    /// cells fire tonically from `I ≈ 4` at ~7 Hz, ~21 Hz at `I = 10`;
+    /// fast-spiking ~90 Hz at `I = 10`), or a LIF current scaled by `r_m`
+    /// (the default LIF neuron fires above `I = (v_thresh − v_rest) / r_m =
+    /// 1.0`, ~29 Hz at `I = 1.2`).
+    ///
+    /// # Errors
+    /// Returns [`MastishkError::InvalidCircuit`] if `neuron` is out of bounds
+    /// or `current` is NaN or infinite.
+    pub fn set_input(&mut self, neuron: usize, current: f32) -> Result<(), MastishkError> {
+        let len = self.neurons.len();
+        if neuron >= len {
+            return Err(MastishkError::InvalidCircuit(format!(
+                "input for neuron {neuron} out of bounds (neuron count: {len})"
+            )));
+        }
+        if !current.is_finite() {
+            return Err(MastishkError::InvalidCircuit(format!(
+                "input for neuron {neuron} is not finite: {current}"
+            )));
+        }
+        if self.external.len() < len {
+            self.external.resize(len, 0.0);
+        }
+        self.external[neuron] = current;
+        Ok(())
+    }
+
+    /// Set every neuron's external input current at once (`currents[i]` for
+    /// neuron `i`).
+    ///
+    /// # Errors
+    /// Returns [`MastishkError::InvalidCircuit`] if `currents.len()` differs
+    /// from the neuron count or any current is NaN or infinite; nothing is
+    /// changed in that case.
+    pub fn set_inputs(&mut self, currents: &[f32]) -> Result<(), MastishkError> {
+        let len = self.neurons.len();
+        if currents.len() != len {
+            return Err(MastishkError::InvalidCircuit(format!(
+                "{} input currents for {len} neurons",
+                currents.len()
+            )));
+        }
+        if let Some(i) = currents.iter().position(|c| !c.is_finite()) {
+            return Err(MastishkError::InvalidCircuit(format!(
+                "input for neuron {i} is not finite: {}",
+                currents[i]
+            )));
+        }
+        self.external.clear();
+        self.external.extend_from_slice(currents);
+        Ok(())
+    }
+
+    /// External input current currently set for `neuron` (0.0 if none or
+    /// out of bounds).
+    #[must_use]
+    pub fn input(&self, neuron: usize) -> f32 {
+        self.external.get(neuron).copied().unwrap_or(0.0)
+    }
+
+    /// Remove all external input currents.
+    pub fn clear_inputs(&mut self) {
+        self.external.clear();
+    }
+
     /// Number of spikes currently travelling along synapses.
     #[must_use]
     pub fn spikes_in_flight(&self) -> usize {
@@ -455,9 +566,9 @@ impl SpikingNetwork {
 
     /// Tick the network by `dt_ms` milliseconds.
     ///
-    /// Delivers every queued spike whose delay has elapsed, updates all
-    /// neurons, queues new spikes on their outgoing synapses, and applies STDP
-    /// if enabled. A spike emitted during one tick arrives at the earliest on
+    /// Applies external input currents, delivers every queued spike whose
+    /// delay has elapsed, updates all neurons, queues new spikes on their
+    /// outgoing synapses, and applies STDP if enabled. A spike emitted during one tick arrives at the earliest on
     /// the next, so delays shorter than `dt_ms` (including zero) take one tick.
     ///
     /// # Errors
@@ -477,8 +588,10 @@ impl SpikingNetwork {
         // from deserialized state); keep the per-neuron buffers in step with it.
         let n = self.neurons.len();
         self.spike_times.resize(n, None);
+        // Start from the sustained external currents, then add synaptic input.
+        self.external.resize(n, 0.0);
         self.inputs.clear();
-        self.inputs.resize(n, 0.0);
+        self.inputs.extend_from_slice(&self.external);
         self.spiked.clear();
         self.spiked.resize(n, false);
 
@@ -760,6 +873,48 @@ mod tests {
     }
 
     #[test]
+    fn test_lif_refractory_caps_rate() {
+        let mut n = LifNeuron::default_params();
+        // Very strong drive: fires as soon as it is allowed to.
+        let mut spikes = 0;
+        for _ in 0..2000 {
+            if n.tick(100.0, 0.1) {
+                spikes += 1;
+            }
+        }
+        // Period = 2 ms refractory + ~0.23 ms to climb from reset back to
+        // threshold (≈ 3 steps of 0.1 ms) → ~87 spikes in 200 ms, never
+        // more than 1000 / refractory_ms = 100.
+        assert!((80..=100).contains(&spikes), "{spikes} spikes in 200 ms");
+
+        // Without refractoriness only the climb limits it (every ~3 steps).
+        let mut free = LifNeuron {
+            refractory_ms: 0.0,
+            ..LifNeuron::default_params()
+        };
+        let free_spikes = (0..2000).filter(|_| free.tick(100.0, 0.1)).count();
+        assert!(free_spikes > 600, "{free_spikes}");
+    }
+
+    #[test]
+    fn test_lif_refractory_holds_reset_and_splits_step() {
+        let mut n = LifNeuron::default_params();
+        assert!(n.tick(100.0, 0.5)); // spike → 2 ms refractory
+        assert!(!n.tick(100.0, 1.5)); // still refractory (0.5 ms left)
+        assert!((n.v - n.v_reset).abs() < f32::EPSILON);
+        // 0.5 ms finishes refractoriness, then 0.5 ms of strong drive fires.
+        assert!(n.tick(100.0, 1.0));
+    }
+
+    #[test]
+    fn test_lif_old_save_gets_default_refractory() {
+        let json = r#"{"v":-65.0,"v_rest":-65.0,"v_thresh":-55.0,"v_reset":-70.0,"tau_m":15.0,"r_m":10.0}"#;
+        let n: LifNeuron = serde_json::from_str(json).unwrap();
+        assert!((n.refractory_ms - 2.0).abs() < f32::EPSILON);
+        assert!(n.refractory_remaining_ms.abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn test_bcm_threshold_slides_and_sign_flips() {
         let mut rule = BcmRule::default();
         assert!(rule.weight_change(1.0, 0.8, 0.1) > 0.0); // y > θ → LTP
@@ -905,7 +1060,9 @@ mod tests {
         net.add_synapse(a, b, 100.0, 5.0).unwrap();
         let mut b_spikes = 0;
         for tick in 0..40 {
-            if tick == 0 || tick == 1 {
+            // 3 ms apart: both in flight at once (5 ms delay), and spaced
+            // beyond the target's 2 ms refractory period.
+            if tick == 0 || tick == 6 {
                 spike_now(&mut net, a);
             }
             net.tick(0.5).unwrap();
@@ -959,6 +1116,154 @@ mod tests {
             fired |= restored.last_spikes().contains(&b);
         }
         assert!(fired);
+    }
+
+    fn firing_rate_hz(net: &mut SpikingNetwork, neuron: usize, ms: usize) -> f32 {
+        let ticks = ms * 2;
+        let mut spikes = 0;
+        for _ in 0..ticks {
+            net.tick(0.5).unwrap();
+            if net.last_spikes().contains(&neuron) {
+                spikes += 1;
+            }
+        }
+        spikes as f32 * 1000.0 / ms as f32
+    }
+
+    #[test]
+    fn test_external_input_drives_tonic_firing() {
+        let mut net = SpikingNetwork::new();
+        let rs = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let lif = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        // Silent without input.
+        assert!(firing_rate_hz(&mut net, rs, 500) < f32::EPSILON);
+        net.set_input(rs, 10.0).unwrap();
+        net.set_input(lif, 1.2).unwrap();
+        firing_rate_hz(&mut net, rs, 500); // settle
+        let rs_hz = firing_rate_hz(&mut net, rs, 2000);
+        assert!((15.0..=30.0).contains(&rs_hz), "RS at I=10: {rs_hz} Hz");
+        assert!((net.input(rs) - 10.0).abs() < f32::EPSILON);
+        // Clearing the clamp silences it again.
+        net.clear_inputs();
+        firing_rate_hz(&mut net, rs, 500);
+        assert!(firing_rate_hz(&mut net, rs, 1000) < f32::EPSILON);
+        assert!(net.input(lif).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_external_input_matches_standalone_neuron() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(IzhikevichNeuron::fast_spiking()));
+        net.set_input(a, 7.5).unwrap();
+        let mut alone = IzhikevichNeuron::fast_spiking();
+        for _ in 0..4000 {
+            net.tick(0.5).unwrap();
+            let spiked = alone.tick(7.5, 0.5);
+            assert_eq!(net.last_spikes().contains(&a), spiked);
+        }
+    }
+
+    #[test]
+    fn test_external_input_adds_to_synaptic_input() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        // A sub-threshold clamp holds b near -56 mV. One synaptic pulse of 5
+        // (a single 0.5 ms step) reaches only -63.4 mV from rest, but crosses
+        // -55 mV on top of the clamp: neither alone fires b, together they do.
+        net.add_synapse(a, b, 5.0, 0.5).unwrap();
+        let mut synapse_only = net.clone();
+        synapse_only.set_input(a, 10.0).unwrap();
+        assert!(firing_rate_hz(&mut synapse_only, b, 1000) < f32::EPSILON);
+
+        net.set_input(b, 0.9).unwrap();
+        assert!(firing_rate_hz(&mut net, b, 500) < f32::EPSILON);
+        net.set_input(a, 10.0).unwrap();
+        assert!(firing_rate_hz(&mut net, b, 1000) > 0.0);
+    }
+
+    #[test]
+    fn test_input_validation() {
+        let mut net = SpikingNetwork::new();
+        net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        assert!(net.set_input(1, 1.0).is_err());
+        assert!(net.set_input(0, f32::NAN).is_err());
+        assert!(net.set_input(0, f32::INFINITY).is_err());
+        assert!(net.set_inputs(&[1.0, 2.0]).is_err());
+        assert!(net.set_inputs(&[f32::NAN]).is_err());
+        assert!(
+            net.input(0).abs() < f32::EPSILON,
+            "rejected input must not apply"
+        );
+        net.set_inputs(&[1.5]).unwrap();
+        assert!((net.input(0) - 1.5).abs() < f32::EPSILON);
+        assert!(net.input(99).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_input_on_directly_pushed_neuron() {
+        let mut net = SpikingNetwork::new();
+        net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        net.set_input(0, 1.2).unwrap();
+        // Pushed through the public field: gets zero input until set.
+        net.neurons
+            .push(SpikingNeuron::Lif(LifNeuron::default_params()));
+        net.tick(0.5).unwrap();
+        assert!(net.input(1).abs() < f32::EPSILON);
+        net.set_input(1, 1.2).unwrap();
+        assert!(firing_rate_hz(&mut net, 1, 500) > 0.0);
+        assert!(firing_rate_hz(&mut net, 0, 500) > 0.0);
+    }
+
+    #[test]
+    fn test_external_inputs_survive_serde() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        net.set_input(a, 1.3).unwrap();
+        let json = serde_json::to_string(&net).unwrap();
+        let restored: SpikingNetwork = serde_json::from_str(&json).unwrap();
+        assert!((restored.input(a) - 1.3).abs() < f32::EPSILON);
+        // Saves from before the input API load with no inputs.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("external");
+        let old: SpikingNetwork = serde_json::from_value(value).unwrap();
+        assert!(old.input(a).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_driven_recurrent_network_stays_active() {
+        // Same shape as the active-network benchmark: external drive keeps a
+        // recurrent E/I network firing instead of falling silent.
+        let mut net = SpikingNetwork::new();
+        for i in 0..20 {
+            let neuron = if i % 5 == 0 {
+                SpikingNeuron::Izhikevich(IzhikevichNeuron::fast_spiking())
+            } else {
+                SpikingNeuron::Izhikevich(IzhikevichNeuron::regular_spiking())
+            };
+            net.add_neuron(neuron);
+            net.set_input(i, if i % 5 == 0 { 5.0 } else { 6.0 })
+                .unwrap();
+        }
+        for i in 0..20 {
+            let w = if i % 5 == 0 { -2.0 } else { 3.0 };
+            net.add_synapse(i, (i + 1) % 20, w, 1.0).unwrap();
+            net.add_synapse(i, (i + 7) % 20, w, 1.0).unwrap();
+        }
+        net.stdp = Some(StdpRule::default());
+        let mut late_spikes = 0;
+        for t in 0..20_000 {
+            net.tick(0.5).unwrap();
+            if t >= 18_000 {
+                late_spikes += net.last_spikes().len();
+            }
+        }
+        // Last second: well above silence, far below every-tick saturation.
+        assert!((50..2000).contains(&late_spikes), "{late_spikes} spikes");
     }
 
     #[test]

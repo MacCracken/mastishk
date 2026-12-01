@@ -51,7 +51,7 @@ mastishk/
 │   ├── biochemistry.rs       — optional rasayan precursor kinetics (`biochemistry` feature)
 │   └── logging.rs            — optional MASTISHK_LOG tracing init
 │
-├── benches/benchmarks.rs     — criterion benchmarks (16 benches)
+├── benches/benchmarks.rs     — criterion benchmarks (17 benches)
 ├── tests/integration.rs      — cross-module integration tests (36 tests)
 └── docs/
     ├── architecture/overview.md  — this file
