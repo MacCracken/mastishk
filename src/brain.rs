@@ -136,6 +136,10 @@ pub struct AppliedModulation {
     serotonin_synthesis_applied: f32,
     /// Offset actually applied to `dopamine.baseline` (inflammation).
     dopamine_baseline_offset: f32,
+    /// Offset actually applied to `serotonin.baseline` by the synthesis
+    /// multiplier (production shifts the steady state, not just refill speed).
+    #[serde(default)]
+    serotonin_baseline_offset: f32,
 }
 
 impl Default for AppliedModulation {
@@ -144,6 +148,7 @@ impl Default for AppliedModulation {
             serotonin_synthesis_multiplier: 1.0,
             serotonin_synthesis_applied: 1.0,
             dopamine_baseline_offset: 0.0,
+            serotonin_baseline_offset: 0.0,
         }
     }
 }
@@ -161,6 +166,28 @@ const ESTRADIOL_SEROTONIN_GAIN: f32 = 0.4;
 /// Maximum fractional dopamine-baseline reduction from sickness behavior
 /// (inflammation-induced anhedonia; Felger & Miller 2012).
 const SICKNESS_DOPAMINE_REDUCTION: f32 = 0.3;
+
+/// Cytokine → HPA stress input per second per unit cytokine: cytokines at
+/// 0.3 hold CRH near 0.3 (moderate, sustained cortisol elevation).
+const CYTOKINE_HPA_GAIN: f32 = 0.004;
+/// Time constant (s) of microbiome-driven microglial dampening per unit
+/// diversity.
+const GUT_DAMPENING_TAU: f32 = 24.0 * 3600.0;
+
+/// Scale a normalized level's odds `L/(1 − L)` by `factor`:
+/// `factor·L / (factor·L + 1 − L)`. Monotonic, stays in `[0, 1]`, and
+/// `scale_odds(L, 1.0) == L`.
+#[inline]
+fn scale_odds(level: f32, factor: f32) -> f32 {
+    let l = level.clamp(0.0, 1.0);
+    let f = factor.max(0.0);
+    if f == 0.0 {
+        // No production: the steady state is empty, even from saturation.
+        return 0.0;
+    }
+    // f > 0, so the denominator is positive for every l in [0, 1].
+    (f * l / (f * l + (1.0 - l))).clamp(0.0, 1.0)
+}
 
 /// Resting locus coeruleus tonic rate by sleep stage: LC firing slows in NREM
 /// and nearly stops in REM (Aston-Jones & Bloom 1981).
@@ -470,7 +497,11 @@ impl BrainState {
             .tick_toward(lc_resting_tonic(self.sleep.stage), dt)?;
         self.neurotransmitter.norepinephrine.baseline =
             self.locus_coeruleus.ne_output().clamp(0.02, 0.9);
-        self.raphe.tick(self.neurotransmitter.serotonin.level, dt)?;
+        self.raphe.tick_with_autoreceptor(
+            self.neurotransmitter.serotonin.level,
+            self.pharmacology.receptors.ht1a.availability,
+            dt,
+        )?;
 
         // 5. Pharmacology (drug PK, receptor adaptation, NT effects)
         self.pharmacology.tick(dt, &mut self.neurotransmitter)?;
@@ -533,20 +564,23 @@ impl BrainState {
         // 12. DMN → HPA (rumination as chronic stressor)
         apply_dmn_hpa_coupling(&self.dmn, &mut self.hpa, &self.coupling, dt)?;
 
-        // 12.5 Inflammation → HPA (cytokines as stressor)
+        // 12.5 Inflammation → HPA (cytokines as a sustained stressor; IL-6
+        //      activates the HPA axis). Scaled for hours-long cytokine elevation.
         if self.inflammation.cytokine_level > 0.1 {
-            self.hpa.stress(self.inflammation.cytokine_level * 0.2 * dt);
+            self.hpa
+                .stress(self.inflammation.cytokine_level * CYTOKINE_HPA_GAIN * dt);
         }
 
         // 13. HPA tick
         self.hpa.tick(dt)?;
 
-        // 14. Gut-brain → inflammation (microbiome dampens inflammation)
+        // 14. Gut-brain → inflammation: a diverse microbiome speeds microglial
+        //     return to the surveillant state (diversity 0.6 → ~9 h vs 12 h).
         {
-            let dampen = self.gut_brain.microbiome_diversity * 0.1;
-            let alpha = 1.0 - (-0.02 * dt).exp();
-            self.inflammation.microglial_activation =
-                (self.inflammation.microglial_activation - dampen * alpha).max(0.0);
+            use crate::inflammation::RESTING_ACTIVATION;
+            let rate = self.gut_brain.microbiome_diversity.max(0.0) / GUT_DAMPENING_TAU;
+            let mg = &mut self.inflammation.microglial_activation;
+            *mg = RESTING_ACTIVATION + (*mg - RESTING_ACTIVATION) * (-rate * dt).exp();
         }
 
         // 15. Inflammation and gut-brain ticks (their NT effects are applied
@@ -693,6 +727,11 @@ impl BrainState {
                 (nt.dopamine.baseline - m.dopamine_baseline_offset).clamp(0.0, 1.0);
         }
         m.dopamine_baseline_offset = 0.0;
+        if m.serotonin_baseline_offset != 0.0 {
+            nt.serotonin.baseline =
+                (nt.serotonin.baseline - m.serotonin_baseline_offset).clamp(0.0, 1.0);
+        }
+        m.serotonin_baseline_offset = 0.0;
     }
 
     /// Layer brain-level modulation onto the profile and record what was applied.
@@ -721,6 +760,13 @@ impl BrainState {
             m.serotonin_synthesis_applied = modulated / underlying;
             serotonin.synthesis_rate = modulated;
         }
+        // Production also moves the steady state. Levels relax to `baseline`,
+        // so scale production in odds space — c ∝ production / clearance with
+        // readout L = c/(c + K) — the same mapping reuptake blockade uses.
+        let underlying = serotonin.baseline;
+        let shifted = scale_odds(underlying, m.serotonin_synthesis_multiplier);
+        m.serotonin_baseline_offset = shifted - underlying;
+        serotonin.baseline = shifted;
 
         let dopamine = &mut self.neurotransmitter.dopamine;
         let sickness = self.inflammation.sickness_behavior.clamp(0.0, 1.0);
@@ -958,7 +1004,7 @@ mod tests {
         let mut brain = BrainState::default();
         brain.neurotransmitter.dopamine.baseline = 0.65; // character trait
         brain.inflammation.infect(0.6);
-        run(&mut brain, 1.0, 100.0);
+        run(&mut brain, 60.0, 6.0 * 3600.0);
         assert!(brain.neurotransmitter.dopamine.baseline < 0.65); // sickness lowers it
         brain.inflammation = crate::inflammation::InflammationState::default();
         brain.inflammation.sickness_behavior = 0.0;
@@ -1045,6 +1091,55 @@ mod tests {
         ));
         assert!(brain.tick(f32::INFINITY).is_err());
         assert_eq!(serde_json::to_string(&brain).unwrap(), before);
+    }
+
+    #[test]
+    fn test_scale_odds() {
+        assert!((scale_odds(0.5, 1.0) - 0.5).abs() < 1e-6);
+        assert!((scale_odds(0.5, 3.0) - 0.75).abs() < 1e-6);
+        assert!(scale_odds(0.8, 0.5) < 0.8);
+        assert!((scale_odds(1.0, 0.0) - 0.0).abs() < 1e-6);
+        assert!((scale_odds(0.0, 10.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_synthesis_modifiers_move_steady_state() {
+        let level_after_day = |setup: &dyn Fn(&mut BrainState)| {
+            let mut b = BrainState::default();
+            setup(&mut b);
+            b.coupling.max_step_seconds = 10.0;
+            run(&mut b, 60.0, 86_400.0);
+            b.neurotransmitter.serotonin.level
+        };
+        let normal = level_after_day(&|_| {});
+        let winter = level_after_day(&|b| b.circadian.set_photoperiod(8.0));
+        let estrogen = level_after_day(&|b| b.hormones.estradiol = 0.9);
+        assert!(winter < normal - 0.02, "winter {winter} vs {normal}");
+        assert!(estrogen > normal + 0.02, "estradiol {estrogen} vs {normal}");
+    }
+
+    #[test]
+    fn test_ssri_therapeutic_lag() {
+        // Daily SSRI: 5-HT1A autoreceptors desensitize over ~2 weeks, so
+        // waking serotonin keeps rising after the first days (Blier 1994).
+        let mut b = BrainState::default();
+        b.coupling.max_step_seconds = 60.0;
+        let mut daily = Vec::new();
+        for _ in 0..21 {
+            b.administer_drug(DrugProfile::ssri_sertraline(), 0.6);
+            run(&mut b, 600.0, 86_400.0);
+            daily.push((
+                b.neurotransmitter.serotonin.level,
+                b.pharmacology.receptors.ht1a.availability,
+            ));
+        }
+        let (day1, ht1a_day1) = daily[0];
+        let (day21, ht1a_day21) = daily[20];
+        assert!(
+            ht1a_day21 < ht1a_day1 - 0.2,
+            "5-HT1A {ht1a_day1} → {ht1a_day21}"
+        );
+        assert!(day21 > day1 + 0.02, "5-HT day1 {day1} → day21 {day21}");
     }
 
     #[test]

@@ -6,6 +6,29 @@
 use crate::error::{MastishkError, validate_dt};
 use serde::{Deserialize, Serialize};
 
+/// CRH clearance time constant (s).
+const CRH_CLEARANCE_TAU: f32 = 900.0;
+/// Time constant of cortisol feedback suppressing CRH, per unit cortisol × gain (s).
+const CRH_FEEDBACK_TAU: f32 = 900.0;
+/// ACTH time constant (s): plasma half-life ~10 min.
+const ACTH_TAU: f32 = 866.0;
+/// Cortisol plasma half-life (s): ~66 min (Weitzman 1971).
+const CORTISOL_HALF_LIFE: f32 = 3960.0;
+/// Steady-state cortisol excess at saturating adrenal secretion.
+const ADRENAL_GAIN: f32 = 2.5;
+/// ACTH level giving half-maximal adrenal secretion.
+const ADRENAL_HALF_SATURATION: f32 = 0.4;
+/// Pituitary glucocorticoid feedback strength (per unit cortisol excess).
+const PITUITARY_FEEDBACK: f32 = 8.0;
+/// Allostatic load gained per second per unit of cortisol above baseline:
+/// +0.5 sustained for 10 days reaches 1.0.
+const ALLOSTATIC_ACCUMULATION: f32 = 1.0 / (0.5 * 10.0 * 86_400.0);
+/// Allostatic load cleared per second while cortisol is near baseline:
+/// 1.0 clears in 30 days.
+const ALLOSTATIC_RECOVERY: f32 = 1.0 / (30.0 * 86_400.0);
+/// Sensitization (kindling) time constant (s): ~4 days.
+const SENSITIZATION_TAU: f32 = 4.0 * 86_400.0;
+
 /// HPA axis state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HpaState {
@@ -55,7 +78,12 @@ impl HpaState {
     }
 
     /// Tick the cascade: CRH drives ACTH, ACTH drives cortisol,
-    /// cortisol feeds back to suppress CRH.
+    /// cortisol feeds back to suppress CRH and ACTH.
+    ///
+    /// An acute stressor (`stress(0.8)`) raises cortisol ~1.7× with a peak
+    /// ~50 min later and returns toward baseline over ~3 h, set by the ~66 min
+    /// cortisol half-life. Allostatic load builds over days to weeks of
+    /// sustained elevation, not from single stressors.
     ///
     /// # Errors
     /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`.
@@ -69,38 +97,43 @@ impl HpaState {
             allostatic_load = self.allostatic_load,
             "ticking HPA axis"
         );
-        // CRH → ACTH (exponential approach, tau ≈ 300s / ~5 min)
-        let acth_rate = 1.0 / 300.0;
-        let acth_target = (self.crh * 1.67).min(1.0); // CRH drives ACTH target
-        let acth_alpha = 1.0 - (-acth_rate * dt).exp();
+        // CRH: first-order clearance plus cortisol negative feedback.
+        let fb_rate = self.cortisol * self.feedback_gain / CRH_FEEDBACK_TAU;
+        self.crh *= (-(1.0 / CRH_CLEARANCE_TAU + fb_rate) * dt).exp();
+        self.crh = self.crh.clamp(0.0, 1.0);
+
+        // CRH → ACTH, with fast glucocorticoid feedback at the pituitary
+        // bounding ACTH under sustained drive. ACTH half-life ~10 min.
+        let excess = (self.cortisol - self.cortisol_baseline).max(0.0);
+        let acth_target = (self.crh * 1.67).min(1.0) / (1.0 + PITUITARY_FEEDBACK * excess);
+        let acth_alpha = 1.0 - (-dt / ACTH_TAU).exp();
         self.acth += (acth_target - self.acth) * acth_alpha;
         self.acth = self.acth.clamp(0.0, 1.0);
 
-        // ACTH → cortisol (exponential approach, tau ≈ 600s / ~10 min)
-        let cort_rate = 1.0 / 600.0;
-        let cort_target = (self.cortisol_baseline + self.acth * 0.8).min(1.0);
-        let cort_alpha = 1.0 - (-cort_rate * dt).exp();
-        self.cortisol += (cort_target - self.cortisol) * cort_alpha;
+        // ACTH → cortisol: saturating adrenal secretion against first-order
+        // elimination toward the circadian baseline (half-life ~66 min;
+        // Weitzman 1971). Solved exactly with ACTH held over the step.
+        let k_el = core::f32::consts::LN_2 / CORTISOL_HALF_LIFE;
+        let secretion = self.acth / (self.acth + ADRENAL_HALF_SATURATION);
+        let cort_target = self.cortisol_baseline + ADRENAL_GAIN * secretion;
+        self.cortisol = cort_target + (self.cortisol - cort_target) * (-k_el * dt).exp();
         self.cortisol = self.cortisol.clamp(0.0, 1.0);
 
-        // Negative feedback: cortisol suppresses CRH (tau ≈ 900s / ~15 min)
-        let fb_rate = self.cortisol * self.feedback_gain * (1.0 / 900.0);
-        self.crh *= (-fb_rate * dt).exp();
-        self.crh = self.crh.clamp(0.0, 1.0);
-
-        // Allostatic load accumulates when cortisol is above baseline
+        // Allostatic load accumulates slowly while cortisol is elevated:
+        // about 10 days at +0.5 above baseline reaches 1.0 (McEwen 1998).
         if self.cortisol > self.cortisol_baseline + 0.1 {
-            self.allostatic_load += (self.cortisol - self.cortisol_baseline) * 0.01 * dt;
+            self.allostatic_load +=
+                (self.cortisol - self.cortisol_baseline) * ALLOSTATIC_ACCUMULATION * dt;
         }
-        // Slow recovery when cortisol is low
+        // Slow recovery when cortisol is low: 1.0 clears in about 30 days.
         if self.cortisol < self.cortisol_baseline + 0.05 {
-            self.allostatic_load = (self.allostatic_load - 0.002 * dt).max(0.0);
+            self.allostatic_load = (self.allostatic_load - ALLOSTATIC_RECOVERY * dt).max(0.0);
         }
 
         // Stress sensitization driven by allostatic load (Post 1992 kindling)
         // High load → increased sensitization, low load → slow recovery
         let sens_target = (self.allostatic_load / 3.0).min(1.0);
-        let sens_alpha = 1.0 - (-0.0001 * dt).exp(); // τ = 10⁴ s ≈ 2.8 h
+        let sens_alpha = 1.0 - (-dt / SENSITIZATION_TAU).exp();
         self.sensitization += (sens_target - self.sensitization) * sens_alpha;
         self.sensitization = self.sensitization.clamp(0.0, 1.0);
 
@@ -180,44 +213,99 @@ mod tests {
         let mut h = HpaState::default();
         assert!(!h.is_stressed());
         h.stress(1.0);
-        // 20 minutes for cortisol to rise
-        for _ in 0..1200 {
+        // ~45 minutes for cortisol to approach its peak
+        for _ in 0..2700 {
             h.tick(1.0).unwrap();
         }
         assert!(h.is_stressed());
     }
 
     #[test]
+    fn test_acute_response_timing_and_recovery() {
+        let mut h = HpaState::default();
+        let base = h.cortisol;
+        h.stress(0.8);
+        let (mut peak, mut t_peak) = (base, 0);
+        for t in 0..(5 * 3600) {
+            h.tick(1.0).unwrap();
+            if h.cortisol > peak {
+                peak = h.cortisol;
+                t_peak = t;
+            }
+        }
+        let rise = peak / base;
+        assert!((1.4..=2.5).contains(&rise), "peak ×{rise}");
+        let minutes = t_peak as f32 / 60.0;
+        assert!((30.0..=70.0).contains(&minutes), "peak at {minutes} min");
+        // After 5 h the excess has mostly cleared (66 min half-life).
+        assert!(h.cortisol - base < 0.15 * (peak - base), "{}", h.cortisol);
+    }
+
+    #[test]
+    fn test_cortisol_half_life() {
+        // No ACTH drive: excess decays with a ~66 min half-life.
+        let mut h = HpaState {
+            crh: 0.0,
+            acth: 0.0,
+            cortisol: 0.6,
+            ..Default::default()
+        };
+        h.tick(3960.0).unwrap();
+        // Half the 0.4 excess remains; feedback keeps ACTH at zero.
+        assert!((h.cortisol - 0.4).abs() < 0.02, "{}", h.cortisol);
+    }
+
+    #[test]
+    fn test_sustained_stress_graded_not_pinned() {
+        let run = |input: f32| {
+            let mut h = HpaState::default();
+            for _ in 0..(6 * 60) {
+                h.stress(input);
+                h.tick(60.0).unwrap();
+            }
+            h.cortisol
+        };
+        let mild = run(0.02);
+        let severe = run(0.8);
+        assert!(mild < severe, "mild {mild} severe {severe}");
+        assert!(severe < 0.99, "pinned at {severe}");
+    }
+
+    #[test]
+    fn test_single_stressor_is_not_chronic() {
+        let mut h = HpaState::default();
+        h.stress(0.8);
+        for _ in 0..(24 * 60) {
+            h.tick(60.0).unwrap();
+        }
+        assert!(!h.is_chronic(), "load {}", h.allostatic_load);
+        assert!(h.allostatic_load < 0.05);
+    }
+
+    #[test]
     fn test_is_chronic() {
         let mut h = HpaState::default();
         assert!(!h.is_chronic());
-        // Sustained stress for 2 hours
-        for _ in 0..7200 {
-            h.stress(0.8);
-            h.tick(1.0).unwrap();
+        // Sustained stress for two weeks
+        for _ in 0..(14 * 24 * 60) {
+            h.stress(0.3);
+            h.tick(60.0).unwrap();
         }
-        assert!(h.is_chronic());
+        assert!(h.is_chronic(), "load {}", h.allostatic_load);
+        assert!(h.sensitization > 0.2, "sensitization {}", h.sensitization);
     }
 
     #[test]
     fn test_allostatic_load_recovers() {
-        let mut h = HpaState::default();
-        // Build up load: stress every minute for 1 hour
-        for _ in 0..60 {
-            h.stress(0.8);
-            h.tick(60.0).unwrap();
+        let mut h = HpaState {
+            allostatic_load: 1.0,
+            ..Default::default()
+        };
+        // Two weeks without stress
+        for _ in 0..(14 * 24) {
+            h.tick(3600.0).unwrap();
         }
-        let peak_load = h.allostatic_load;
-        assert!(peak_load > 0.0, "load should accumulate");
-        // Let it recover: 12 hours no stress (in 1-minute steps)
-        for _ in 0..720 {
-            h.tick(60.0).unwrap();
-        }
-        assert!(
-            h.allostatic_load < peak_load,
-            "load={}, peak={}",
-            h.allostatic_load,
-            peak_load
-        );
+        assert!(h.allostatic_load < 0.6, "{}", h.allostatic_load);
+        assert!(h.allostatic_load > 0.4, "recovery should take weeks");
     }
 }

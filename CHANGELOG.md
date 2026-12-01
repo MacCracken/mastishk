@@ -7,6 +7,127 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-01
+
+Accuracy follow-ups from the 1.2.0 domain review. Every item below changes
+numeric output for the same inputs, several of them on timescales consumers
+will notice (HPA recovery, allostatic load, inflammation, drug onset). No
+public fields were added; one enum variant (`DrugMechanism::Releaser`, the
+enum is `#[non_exhaustive]`) and a few methods were.
+
+### Changed
+
+- **hpa** — physiological kinetics: cortisol half-life 66 min (Weitzman
+  1971), ACTH half-life ~10 min, CRH first-order clearance (τ 15 min),
+  saturating adrenal output with pituitary glucocorticoid feedback. A single
+  `stress(0.8)` now peaks at ~1.7× baseline ~50 min later and clears over
+  ~3 h. Sustained stress gives a graded response instead of pinning cortisol
+  at 1.0.
+- **hpa** — allostatic load builds over days: +0.5 cortisol excess sustained
+  for ~10 days reaches 1.0 (McEwen 1998), and 1.0 clears in ~30 days.
+  Sensitization τ ≈ 4 days. Previously one stressor made `is_chronic()` true
+  within ~14 min.
+- **inflammation** — hours, not seconds: microglia τ 12 h, cytokines τ 1 h,
+  neuroinflammation and sickness τ 2 h. After `infect(1.0)`, cytokines peak at
+  ~2.5 h, sickness at ~6–8 h (≈0.5), resolved within 2–3 days (Dantzer 2008).
+  `infect` activates microglia only; cytokines follow. A resting brain has
+  zero neuroinflammation. Microbiome diversity now speeds microglial recovery
+  (diversity 0.6: τ ≈ 9 h) rather than zeroing activation within a minute, and
+  the cytokine → HPA input is scaled for hours-long elevation.
+- **sleep** — architecture follows Process S: NREM3 length is proportional to
+  adenosine above 0.2 (front-loaded, absent after cycle 3, rebounds after
+  deprivation), REM periods lengthen ~7 min per cycle (10 → ~36 min), NREM2
+  fills the 90-min cycle. A normal night gives ~17% NREM3, ~25% REM, ~56% NREM2
+  (was 27.5% / 17%). Cycles now run NREM2 → NREM3 → REM; the short return to
+  NREM2 after NREM3 is folded into NREM2. Stage logic no longer depends on
+  `total_sleep`.
+- **pharmacology** — first-order absorption (Bateman function) normalized to
+  peak at `onset_delay`, now documented as Tmax. Presets use label values:
+  fluoxetine 6 h, sertraline 6 h, diazepam 1.25 h, alprazolam 1.5 h (t½ 11 h,
+  was 6 h), amphetamine 3 h, methylphenidate 2 h. Previously 15–60 min linear
+  ramps.
+- **pharmacology** — amphetamine is a releaser (new
+  `DrugMechanism::Releaser`), releasing NE ~3.5× more potently than DA
+  (Rothman 2001), plus DAT/NET blockade. It no longer binds D1/D2 as a direct
+  agonist. Methylphenidate NET EC50 0.085 vs DAT 0.15 (Hannestad 2010; was
+  0.20 vs 0.15).
+- **pharmacology** — indirect agonism: transmitter elevation from reuptake
+  blockade or release drives adaptation at that transmitter's receptors.
+  Chronic SSRIs therefore desensitize 5-HT receptors and stimulants D1/D2 and
+  adrenergic receptors (tolerance, withdrawal). The serotonin withdrawal signal
+  uses postsynaptic 5-HT2A instead of the 5-HT1A autoreceptor.
+- **brain** — the serotonin synthesis multiplier (raphe, gut, photoperiod, IDO
+  depletion, estradiol) now shifts the steady-state baseline, using the same
+  production/clearance odds mapping as reuptake blockade, as well as scaling
+  refill speed. Winter photoperiod and inflammation now lower serotonin;
+  estradiol raises it.
+- **brain** — raphe autoreceptor inhibition scales with 5-HT1A availability.
+  Daily sertraline (0.6) shows the therapeutic lag (Blier & de Montigny 1994):
+  5-HT1A availability falls 0.91 → 0.40 and raphe firing recovers
+  0.20 → 0.42 over 21 days. Waking serotonin rises 0.876 → 0.908, on top of
+  the acute jump from 0.747; levels are near the top of the normalized range.
+- **spiking** — every spike is queued per synapse and delivered after its
+  delay. Previously only each neuron's most recent spike propagated, so spikes
+  were lost when a neuron fired again within the delay. Queued spikes are
+  serialized. STDP pairs on arrival time (emission + delay).
+- **spiking** — the network clock is `f64` internally; `time_ms` stays an
+  `f32` mirror (setting it resyncs the clock). At ~5.6 h simulated, `f32`
+  time stalled under 0.25 ms steps.
+
+### Added
+
+- `DrugMechanism::Releaser`.
+- `RapheState::tick_with_autoreceptor` (5-HT1A availability input).
+- `SpikingNetwork::spikes_in_flight`.
+- `inflammation::RESTING_ACTIVATION`.
+- 20 net new regression tests (HPA timing and half-life, chronic vs acute load,
+  inflammation time course, sleep norms and deprivation rebound, Bateman PK
+  per preset, releaser potency, SSRI receptor adaptation and lag, steady-state
+  modulation, spike queue, clock precision): 265 unit + 36 integration with
+  default features.
+
+### Fixed
+
+- **brain** — `scale_odds` edge case: zero production gives an empty steady
+  state even from saturation.
+
+### Performance
+
+Criterion medians: 1.2.0 code vs 1.2.1 code, identical bench definitions, run
+back-to-back on the same machine (noise ≈ ±5%).
+
+| Benchmark | 1.2.0 | 1.2.1 | Δ |
+|---|---|---|---|
+| `brain_state_tick` (fresh state per iteration) | 565.4 ns | 601.5 ns | +6% |
+| `brain_state_tick_with_drugs` (fresh state) | 779.4 ns | 851.2 ns | +9% |
+| `brain_state_tick_inplace` (long-running) | 565.2 ns | 455.4 ns | **−19%** |
+| `brain_state_tick_with_drugs_inplace` | 708.1 ns | 661.1 ns | −7% |
+| `brain_state_tick_60s_substepped` | 35.6 µs | 27.4 µs | **−23%** |
+| `pharmacology_tick_3drugs` | 169.7 ns | 275.8 ns | +62% |
+| `spiking_network_100n_300syn_tick_0_5ms` | 559.7 ns | 346.6 ns | **−38%** |
+
+Other benches moved within noise.
+
+- **Per tick, slightly more work (+6–9%)**: Bateman PK (two `exp`s per drug),
+  the steady-state serotonin mapping, raphe 5-HT1A coupling.
+- **Long-running brains are faster (−19%)** because in 1.2.0 inflammation
+  decayed into subnormal floats (sickness ~2e-42) and every op on them hit
+  the slow path. Inflammation now rests at its surveillant level. With
+  flush-to-zero on, both versions run at ~466 ns, so this is the subnormal
+  fix, not cheaper arithmetic.
+- **Pharmacology with drugs (+62%)**: indirect agonism makes stimulants and
+  SSRIs adapt up to 8 receptors (each an exact exponential solve) instead of
+  only the directly bound one, plus Bateman PK.
+- **Spiking (−38%)**: the event queue touches synapses only when spikes are
+  emitted or arrive, instead of checking every synapse's delay window every
+  tick.
+
+### Deferred
+
+LIF refractory period and an explicit post-NREM3 NREM2 both need new public
+fields, so they are held for a minor release. Exact region couplings would
+remove the need for sub-stepping, but only for performance. See the roadmap.
+
 ## [1.2.0] - 2026-11-20
 
 Toolchain and dependency refresh plus a P(-1) audit. Most changes fix wrong

@@ -13,6 +13,8 @@
 //! - [`SpikingNetwork`] — Network of heterogeneous spiking neurons with synapses
 //!   and optional STDP plasticity
 
+use std::collections::BinaryHeap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{MastishkError, validate_dt};
@@ -322,7 +324,42 @@ impl BcmRule {
 
 // ── Spiking Network ────────────────────────────────────────────────
 
+/// A spike travelling along a synapse, due at `arrival_ms`.
+///
+/// Ordered so a [`BinaryHeap`] pops the earliest arrival first.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct SpikeEvent {
+    arrival_ms: f64,
+    synapse: usize,
+}
+
+impl PartialEq for SpikeEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == core::cmp::Ordering::Equal
+    }
+}
+impl Eq for SpikeEvent {}
+impl PartialOrd for SpikeEvent {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for SpikeEvent {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        // Reversed: earlier arrival = greater, so the max-heap pops it first.
+        other
+            .arrival_ms
+            .total_cmp(&self.arrival_ms)
+            .then_with(|| other.synapse.cmp(&self.synapse))
+    }
+}
+
 /// Network of spiking neurons with synapses and optional STDP.
+///
+/// Every spike is queued per outgoing synapse and delivered when its delay
+/// has elapsed, so a neuron can have several spikes in flight on the same
+/// synapse. Time is kept internally in `f64` milliseconds; [`Self::time_ms`]
+/// mirrors it as `f32` for compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpikingNetwork {
     /// Neurons in the network.
@@ -330,12 +367,22 @@ pub struct SpikingNetwork {
     /// Synaptic connections.
     pub synapses: Vec<SpikingSynapse>,
     /// Last spike time per neuron (ms since simulation start). None if never spiked.
-    spike_times: Vec<Option<f32>>,
+    spike_times: Vec<Option<f64>>,
     /// Indices of neurons that spiked on the last tick.
     last_spiked: Vec<usize>,
     /// Pooled input buffer (reused each tick to avoid allocation).
     inputs: Vec<f32>,
-    /// Simulation clock (ms).
+    /// Spikes in flight, earliest arrival first.
+    #[serde(default)]
+    in_flight: BinaryHeap<SpikeEvent>,
+    /// Which neurons spiked this tick (scratch, rebuilt every tick).
+    #[serde(skip)]
+    spiked: Vec<bool>,
+    /// Simulation clock (ms), full precision.
+    #[serde(default)]
+    clock_ms: f64,
+    /// Simulation clock (ms). `f32` mirror of the internal `f64` clock; setting
+    /// it (e.g. to reset time) resynchronizes the internal clock on the next tick.
     pub time_ms: f32,
     /// Optional STDP learning rule.
     pub stdp: Option<StdpRule>,
@@ -357,6 +404,9 @@ impl SpikingNetwork {
             spike_times: Vec::new(),
             last_spiked: Vec::new(),
             inputs: Vec::new(),
+            in_flight: BinaryHeap::new(),
+            spiked: Vec::new(),
+            clock_ms: 0.0,
             time_ms: 0.0,
             stdp: None,
         }
@@ -397,15 +447,31 @@ impl SpikingNetwork {
         Ok(())
     }
 
+    /// Number of spikes currently travelling along synapses.
+    #[must_use]
+    pub fn spikes_in_flight(&self) -> usize {
+        self.in_flight.len()
+    }
+
     /// Tick the network by `dt_ms` milliseconds.
     ///
-    /// Propagates spikes through synapses (with delay), updates all neurons,
-    /// applies STDP if enabled.
+    /// Delivers every queued spike whose delay has elapsed, updates all
+    /// neurons, queues new spikes on their outgoing synapses, and applies STDP
+    /// if enabled. A spike emitted during one tick arrives at the earliest on
+    /// the next, so delays shorter than `dt_ms` (including zero) take one tick.
     ///
     /// # Errors
-    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt_ms < 0.0`.
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt_ms < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt_ms` is NaN or infinite.
     pub fn tick(&mut self, dt_ms: f32) -> Result<(), MastishkError> {
         validate_dt(dt_ms)?;
+
+        // The f32 mirror was changed from outside (or this is an old save
+        // without the f64 clock): take it as the new time.
+        if self.clock_ms as f32 != self.time_ms {
+            self.clock_ms = f64::from(self.time_ms);
+        }
+        let now = self.clock_ms;
 
         // `neurons` is public, so it can grow without `add_neuron` (or arrive
         // from deserialized state); keep the per-neuron buffers in step with it.
@@ -413,20 +479,21 @@ impl SpikingNetwork {
         self.spike_times.resize(n, None);
         self.inputs.clear();
         self.inputs.resize(n, 0.0);
+        self.spiked.clear();
+        self.spiked.resize(n, false);
 
-        // Compute synaptic inputs using pooled buffer (no allocation per tick).
-        // A spike emitted during one tick can arrive at the earliest on the
-        // next, so delays shorter than `dt_ms` (including zero) take one tick.
-        for syn in &self.synapses {
-            if syn.from < n
+        // Deliver every spike that has arrived by now. Tolerance absorbs
+        // rounding in `emission + delay` vs the accumulated clock.
+        while let Some(event) = self.in_flight.peek() {
+            if event.arrival_ms > now + 1e-9 {
+                break;
+            }
+            let synapse = event.synapse;
+            self.in_flight.pop();
+            if let Some(syn) = self.synapses.get(synapse)
                 && syn.to < n
-                && let Some(t) = self.spike_times[syn.from]
             {
-                let elapsed = self.time_ms - t;
-                let delay = syn.delay_ms.max(dt_ms);
-                if elapsed >= delay && elapsed < delay + dt_ms {
-                    self.inputs[syn.to] += syn.weight;
-                }
+                self.inputs[syn.to] += syn.weight;
             }
         }
 
@@ -434,20 +501,33 @@ impl SpikingNetwork {
         self.last_spiked.clear();
         for (i, neuron) in self.neurons.iter_mut().enumerate() {
             if neuron.tick(self.inputs[i], dt_ms) {
-                self.spike_times[i] = Some(self.time_ms);
+                self.spike_times[i] = Some(now);
+                self.spiked[i] = true;
                 self.last_spiked.push(i);
             }
         }
 
-        // Apply STDP if enabled and any spikes occurred
-        if self.stdp.is_some() && !self.last_spiked.is_empty() {
-            self.apply_stdp();
+        if !self.last_spiked.is_empty() {
+            // Queue each new spike on every outgoing synapse.
+            for (idx, syn) in self.synapses.iter().enumerate() {
+                if self.spiked.get(syn.from).copied().unwrap_or(false) {
+                    self.in_flight.push(SpikeEvent {
+                        arrival_ms: now + f64::from(syn.delay_ms.max(0.0)),
+                        synapse: idx,
+                    });
+                }
+            }
+            if self.stdp.is_some() {
+                self.apply_stdp(now);
+            }
         }
 
-        self.time_ms += dt_ms;
+        self.clock_ms = now + f64::from(dt_ms);
+        self.time_ms = self.clock_ms as f32;
         tracing::trace!(
-            time_ms = self.time_ms,
+            time_ms = self.clock_ms,
             spikes = self.last_spiked.len(),
+            in_flight = self.in_flight.len(),
             "spiking network tick"
         );
         Ok(())
@@ -462,15 +542,16 @@ impl SpikingNetwork {
     /// Apply STDP weight updates based on spike timing (nearest-neighbour pairing).
     ///
     /// Only synapses whose pre- or postsynaptic neuron spiked on this tick are
-    /// updated, so each spike pair is counted once: a postsynaptic spike pairs
-    /// with the last presynaptic spike (LTP), a presynaptic spike with the last
-    /// postsynaptic spike (LTD). Weights never change sign; excitatory weights
-    /// stay in `[0, 2]` and inhibitory weights in `[-2, 0]`.
-    fn apply_stdp(&mut self) {
+    /// updated, so each spike pair is counted once. Timing uses the
+    /// presynaptic spike's *arrival* (emission + delay): a postsynaptic spike
+    /// after the last arrival potentiates (LTP); a presynaptic spike whose
+    /// arrival follows the last postsynaptic spike depresses (LTD). Weights
+    /// never change sign; excitatory weights stay in `[0, 2]` and inhibitory
+    /// weights in `[-2, 0]`.
+    fn apply_stdp(&mut self, now: f64) {
         let Some(rule) = self.stdp else {
             return;
         };
-        let now = self.time_ms;
 
         for syn in &mut self.synapses {
             let (Some(&pre_time), Some(&post_time)) =
@@ -480,21 +561,22 @@ impl SpikingNetwork {
             };
             let pre_now = pre_time == Some(now);
             let post_now = post_time == Some(now);
+            let delay = f64::from(syn.delay_ms.max(0.0));
 
             let dw = match (pre_time, post_time) {
                 (Some(t_pre), _) if post_now && !pre_now => {
-                    // Pre before post → LTP
-                    let delta_t = now - t_pre;
-                    if delta_t < rule.tau_plus * 3.0 {
+                    // Pre arrival before post → LTP
+                    let delta_t = (now - (t_pre + delay)) as f32;
+                    if (0.0..rule.tau_plus * 3.0).contains(&delta_t) {
                         rule.a_plus * (-delta_t / rule.tau_plus).exp()
                     } else {
                         0.0
                     }
                 }
                 (_, Some(t_post)) if pre_now && !post_now => {
-                    // Post before pre → LTD
-                    let delta_t = now - t_post;
-                    if delta_t < rule.tau_minus * 3.0 {
+                    // Post before pre arrival → LTD
+                    let delta_t = ((now + delay) - t_post) as f32;
+                    if (0.0..rule.tau_minus * 3.0).contains(&delta_t) {
                         -rule.a_minus * (-delta_t / rule.tau_minus).exp()
                     } else {
                         0.0
@@ -809,6 +891,74 @@ mod tests {
             net.tick(0.5).unwrap();
         }
         assert!(net.time_ms > 0.0);
+    }
+
+    #[test]
+    fn test_overlapping_spikes_all_delivered() {
+        // Source fires twice within one synaptic delay; both spikes must
+        // arrive (the old last-spike-only scheme delivered just one).
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        net.add_synapse(a, b, 100.0, 5.0).unwrap();
+        let mut b_spikes = 0;
+        for tick in 0..40 {
+            if tick == 0 || tick == 1 {
+                spike_now(&mut net, a);
+            }
+            net.tick(0.5).unwrap();
+            if net.last_spikes().contains(&b) {
+                b_spikes += 1;
+            }
+        }
+        assert_eq!(b_spikes, 2);
+        assert_eq!(net.spikes_in_flight(), 0);
+    }
+
+    #[test]
+    fn test_clock_keeps_precision_after_hours() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        net.add_synapse(a, b, 100.0, 1.0).unwrap();
+        // ~5.6 h in: f32 ms has a 2 ms ulp here, so `time_ms += 0.25` stalls.
+        net.time_ms = 2.0e7;
+        spike_now(&mut net, a);
+        let mut delivered_at = None;
+        for tick in 0..16 {
+            net.tick(0.25).unwrap();
+            if delivered_at.is_none() && net.last_spikes().contains(&b) {
+                delivered_at = Some(tick);
+            }
+        }
+        // Emitted at tick 0, 1 ms delay = 4 ticks of 0.25 ms → spikes at tick 4.
+        assert_eq!(delivered_at, Some(4));
+        assert!((net.clock_ms - (2.0e7 + 4.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_in_flight_spikes_survive_serde() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        net.add_synapse(a, b, 100.0, 3.0).unwrap();
+        spike_now(&mut net, a);
+        net.tick(0.5).unwrap();
+        assert_eq!(net.spikes_in_flight(), 1);
+        let json = serde_json::to_string(&net).unwrap();
+        let mut restored: SpikingNetwork = serde_json::from_str(&json).unwrap();
+        let mut fired = false;
+        for _ in 0..10 {
+            restored.tick(0.5).unwrap();
+            fired |= restored.last_spikes().contains(&b);
+        }
+        assert!(fired);
     }
 
     #[test]

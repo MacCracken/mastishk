@@ -108,14 +108,18 @@ brain.administer_drug(DrugProfile::benzodiazepine_diazepam(), 0.3);
 brain.administer_drug(DrugProfile::stimulant_amphetamine(), 0.7);
 brain.administer_drug(DrugProfile::stimulant_methylphenidate(), 0.4);
 
-// Drugs have pharmacokinetics: absorption → peak → elimination.
-// Reuptake inhibitors raise the steady-state transmitter level within hours
-// (and slow its clearance). Effects are recomputed every tick, so they do not
-// depend on tick rate and vanish on elimination.
+// Pharmacokinetics: first-order absorption and elimination (Bateman curve)
+// peaking at `onset_delay` (Tmax; e.g. sertraline ~6 h, alprazolam ~1.5 h).
+// Reuptake inhibitors raise the steady-state transmitter level and slow its
+// clearance; releasers (amphetamine) drive transmitter efflux. Effects are
+// recomputed every tick, so they do not depend on tick rate and vanish on
+// elimination.
 // Agonists/PAMs desensitize their receptors over days (tolerance); antagonists
-// upregulate them. After washout the receptor deviation shows up as withdrawal
+// upregulate them. Transmitter elevation from reuptake blockade or release
+// adapts that transmitter's receptors too, so chronic SSRIs desensitize
+// 5-HT1A autoreceptors over ~2 weeks and serotonin keeps rising (the
+// therapeutic lag). After washout, receptor deviation shows up as withdrawal
 // or rebound that fades as receptors recover.
-// Not yet modeled: the ~2-week SSRI lag via 5-HT1A autoreceptor desensitization.
 ```
 
 ## Bridge — Consuming in bhava/kiran/joshua

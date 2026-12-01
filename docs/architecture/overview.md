@@ -70,10 +70,11 @@ sub-steps of at most `coupling.max_step_seconds` (default 1 s). Each sub-step:
  2. Circadian → HPA (cortisol baseline from wake-anchored CAR)
  3. Sleep → NT (stage-driven baselines: ACh, 5-HT, histamine, orexin)
  4. Source nuclei: LC (resting tonic gated by sleep stage) sets NE baseline;
-    raphe autoreceptor tracks 5-HT
+    raphe autoreceptor tracks 5-HT, scaled by 5-HT1A availability
  5. Pharmacology (PK, net agonist/antagonist receptor adaptation, drug effects)
  6. Brain-level modulation: one smoothed serotonin-synthesis multiplier
-    (raphe × gut × photoperiod × IDO depletion × estradiol); sickness → DA
+    (raphe × gut × photoperiod × IDO depletion × estradiol) scales synthesis
+    rate and shifts the steady-state baseline (odds mapping); sickness → DA
  7. NT tick (relaxation toward baselines); phasic DA delivered → TD RPE
  8. Testosterone → amygdala
  9. NT → Amygdala, Hippocampus, PFC (age scales the WM target)

@@ -309,8 +309,8 @@ fn test_inflammation_drives_sickness_in_brain() {
     let mut brain = BrainState::default();
     brain.inflammation.infect(0.9);
 
-    // Tick 5 minutes — inflammation should produce sickness behavior + tryptophan depletion
-    for _ in 0..5 {
+    // Tick 4 hours — inflammation should produce sickness behavior + tryptophan depletion
+    for _ in 0..240 {
         brain.tick(60.0).unwrap();
     }
     assert!(brain.inflammation.sickness_behavior > 0.0);

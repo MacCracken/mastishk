@@ -151,10 +151,17 @@ impl SleepState {
     /// Advance sleep stage transitions based on time in stage.
     ///
     /// Models the ~90-minute ultradian cycle:
-    /// NREM1 → NREM2 → NREM3 → NREM2 → REM → (cycle complete) → NREM2 → ...
+    /// NREM1 → NREM2 → NREM3 → REM → (cycle complete) → NREM2 → ...
     ///
-    /// Early cycles are NREM3-dominant (longer deep sleep), later cycles are
-    /// REM-dominant (longer REM periods). Does nothing during Wake.
+    /// - **NREM3** length tracks Process S (`adenosine`): slow-wave sleep is
+    ///   front-loaded, fades after the third cycle, and rebounds after sleep
+    ///   deprivation. Skipped once pressure is low.
+    /// - **REM** periods lengthen each cycle (~10 → ~40 min).
+    /// - **NREM2** fills the rest of the 90-minute cycle, including the brief
+    ///   return to NREM2 that usually follows NREM3.
+    ///
+    /// A normal night (adenosine ~0.62 at onset) gives ~17% NREM3, ~25% REM,
+    /// ~56% NREM2. Does nothing during Wake.
     #[inline]
     pub fn tick_stage_transitions(&mut self, dt_hours: f32) {
         if self.stage == SleepStage::Wake {
@@ -184,39 +191,74 @@ impl SleepState {
     /// The stage to move to, and the duration of the current stage, if the
     /// current stage has run its course.
     fn next_transition(&self) -> Option<(SleepStage, f32)> {
-        // Stage durations (in hours) — vary by cycle
-        let nrem3_duration = if self.cycles_completed < 2 { 0.5 } else { 0.2 };
-        let rem_duration = if self.cycles_completed < 2 {
-            0.17
-        } else {
-            0.33
-        };
-        // Time asleep at the moment the current stage ends: `total_sleep` is
-        // advanced for the whole step by `tick_adenosine`, so back out the
-        // part of the step not yet spent in earlier stages.
+        let nrem3 = self.nrem3_duration();
+        let rem = self.rem_duration();
         match self.stage {
-            SleepStage::Nrem1 if self.time_in_stage > 0.1 => Some((SleepStage::Nrem2, 0.1)),
-            SleepStage::Nrem2 if self.time_in_stage > 0.33 => {
-                // First pass through NREM2 → NREM3; return pass → REM.
-                // Use time asleep (at this stage's end) to tell them apart.
-                let slept = self.total_sleep - (self.time_in_stage - 0.33);
-                if slept < (self.cycles_completed as f32 + 0.5) * 1.5 {
-                    Some((SleepStage::Nrem3, 0.33))
+            SleepStage::Nrem1 if self.time_in_stage > NREM1_HOURS => {
+                Some((SleepStage::Nrem2, NREM1_HOURS))
+            }
+            SleepStage::Nrem2 => {
+                let onset = if self.cycles_completed == 0 {
+                    NREM1_HOURS
                 } else {
-                    Some((SleepStage::Rem, 0.33))
+                    0.0
+                };
+                let nrem2 = (CYCLE_HOURS - nrem3 - rem - onset).max(MIN_NREM2_HOURS);
+                if self.time_in_stage > nrem2 {
+                    let next = if nrem3 > MIN_NREM3_HOURS {
+                        SleepStage::Nrem3
+                    } else {
+                        SleepStage::Rem
+                    };
+                    Some((next, nrem2))
+                } else {
+                    None
                 }
             }
-            SleepStage::Nrem3 if self.time_in_stage > nrem3_duration => {
-                Some((SleepStage::Nrem2, nrem3_duration))
-            }
+            SleepStage::Nrem3 if self.time_in_stage > nrem3 => Some((SleepStage::Rem, nrem3)),
             // Start a new cycle
-            SleepStage::Rem if self.time_in_stage > rem_duration => {
-                Some((SleepStage::Nrem2, rem_duration))
-            }
+            SleepStage::Rem if self.time_in_stage > rem => Some((SleepStage::Nrem2, rem)),
             _ => None,
         }
     }
+
+    /// NREM3 duration (hours) for the current sleep pressure: slow-wave sleep
+    /// tracks Process S (Borbély 1982), so it is long early in the night and
+    /// after deprivation, and absent once pressure has dissipated.
+    #[inline]
+    fn nrem3_duration(&self) -> f32 {
+        (NREM3_HOURS_PER_PRESSURE * (self.adenosine - NREM3_PRESSURE_FLOOR))
+            .clamp(0.0, MAX_NREM3_HOURS)
+    }
+
+    /// REM duration (hours) for the current cycle: ~10 min in the first
+    /// cycle, ~7 min longer each cycle, up to ~36 min.
+    #[inline]
+    fn rem_duration(&self) -> f32 {
+        (FIRST_REM_HOURS + REM_GROWTH_HOURS * self.cycles_completed as f32).min(MAX_REM_HOURS)
+    }
 }
+
+/// Nominal ultradian cycle length (hours).
+const CYCLE_HOURS: f32 = 1.5;
+/// NREM1 at sleep onset (hours).
+const NREM1_HOURS: f32 = 0.1;
+/// Shortest NREM2 period per cycle (hours).
+const MIN_NREM2_HOURS: f32 = 0.33;
+/// NREM3 hours per unit of adenosine above the floor.
+const NREM3_HOURS_PER_PRESSURE: f32 = 3.5;
+/// Adenosine below which no NREM3 occurs.
+const NREM3_PRESSURE_FLOOR: f32 = 0.2;
+/// Longest NREM3 bout (hours).
+const MAX_NREM3_HOURS: f32 = 0.75;
+/// NREM3 bouts shorter than this (hours, 1 min) are skipped.
+const MIN_NREM3_HOURS: f32 = 1.0 / 60.0;
+/// First REM period (hours).
+const FIRST_REM_HOURS: f32 = 0.17;
+/// REM lengthening per completed cycle (hours).
+const REM_GROWTH_HOURS: f32 = 0.12;
+/// Longest REM period (hours).
+const MAX_REM_HOURS: f32 = 0.6;
 
 /// Upper bound on stage transitions processed in one `tick_stage_transitions`.
 const MAX_TRANSITIONS_PER_TICK: usize = 64;
@@ -388,6 +430,59 @@ mod tests {
         }
         // Should have completed at least 3 cycles (~90 min each, 8hr = ~5 cycles)
         assert!(s.cycles_completed >= 3, "cycles={}", s.cycles_completed);
+    }
+
+    fn night(adenosine_at_onset: f32) -> (f32, f32, f32, Vec<f32>, Vec<f32>) {
+        let mut s = SleepState {
+            adenosine: adenosine_at_onset,
+            ..Default::default()
+        };
+        s.fall_asleep();
+        let dt = 1.0 / 60.0;
+        let (mut n2, mut n3, mut rem) = (0.0, 0.0, 0.0);
+        let (mut n3_by_cycle, mut rem_by_cycle) = (vec![0.0; 8], vec![0.0; 8]);
+        for _ in 0..480 {
+            s.tick_adenosine(dt).unwrap();
+            s.tick_stage_transitions(dt);
+            let c = (s.cycles_completed as usize).min(7);
+            match s.stage {
+                SleepStage::Nrem2 => n2 += dt,
+                SleepStage::Nrem3 => {
+                    n3 += dt;
+                    n3_by_cycle[c] += dt;
+                }
+                SleepStage::Rem => {
+                    rem += dt;
+                    rem_by_cycle[c] += dt;
+                }
+                _ => {}
+            }
+        }
+        (n2 / 8.0, n3 / 8.0, rem / 8.0, n3_by_cycle, rem_by_cycle)
+    }
+
+    #[test]
+    fn test_night_architecture_matches_norms() {
+        // Young adult norms: N3 ~15–20%, REM ~20–25%, N2 ~45–55%+.
+        let (n2, n3, rem, n3_cycles, rem_cycles) = night(0.62);
+        assert!((0.13..=0.22).contains(&n3), "N3 {n3}");
+        assert!((0.20..=0.28).contains(&rem), "REM {rem}");
+        assert!((0.45..=0.62).contains(&n2), "N2 {n2}");
+        // N3 front-loaded: the first two cycles hold most of it.
+        let total: f32 = n3_cycles.iter().sum();
+        assert!((n3_cycles[0] + n3_cycles[1]) / total > 0.8);
+        assert!(n3_cycles[3] < 1e-6, "N3 in cycle 4: {}", n3_cycles[3]);
+        // REM periods lengthen across the night.
+        assert!(rem_cycles[3] > 2.0 * rem_cycles[0], "{rem_cycles:?}");
+    }
+
+    #[test]
+    fn test_deprivation_rebounds_slow_wave_sleep() {
+        let (_, normal, _, _, _) = night(0.62);
+        let (_, deprived, _, _, _) = night(0.85);
+        let (_, short, _, _, _) = night(0.4);
+        assert!(deprived > normal + 0.05, "{deprived} vs {normal}");
+        assert!(short < normal, "{short} vs {normal}");
     }
 
     #[test]

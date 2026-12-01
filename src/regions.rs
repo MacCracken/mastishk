@@ -669,13 +669,33 @@ impl Default for RapheState {
 }
 
 impl RapheState {
-    /// Tick raphe dynamics. Firing rate modulated by autoreceptor feedback.
+    /// Tick raphe dynamics. Firing rate modulated by autoreceptor feedback,
+    /// with fully sensitive 5-HT1A autoreceptors.
     #[inline]
     pub fn tick(&mut self, serotonin_level: f32, dt: f32) -> Result<(), MastishkError> {
+        self.tick_with_autoreceptor(serotonin_level, 1.0, dt)
+    }
+
+    /// Tick raphe dynamics with 5-HT1A autoreceptor availability (1.0 =
+    /// normal). Desensitized autoreceptors (e.g. after weeks of SSRI) weaken
+    /// the feedback, so firing — and serotonin output — recovers. This is
+    /// the mechanism usually given for the ~2-week SSRI therapeutic lag
+    /// (Blier & de Montigny 1994).
+    ///
+    /// # Errors
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
+    #[inline]
+    pub fn tick_with_autoreceptor(
+        &mut self,
+        serotonin_level: f32,
+        ht1a_availability: f32,
+        dt: f32,
+    ) -> Result<(), MastishkError> {
         validate_dt(dt)?;
         let alpha = 1.0 - (-0.05 * dt).exp();
         // Autoreceptor: high 5-HT suppresses raphe firing (negative feedback)
-        self.autoreceptor_inhibition = serotonin_level * 0.5;
+        self.autoreceptor_inhibition = serotonin_level * 0.5 * ht1a_availability.max(0.0);
         let target = (0.6 - self.autoreceptor_inhibition).clamp(0.1, 0.8);
         self.firing_rate += (target - self.firing_rate) * alpha;
         tracing::trace!(rate = self.firing_rate, "raphe tick");
