@@ -69,27 +69,27 @@ pre-1.3 LIF behavior, set `refractory_ms: 0.0`.
 
 ### Performance
 
-1.2.1 code vs 1.3.0 code, identical bench definitions. The final
-measurement ran while other builds were loading the machine, so it
-interleaves 1.2.1 and 1.3.0 per benchmark over two rounds and takes the best
-median of each. It agrees with a clean back-to-back run taken before the
-input API landed. Everything not listed moved within noise (±4%).
+1.2.1 code vs 1.3.0 code, identical bench definitions, measured three ways
+as other builds kept loading the machine: an interleaved best-of-two A/B, a
+clean back-to-back run before the input API landed, and the recorded
+`bench-history.csv` run (commit `01d7a03`). The recorded run had light
+background load (median load average 2.2 on 16 cores); functions unchanged
+since 1.2.0 stayed within ±5% in it. Everything not listed moved within noise.
 
-| Benchmark | 1.2.1 | 1.3.0 | Δ |
+| Benchmark | 1.2.1 | 1.3.0 | Δ (range across runs) |
 |---|---|---|---|
-| `hpa_tick` | 27.5 ns | 30.5 ns | +11% |
-| `spiking_network_100n_300syn_tick_0_5ms` | 321.1 ns | 337.4 ns | +5% |
-| `spiking_network_100n_active_tick_0_5ms` | — | ~876 ns | new |
+| `hpa_tick` | 25.0–27.5 ns | 29.2–30.5 ns | +10% to +17% |
+| `spiking_network_100n_300syn_tick_0_5ms` | 321–327 ns | 337–350 ns | +5% to +8% |
+| `spiking_network_100n_active_tick_0_5ms` | — | 850 ns (recorded) | new |
 
 - `hpa_tick`: tunable kinetics turn compile-time constants into runtime
-  divisions (~3 ns per tick, < 1% of a brain tick). CRH clearance and
+  divisions (~3–4 ns per tick, < 1% of a brain tick). CRH clearance and
   feedback share one `exp`, and `dt = 0` returns early. Before those two
   changes the cost was +21%.
 - Spiking (idle network): the refractory check runs on every LIF step
   (~0.5 ns per neuron). The external-input buffer adds nothing measurable.
-- The active-network figure is an upper bound measured under load; record a
-  clean baseline with `make bench` on an idle machine. `bench-history.csv`
-  has no 1.3.0 row yet for the same reason.
+- Active network: ~850 ns per 0.5 ms tick at ~22 Hz per neuron, the first
+  measurement of spike queueing, delivery and STDP under load.
 
 ## [1.2.1] - 2026-12-01
 
