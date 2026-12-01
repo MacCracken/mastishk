@@ -30,14 +30,53 @@ pub enum MastishkError {
     /// Invalid drug parameter.
     #[error("invalid drug parameter: {0}")]
     InvalidDrugParameter(String),
+
+    /// Time delta is NaN or infinite.
+    #[error("non-finite time delta: {0}")]
+    NonFiniteTimeDelta(f32),
 }
 
-/// Validate that a time delta is non-negative.
+/// Validate that a time delta is finite and non-negative.
+///
+/// A NaN `dt` would otherwise propagate into every state variable, and an
+/// infinite one saturates every exponential smoother in a single step.
 #[inline]
 pub(crate) fn validate_dt(dt: f32) -> Result<(), MastishkError> {
-    if dt < 0.0 {
+    if !dt.is_finite() {
+        Err(MastishkError::NonFiniteTimeDelta(dt))
+    } else if dt < 0.0 {
         Err(MastishkError::NegativeTimeDelta(dt))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_dt_accepts_zero_and_positive() {
+        assert!(validate_dt(0.0).is_ok());
+        assert!(validate_dt(1.0).is_ok());
+        assert!(validate_dt(f32::MAX).is_ok());
+    }
+
+    #[test]
+    fn test_validate_dt_rejects_negative() {
+        assert!(matches!(
+            validate_dt(-1.0),
+            Err(MastishkError::NegativeTimeDelta(_))
+        ));
+    }
+
+    #[test]
+    fn test_validate_dt_rejects_non_finite() {
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(matches!(
+                validate_dt(dt),
+                Err(MastishkError::NonFiniteTimeDelta(_))
+            ));
+        }
     }
 }

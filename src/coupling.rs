@@ -71,6 +71,20 @@ pub struct CouplingParams {
     pub circuit_gain: CircuitGainParams,
     /// Brain region coupling parameters.
     pub region: RegionCouplingParams,
+    /// Largest internal step (seconds) [`crate::brain::BrainState::tick`]
+    /// takes; longer `dt`s are split into equal sub-steps. Many couplings
+    /// apply a drive and a relaxation as separate exponential updates, which
+    /// is accurate only while `dt` is small against their ~5–20 s time
+    /// constants; at dt = 60 s unsplit, sympathetic tone settles near 0.2
+    /// where fine stepping gives 0.55. Default 1.0. Set to `0.0` (or any
+    /// non-positive or non-finite value) to disable sub-stepping and trade
+    /// accuracy for a fixed per-call cost.
+    #[serde(default = "default_max_step_seconds")]
+    pub max_step_seconds: f32,
+}
+
+fn default_max_step_seconds() -> f32 {
+    1.0
 }
 
 /// Tunable parameters for brain region couplings.
@@ -118,6 +132,7 @@ impl Default for CouplingParams {
             dmn_hpa_feedback_floor: 0.1,
             circuit_gain: CircuitGainParams::default(),
             region: RegionCouplingParams::default(),
+            max_step_seconds: default_max_step_seconds(),
         }
     }
 }
@@ -345,12 +360,33 @@ pub fn apply_nt_pfc_coupling(
     amygdala: &AmygdalaState,
     dt: f32,
 ) -> Result<(), MastishkError> {
+    apply_nt_pfc_coupling_with_maturation(profile, pfc, hpa, sleep, amygdala, 1.0, dt)
+}
+
+/// [`apply_nt_pfc_coupling`] with a PFC maturation factor (0.0–1.0, e.g.
+/// [`crate::brain::AgeProfile::pfc_maturation`]) scaling the working-memory
+/// capacity target. Scaling the target, rather than the capacity itself each
+/// tick, keeps the result independent of tick rate.
+///
+/// # Errors
+/// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+/// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
+#[inline]
+pub fn apply_nt_pfc_coupling_with_maturation(
+    profile: &NeurotransmitterProfile,
+    pfc: &mut PfcState,
+    hpa: &HpaState,
+    sleep: &SleepState,
+    amygdala: &AmygdalaState,
+    maturation: f32,
+    dt: f32,
+) -> Result<(), MastishkError> {
     validate_dt(dt)?;
     let alpha = 1.0 - (-0.1 * dt).exp();
 
     // Dopamine inverted-U on working memory capacity: peaks at DA=0.5
     let da_effect = 1.0 - 4.0 * (profile.dopamine.level - 0.5).powi(2);
-    let wm_target = 0.7 * da_effect.clamp(0.0, 1.0);
+    let wm_target = 0.7 * da_effect.clamp(0.0, 1.0) * maturation.clamp(0.0, 1.0);
     pfc.working_memory_capacity += (wm_target - pfc.working_memory_capacity) * alpha;
     pfc.working_memory_capacity = pfc.working_memory_capacity.clamp(0.3, 1.0);
 

@@ -8,10 +8,11 @@ Mastishk is a pure computational neuroscience library providing neurotransmitter
 
 | Area | Risk | Mitigation |
 |------|------|------------|
-| Floating-point arithmetic | NaN/Inf propagation from extreme inputs | All levels clamped to 0.0..=1.0; division guarded |
+| Floating-point arithmetic | NaN/Inf propagation from extreme inputs | Non-finite `dt` rejected (`NonFiniteTimeDelta`); NaN doses treated as 0; levels clamped to 0.0..=1.0; division guarded |
 | Serde deserialization | Crafted JSON with out-of-range values | Struct validation via serde derive; consumers should validate |
 | Circuit simulation | Large population/synapse counts | Bounded by consumer input; no unbounded allocation |
-| Sleep/circadian tick | Extreme dt values | Exponential decay math remains stable; outputs clamped |
+| Spiking simulation | Huge `dt_ms`, hand-edited networks | Integer sub-step counts (no float-stall hang); buffers resized to `neurons.len()`; out-of-range synapse indices ignored, never indexed |
+| Sleep/circadian/brain tick | Extreme dt values | Exact exponential updates; stage transitions bounded per tick; `BrainState` sub-steps capped at `MAX_SUBSTEPS` |
 | AI client (opt-in) | Network I/O to daimon/hoosh | Feature-gated; not compiled by default |
 | Dependencies | Supply chain compromise | cargo-deny, cargo-audit in CI; minimal core deps |
 
@@ -19,7 +20,8 @@ Mastishk is a pure computational neuroscience library providing neurotransmitter
 
 | Version | Supported |
 |---------|-----------|
-| 0.1.x | Yes |
+| 1.2.x | Yes |
+| < 1.2 | No |
 
 ## Reporting
 

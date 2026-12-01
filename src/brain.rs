@@ -13,8 +13,8 @@ use crate::coupling::{
     CouplingParams, apply_amygdala_hpa_coupling, apply_arousal_circuit_coupling,
     apply_circadian_hpa_coupling, apply_dmn_hpa_coupling, apply_nt_amygdala_coupling,
     apply_nt_basal_ganglia_coupling, apply_nt_cerebellum_coupling, apply_nt_hippocampus_coupling,
-    apply_nt_pfc_coupling, apply_sleep_neurotransmitter_coupling, composite_arousal,
-    composite_stress,
+    apply_nt_pfc_coupling_with_maturation, apply_sleep_neurotransmitter_coupling,
+    composite_arousal, composite_stress,
 };
 use crate::dmn::DmnState;
 use crate::error::{MastishkError, validate_dt};
@@ -25,7 +25,7 @@ use crate::regions::{
     AccState, AmygdalaState, BasalGangliaState, CerebellumState, HippocampusState, InsulaState,
     LocusCoeruleusState, PfcState, RapheState, RewardCircuitState,
 };
-use crate::sleep::SleepState;
+use crate::sleep::{SleepStage, SleepState};
 
 /// Unified brain state combining all neuroscience subsystems with cross-module coupling.
 ///
@@ -112,6 +112,66 @@ pub struct BrainState {
     /// Age profile (modulates PFC maturation, dopamine capacity, sleep depth).
     #[serde(default)]
     pub age: AgeProfile,
+    /// Parameter modulations applied by the last tick (bookkeeping so each
+    /// tick replaces, rather than compounds, the previous one).
+    #[serde(default)]
+    pub modulation: AppliedModulation,
+}
+
+/// Parameter modulations that [`BrainState::tick`] layers on top of the
+/// neurotransmitter profile, recorded so the next tick can remove them exactly.
+///
+/// Without this, modifiers applied as `rate *= modifier` every tick compound
+/// geometrically (serotonin synthesis collapsed to its clamp floor) and
+/// offsets applied as `baseline -= x` every tick ratchet without recovering.
+/// Values set directly on the profile (for example a character's dopamine
+/// baseline) are preserved underneath. Opaque by design; it is serialized so
+/// saved states resume exactly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppliedModulation {
+    /// Smoothed serotonin synthesis multiplier (raphe, gut, photoperiod,
+    /// inflammation, estradiol), tracked toward its target over time.
+    serotonin_synthesis_multiplier: f32,
+    /// Ratio actually applied to `serotonin.synthesis_rate` after clamping.
+    serotonin_synthesis_applied: f32,
+    /// Offset actually applied to `dopamine.baseline` (inflammation).
+    dopamine_baseline_offset: f32,
+}
+
+impl Default for AppliedModulation {
+    fn default() -> Self {
+        Self {
+            serotonin_synthesis_multiplier: 1.0,
+            serotonin_synthesis_applied: 1.0,
+            dopamine_baseline_offset: 0.0,
+        }
+    }
+}
+
+/// Maximum sub-steps one [`BrainState::tick`] call takes (about two weeks of
+/// simulated time at the default 1 s step).
+pub const MAX_SUBSTEPS: u64 = 1_209_600;
+
+/// Bounds on the modulated serotonin synthesis rate (per second).
+const SEROTONIN_SYNTHESIS_RANGE: (f32, f32) = (0.005, 0.1);
+/// Smoothing rate (1/s) of the serotonin synthesis multiplier.
+const SEROTONIN_MODULATION_RATE: f32 = 0.02;
+/// Estradiol → serotonin synthesis gain: multiplier `1 + (E − 0.5)·gain`.
+const ESTRADIOL_SEROTONIN_GAIN: f32 = 0.4;
+/// Maximum fractional dopamine-baseline reduction from sickness behavior
+/// (inflammation-induced anhedonia; Felger & Miller 2012).
+const SICKNESS_DOPAMINE_REDUCTION: f32 = 0.3;
+
+/// Resting locus coeruleus tonic rate by sleep stage: LC firing slows in NREM
+/// and nearly stops in REM (Aston-Jones & Bloom 1981).
+#[inline]
+fn lc_resting_tonic(stage: SleepStage) -> f32 {
+    match stage {
+        SleepStage::Wake => LocusCoeruleusState::WAKE_RESTING_TONIC,
+        SleepStage::Nrem1 | SleepStage::Nrem2 => 0.15,
+        SleepStage::Nrem3 => 0.1,
+        SleepStage::Rem => 0.02,
+    }
 }
 
 /// Sex hormone levels — slow-changing modulators of neurotransmitter dynamics
@@ -254,7 +314,13 @@ impl Default for TdLearner {
 }
 
 impl TdLearner {
-    /// Update value estimate from dopamine phasic RPE signal.
+    /// Update the value estimate by `learning_rate × rpe`.
+    ///
+    /// [`BrainState::tick`] passes the phasic dopamine delivered during the
+    /// step (the part of the burst its decay consumed), so a burst of
+    /// magnitude `m` moves the estimate by `learning_rate × m` in total
+    /// regardless of tick rate. Calling this every tick with the raw
+    /// `dopamine_phasic` level instead would scale learning with frame rate.
     #[inline]
     pub fn update(&mut self, dopamine_phasic: f32) {
         self.value_estimate += self.learning_rate * dopamine_phasic;
@@ -303,9 +369,9 @@ impl OpponentProcess {
     #[inline]
     pub fn tick(&mut self, dt: f32) {
         // A-process decays fast
-        self.a_process *= (-dt / 0.5).exp(); // ~500ms half-life
+        self.a_process *= (-dt / 0.5).exp(); // τ = 0.5 s (half-life ≈ 0.35 s)
         // B-process decays slowly
-        self.b_process *= (-dt / 5.0).exp(); // ~5s half-life
+        self.b_process *= (-dt / 5.0).exp(); // τ = 5 s (half-life ≈ 3.5 s)
     }
 
     /// Trigger a hedonic event (reward/pleasure).
@@ -329,22 +395,54 @@ impl OpponentProcess {
 impl BrainState {
     /// Advance all subsystems by `dt` seconds, applying cross-module couplings.
     ///
-    /// # Tick Order (~30 steps, causal flow)
+    /// # Tick Order (causal flow)
     ///
-    /// Circadian → HPA/NT couplings → Pharmacology → NT tick → Hormones →
-    /// Age → Regions (amygdala→hippocampus→PFC) → HPA stress inputs →
-    /// Inflammation chain → Gut-brain → Basal ganglia → Cerebellum →
-    /// Region ticks → Autonomic → Interoception → Circuit → Sleep → EEG →
-    /// Photoperiod → Age modifiers
+    /// Remove last tick's modulations → Circadian → HPA/NT couplings →
+    /// Source nuclei (LC, raphe) → Pharmacology → Modulation → NT tick →
+    /// Hormones → Regions (amygdala→hippocampus→PFC) → HPA stress inputs →
+    /// Inflammation → Gut-brain → Basal ganglia → Cerebellum → Region ticks →
+    /// TD learning → Autonomic → Interoception → Circuit → Sleep → EEG
+    ///
+    /// Drug effects and parameter modulations are recomputed every tick and
+    /// replace the previous tick's, so results do not depend on tick rate.
+    ///
+    /// A `dt` longer than [`CouplingParams::max_step_seconds`] (default 1 s)
+    /// is split into equal sub-steps, so a 60 s tick costs about 60 fine
+    /// ticks. Sub-steps are capped at [`MAX_SUBSTEPS`] per call; beyond that
+    /// the step size grows instead.
     ///
     /// # Errors
-    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`.
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
     #[inline]
     pub fn tick(&mut self, dt: f32) -> Result<(), MastishkError> {
         validate_dt(dt)?;
+        let max_step = self.coupling.max_step_seconds;
+        if max_step.is_finite() && max_step > 0.0 && dt > max_step {
+            // Float-to-int `as` saturates; the cap bounds work for huge dt.
+            let steps = ((dt / max_step).ceil() as u64).clamp(1, MAX_SUBSTEPS);
+            let step = dt / steps as f32;
+            tracing::trace!(dt, steps, step, "brain state sub-stepping");
+            for _ in 0..steps {
+                self.step(step)?;
+            }
+            Ok(())
+        } else {
+            self.step(dt)
+        }
+    }
+
+    /// One integration step of `dt` seconds (already validated).
+    #[inline]
+    fn step(&mut self, dt: f32) -> Result<(), MastishkError> {
         let dt_hours = dt / 3600.0;
 
         tracing::trace!(dt, dt_hours, "brain state tick");
+
+        // 0. Remove last tick's modulations (reverse order of application) so
+        //    every coupling below sees the underlying parameters.
+        self.remove_modulation();
+        self.pharmacology.remove_effects(&mut self.neurotransmitter);
 
         // 1. Circadian clock (master pacemaker)
         self.circadian.tick(dt_hours)?;
@@ -365,46 +463,36 @@ impl BrainState {
             dt,
         )?;
 
-        // 4. Pharmacology (drug PK, receptor desensitization, NT modification)
+        // 4. Source nuclei: the LC (gated by sleep stage) sets the NE baseline;
+        //    the raphe autoreceptor tracks 5-HT. Before pharmacology, so drug
+        //    effects on NE layer on top instead of being overwritten.
+        self.locus_coeruleus
+            .tick_toward(lc_resting_tonic(self.sleep.stage), dt)?;
+        self.neurotransmitter.norepinephrine.baseline =
+            self.locus_coeruleus.ne_output().clamp(0.02, 0.9);
+        self.raphe.tick(self.neurotransmitter.serotonin.level, dt)?;
+
+        // 5. Pharmacology (drug PK, receptor adaptation, NT effects)
         self.pharmacology.tick(dt, &mut self.neurotransmitter)?;
 
-        // 4.5 Source nuclei: LC drives NE, raphe drives 5-HT synthesis
-        self.locus_coeruleus.tick(dt)?;
-        self.neurotransmitter.norepinephrine.baseline =
-            self.locus_coeruleus.ne_output().clamp(0.1, 0.9);
-        self.raphe.tick(self.neurotransmitter.serotonin.level, dt)?;
-        {
-            let raphe_mod = self.raphe.serotonin_synthesis_modifier();
-            let alpha = 1.0 - (-0.02 * dt).exp();
-            self.neurotransmitter.serotonin.synthesis_rate *= 1.0 + (raphe_mod - 1.0) * alpha;
-            self.neurotransmitter.serotonin.synthesis_rate = self
-                .neurotransmitter
-                .serotonin
-                .synthesis_rate
-                .clamp(0.005, 0.1);
-        }
+        // 6. Brain-level parameter modulation (serotonin synthesis, sickness → DA)
+        self.apply_modulation(dt);
 
-        // 5. Neurotransmitter tick
+        // 7. Neurotransmitter tick. The phasic DA consumed by decay this step
+        //    is the RPE delivered to TD learning (integrates to the burst size).
+        let phasic_before = self.neurotransmitter.dopamine_phasic;
         self.neurotransmitter.tick_all(dt)?;
+        let rpe_delivered = phasic_before - self.neurotransmitter.dopamine_phasic;
 
-        // 5.5 Sex hormone modulation (slow-acting, modulates NT synthesis + region reactivity)
+        // 7.5 Testosterone → amygdala activation boost (risk-taking, reactivity)
         {
             let alpha = 1.0 - (-0.01 * dt).exp();
-            // Estradiol → serotonin synthesis boost (mood stabilization)
-            let estradiol_boost = (self.hormones.estradiol - 0.5) * 0.02;
-            self.neurotransmitter.serotonin.synthesis_rate += estradiol_boost * alpha;
-            self.neurotransmitter.serotonin.synthesis_rate = self
-                .neurotransmitter
-                .serotonin
-                .synthesis_rate
-                .clamp(0.005, 0.1);
-            // Testosterone → amygdala activation boost (risk-taking, reactivity)
             let testosterone_boost = (self.hormones.testosterone - 0.5) * 0.05;
             self.amygdala.activation =
                 (self.amygdala.activation + testosterone_boost * alpha).clamp(0.0, 1.0);
         }
 
-        // 6. NT → Amygdala coupling (sensory region first)
+        // 8. NT → Amygdala coupling (sensory region first)
         apply_nt_amygdala_coupling(
             &self.neurotransmitter,
             &mut self.amygdala,
@@ -413,7 +501,7 @@ impl BrainState {
             dt,
         )?;
 
-        // 7. NT → Hippocampus coupling (context)
+        // 9. NT → Hippocampus coupling (context)
         apply_nt_hippocampus_coupling(
             &self.neurotransmitter,
             &mut self.hippocampus,
@@ -423,17 +511,18 @@ impl BrainState {
             dt,
         )?;
 
-        // 8. NT → PFC coupling (executive, reads amygdala/hippocampus)
-        apply_nt_pfc_coupling(
+        // 10. NT → PFC coupling (executive, reads amygdala; age scales WM target)
+        apply_nt_pfc_coupling_with_maturation(
             &self.neurotransmitter,
             &mut self.pfc,
             &self.hpa,
             &self.sleep,
             &self.amygdala,
+            self.age.pfc_maturation(),
             dt,
         )?;
 
-        // 9. Amygdala → HPA coupling (threat → stress)
+        // 11. Amygdala → HPA coupling (threat → stress)
         apply_amygdala_hpa_coupling(
             &self.amygdala,
             &mut self.hpa,
@@ -441,18 +530,18 @@ impl BrainState {
             dt,
         )?;
 
-        // 10. DMN → HPA (rumination as chronic stressor)
+        // 12. DMN → HPA (rumination as chronic stressor)
         apply_dmn_hpa_coupling(&self.dmn, &mut self.hpa, &self.coupling, dt)?;
 
-        // 10.5 Inflammation → HPA (cytokines as stressor)
+        // 12.5 Inflammation → HPA (cytokines as stressor)
         if self.inflammation.cytokine_level > 0.1 {
             self.hpa.stress(self.inflammation.cytokine_level * 0.2 * dt);
         }
 
-        // 11. HPA tick
+        // 13. HPA tick
         self.hpa.tick(dt)?;
 
-        // 11.5 Gut-brain → inflammation (microbiome dampens inflammation)
+        // 14. Gut-brain → inflammation (microbiome dampens inflammation)
         {
             let dampen = self.gut_brain.microbiome_diversity * 0.1;
             let alpha = 1.0 - (-0.02 * dt).exp();
@@ -460,41 +549,12 @@ impl BrainState {
                 (self.inflammation.microglial_activation - dampen * alpha).max(0.0);
         }
 
-        // 11.6 Inflammation → NT (tryptophan depletion → serotonin, cytokine fatigue → dopamine)
-        {
-            let depletion = self.inflammation.tryptophan_depletion();
-            let alpha = 1.0 - (-0.05 * dt).exp();
-            self.neurotransmitter.serotonin.synthesis_rate *= 1.0 - depletion * 0.3 * alpha;
-            self.neurotransmitter.serotonin.synthesis_rate = self
-                .neurotransmitter
-                .serotonin
-                .synthesis_rate
-                .clamp(0.005, 0.1);
-            // Sickness behavior reduces dopamine motivation
-            let fatigue = self.inflammation.sickness_behavior * 0.15;
-            self.neurotransmitter.dopamine.baseline =
-                (self.neurotransmitter.dopamine.baseline - fatigue * alpha).max(0.1);
-        }
-
-        // 11.7 Inflammation tick
+        // 15. Inflammation and gut-brain ticks (their NT effects are applied
+        //     in step 6 of the next tick)
         self.inflammation.tick(dt)?;
-
-        // 11.8 Gut-brain → NT (gut serotonin modulates central synthesis)
-        {
-            let modifier = self.gut_brain.central_serotonin_modifier();
-            let alpha = 1.0 - (-0.01 * dt).exp();
-            self.neurotransmitter.serotonin.synthesis_rate *= 1.0 + (modifier - 1.0) * alpha;
-            self.neurotransmitter.serotonin.synthesis_rate = self
-                .neurotransmitter
-                .serotonin
-                .synthesis_rate
-                .clamp(0.005, 0.1);
-        }
-
-        // 11.9 Gut-brain tick
         self.gut_brain.tick(dt)?;
 
-        // 12. NT → Basal Ganglia coupling
+        // 16. NT → Basal Ganglia coupling
         apply_nt_basal_ganglia_coupling(
             &self.neurotransmitter,
             &mut self.basal_ganglia,
@@ -504,7 +564,7 @@ impl BrainState {
             dt,
         )?;
 
-        // 13. NT → Cerebellum coupling
+        // 17. NT → Cerebellum coupling
         apply_nt_cerebellum_coupling(
             &self.neurotransmitter,
             &mut self.cerebellum,
@@ -512,17 +572,17 @@ impl BrainState {
             dt,
         )?;
 
-        // 14-18. Region ticks
+        // 18. Region ticks
         self.amygdala.tick(dt)?;
         self.hippocampus.tick(dt)?;
         self.pfc.tick(dt)?;
         self.basal_ganglia.tick(dt)?;
         self.cerebellum.tick(dt)?;
         self.reward_circuit.tick(dt)?;
+        self.dmn.tick(dt)?;
 
-        // TD learning: dopamine phasic RPE updates value estimates
-        self.td_learner
-            .update(self.neurotransmitter.dopamine_phasic);
+        // TD learning: phasic DA RPE delivered this step updates value estimates
+        self.td_learner.update(rpe_delivered);
         // Opponent process: hedonic adaptation dynamics
         self.opponent_process.tick(dt);
 
@@ -535,7 +595,7 @@ impl BrainState {
         );
         self.insula.tick(dt)?;
 
-        // 18.5 Autonomic coupling (driven by NE, cortisol, amygdala, vagal tone)
+        // 19. Autonomic coupling (driven by NE, cortisol, amygdala, vagal tone)
         {
             let alpha = 1.0 - (-0.1 * dt).exp();
             // NE + cortisol → sympathetic
@@ -549,14 +609,14 @@ impl BrainState {
                 (self.autonomic.parasympathetic + para_drive * alpha).min(1.0);
         }
 
-        // 18.6 Autonomic tick
+        // 20. Autonomic tick
         self.autonomic.tick(dt)?;
 
-        // 18.7 Interoceptive coupling (PE from autonomic vs prediction)
+        // 21. Interoceptive coupling (PE from autonomic vs prediction)
         self.interoception
             .update_from_autonomic(self.autonomic.balance(), dt);
 
-        // 19. Arousal → circuit coupling
+        // 22. Arousal → circuit coupling
         apply_arousal_circuit_coupling(
             &self.neurotransmitter,
             &mut self.circuit,
@@ -565,14 +625,13 @@ impl BrainState {
             dt,
         )?;
 
-        // 20. Sleep adenosine dynamics
+        // 23. Sleep adenosine dynamics
         self.sleep.tick_adenosine(dt_hours)?;
         self.sleep.tick_stage_transitions(dt_hours);
 
-        // 20.5 EEG target computation + smooth transition
+        // 24. EEG target computation + smooth transition
         {
             use crate::eeg::EegState;
-            use crate::sleep::SleepStage;
             let target = match self.sleep.stage {
                 SleepStage::Nrem3 => EegState {
                     delta: 0.8,
@@ -617,26 +676,75 @@ impl BrainState {
             self.eeg.tick_toward(&target, dt)?;
         }
 
-        // 20.6 Photoperiod → serotonin synthesis (seasonal effect)
-        {
-            let modifier = self.circadian.serotonin_photoperiod_modifier();
-            let alpha = 1.0 - (-0.001 * dt).exp(); // very slow (seasonal timescale)
-            self.neurotransmitter.serotonin.synthesis_rate *= 1.0 + (modifier - 1.0) * alpha;
-            self.neurotransmitter.serotonin.synthesis_rate = self
-                .neurotransmitter
-                .serotonin
-                .synthesis_rate
-                .clamp(0.005, 0.1);
-        }
-
-        // 20.7 Age modifiers (multiplicative, slow)
-        {
-            let pfc_factor = self.age.pfc_maturation();
-            self.pfc.working_memory_capacity *= pfc_factor;
-            self.pfc.working_memory_capacity = self.pfc.working_memory_capacity.clamp(0.2, 1.0);
-        }
-
         Ok(())
+    }
+
+    /// Undo [`Self::apply_modulation`] from the previous tick.
+    #[inline]
+    fn remove_modulation(&mut self) {
+        let m = &mut self.modulation;
+        let nt = &mut self.neurotransmitter;
+        if m.serotonin_synthesis_applied > 0.0 && m.serotonin_synthesis_applied != 1.0 {
+            nt.serotonin.synthesis_rate /= m.serotonin_synthesis_applied;
+        }
+        m.serotonin_synthesis_applied = 1.0;
+        if m.dopamine_baseline_offset != 0.0 {
+            nt.dopamine.baseline =
+                (nt.dopamine.baseline - m.dopamine_baseline_offset).clamp(0.0, 1.0);
+        }
+        m.dopamine_baseline_offset = 0.0;
+    }
+
+    /// Layer brain-level modulation onto the profile and record what was applied.
+    ///
+    /// Serotonin synthesis is scaled by one smoothed multiplier combining raphe
+    /// autoreceptor feedback, gut serotonin, photoperiod (Lambert 2002),
+    /// IDO tryptophan depletion, and estradiol. Sickness behavior lowers the
+    /// dopamine baseline proportionally.
+    #[inline]
+    fn apply_modulation(&mut self, dt: f32) {
+        let target = self.raphe.serotonin_synthesis_modifier()
+            * self.gut_brain.central_serotonin_modifier()
+            * self.circadian.serotonin_photoperiod_modifier()
+            * (1.0 - self.inflammation.tryptophan_depletion())
+            * (1.0 + (self.hormones.estradiol - 0.5) * ESTRADIOL_SEROTONIN_GAIN);
+        let m = &mut self.modulation;
+        let alpha = 1.0 - (-SEROTONIN_MODULATION_RATE * dt).exp();
+        m.serotonin_synthesis_multiplier +=
+            (target.max(0.0) - m.serotonin_synthesis_multiplier) * alpha;
+
+        let serotonin = &mut self.neurotransmitter.serotonin;
+        let underlying = serotonin.synthesis_rate;
+        if underlying > 0.0 {
+            let (lo, hi) = SEROTONIN_SYNTHESIS_RANGE;
+            let modulated = (underlying * m.serotonin_synthesis_multiplier).clamp(lo, hi);
+            m.serotonin_synthesis_applied = modulated / underlying;
+            serotonin.synthesis_rate = modulated;
+        }
+
+        let dopamine = &mut self.neurotransmitter.dopamine;
+        let sickness = self.inflammation.sickness_behavior.clamp(0.0, 1.0);
+        let underlying = dopamine.baseline;
+        let reduced = (underlying * (1.0 - SICKNESS_DOPAMINE_REDUCTION * sickness)).clamp(0.0, 1.0);
+        m.dopamine_baseline_offset = reduced - underlying;
+        dopamine.baseline = reduced;
+    }
+
+    /// Wake up: ends sleep and anchors the cortisol awakening response to now.
+    ///
+    /// Equivalent to `sleep.wake_up()` followed by `circadian.signal_wake()`.
+    /// Calling only `sleep.wake_up()` leaves the CAR at the last signalled
+    /// wake time (07:00 by default).
+    pub fn wake_up(&mut self) {
+        if self.sleep.is_asleep() {
+            self.sleep.wake_up();
+            self.circadian.signal_wake();
+        }
+    }
+
+    /// Fall asleep (Wake → NREM1). Same as `sleep.fall_asleep()`.
+    pub fn fall_asleep(&mut self) {
+        self.sleep.fall_asleep();
     }
 
     /// Administer a drug at the given normalized dose (0.0–1.0).
@@ -788,6 +896,155 @@ mod tests {
         let asleep_arousal = brain.arousal();
 
         assert!(asleep_arousal < awake_arousal);
+    }
+
+    fn run(brain: &mut BrainState, dt: f32, secs: f32) {
+        let steps = (secs / dt).round() as usize;
+        for _ in 0..steps {
+            brain.tick(dt).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_outputs_independent_of_tick_rate() {
+        let scenario = |dt: f32| {
+            let mut b = brain_with_circuit();
+            b.dmn.rumination = 0.5;
+            b.inflammation.infect(0.5);
+            b.amygdala.perceive_threat(0.8);
+            b.administer_drug(DrugProfile::stimulant_methylphenidate(), 0.5);
+            run(&mut b, dt, 1800.0);
+            crate::bridge::brain_mood_modifiers(&b)
+        };
+        let fine = serde_json::to_value(scenario(0.1)).unwrap();
+        for dt in [1.0_f32, 60.0, 600.0] {
+            let coarse = serde_json::to_value(scenario(dt)).unwrap();
+            for (key, v) in fine.as_object().unwrap() {
+                if let (Some(a), Some(b)) = (v.as_f64(), coarse[key].as_f64()) {
+                    assert!((a - b).abs() < 0.05, "{key}: dt=0.1 → {a}, dt={dt} → {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_serotonin_synthesis_does_not_collapse() {
+        let mut brain = BrainState::default();
+        run(&mut brain, 60.0, 86_400.0);
+        let rate = brain.neurotransmitter.serotonin.synthesis_rate;
+        assert!(rate > 0.01 && rate < 0.03, "synthesis rate {rate}");
+    }
+
+    #[test]
+    fn test_stimulant_washout_restores_dopamine() {
+        let mut brain = BrainState::default();
+        let before = brain.neurotransmitter.dopamine.baseline;
+        brain.administer_drug(DrugProfile::stimulant_amphetamine(), 0.5);
+        run(&mut brain, 60.0, 2.0 * 3600.0);
+        assert!(brain.neurotransmitter.dopamine.baseline > before + 0.1);
+        // Washout spans weeks; coarse steps are plenty for slow receptor recovery.
+        brain.coupling.max_step_seconds = 600.0;
+        run(&mut brain, 600.0, 30.0 * 86_400.0);
+        assert!(brain.pharmacology.active_drugs.is_empty());
+        assert!(
+            (brain.neurotransmitter.dopamine.baseline - before).abs() < 0.02,
+            "baseline {} vs {before}",
+            brain.neurotransmitter.dopamine.baseline
+        );
+    }
+
+    #[test]
+    fn test_consumer_baseline_preserved() {
+        let mut brain = BrainState::default();
+        brain.neurotransmitter.dopamine.baseline = 0.65; // character trait
+        brain.inflammation.infect(0.6);
+        run(&mut brain, 1.0, 100.0);
+        assert!(brain.neurotransmitter.dopamine.baseline < 0.65); // sickness lowers it
+        brain.inflammation = crate::inflammation::InflammationState::default();
+        brain.inflammation.sickness_behavior = 0.0;
+        brain.inflammation.neuroinflammation = 0.0;
+        run(&mut brain, 1.0, 600.0);
+        assert!(
+            (brain.neurotransmitter.dopamine.baseline - 0.65).abs() < 0.01,
+            "trait baseline lost: {}",
+            brain.neurotransmitter.dopamine.baseline
+        );
+    }
+
+    #[test]
+    fn test_td_update_per_burst_independent_of_tick_rate() {
+        for dt in [0.016_f32, 0.25, 1.0] {
+            let mut brain = BrainState::default();
+            let v0 = brain.td_learner.value_estimate;
+            brain.neurotransmitter.fire_dopamine_burst(0.5);
+            run(&mut brain, dt, 10.0);
+            let dv = brain.td_learner.value_estimate - v0;
+            let expected = brain.td_learner.learning_rate * 0.5;
+            assert!((dv - expected).abs() < 1e-3, "dt={dt}: Δv={dv}");
+        }
+    }
+
+    #[test]
+    fn test_rem_silences_norepinephrine() {
+        let mut brain = BrainState::default();
+        brain.sleep.stage = SleepStage::Rem;
+        brain.sleep.cycles_completed = 3;
+        run(&mut brain, 1.0, 120.0);
+        assert!(
+            brain.neurotransmitter.norepinephrine.baseline < 0.1,
+            "NE baseline in REM {}",
+            brain.neurotransmitter.norepinephrine.baseline
+        );
+    }
+
+    #[test]
+    fn test_wake_up_anchors_car() {
+        let mut brain = BrainState::default();
+        brain.circadian.phase_hours = 5.25;
+        brain.fall_asleep();
+        brain.wake_up();
+        assert!(!brain.sleep.is_asleep());
+        assert!((brain.circadian.last_wake_phase - 5.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_substepping_can_be_disabled() {
+        let mut stepped = BrainState::default();
+        let mut single = BrainState::default();
+        single.coupling.max_step_seconds = 0.0;
+        stepped.amygdala.perceive_threat(0.9);
+        single.amygdala.perceive_threat(0.9);
+        stepped.tick(60.0).unwrap();
+        single.tick(60.0).unwrap();
+        let mut manual = BrainState::default();
+        manual.amygdala.perceive_threat(0.9);
+        run(&mut manual, 1.0, 60.0);
+        assert!((stepped.autonomic.sympathetic - manual.autonomic.sympathetic).abs() < 1e-5);
+        assert!((single.autonomic.sympathetic - manual.autonomic.sympathetic).abs() > 1e-3);
+    }
+
+    #[test]
+    fn test_loads_state_saved_before_modulation_field() {
+        let brain = BrainState::default();
+        let mut json = serde_json::to_value(&brain).unwrap();
+        json.as_object_mut().unwrap().remove("modulation");
+        let coupling = json["coupling"].as_object_mut().unwrap();
+        coupling.remove("max_step_seconds");
+        let mut loaded: BrainState = serde_json::from_value(json).unwrap();
+        assert!((loaded.coupling.max_step_seconds - 1.0).abs() < f32::EPSILON);
+        loaded.tick(1.0).unwrap();
+    }
+
+    #[test]
+    fn test_non_finite_dt_rejected_without_side_effects() {
+        let mut brain = BrainState::default();
+        let before = serde_json::to_string(&brain).unwrap();
+        assert!(matches!(
+            brain.tick(f32::NAN),
+            Err(MastishkError::NonFiniteTimeDelta(_))
+        ));
+        assert!(brain.tick(f32::INFINITY).is_err());
+        assert_eq!(serde_json::to_string(&brain).unwrap(), before);
     }
 
     #[test]

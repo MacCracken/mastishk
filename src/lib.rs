@@ -1,14 +1,14 @@
 //! Mastishk — Computational Neuroscience Engine
 //!
 //! **Mastishk** (Sanskrit: मस्तिष्क — brain) provides world-class behavioral-timescale
-//! brain simulation for the AGNOS ecosystem. 12 neurotransmitters, 20 receptor subtypes,
+//! brain simulation for the AGNOS ecosystem. 12 neurotransmitters, 19 receptor subtypes,
 //! 10 brain regions, pharmacology, spiking networks, and a 30+ step integrated brain tick.
 //!
 //! # Modules (19)
 //!
 //! **Core Neuroscience:**
 //! - [`neurotransmitter`] — 12 transmitters with tonic + phasic dopamine
-//! - [`receptor`] — 20 receptor subtypes with desensitization/upregulation ODE
+//! - [`receptor`] — 19 receptor subtypes with desensitization/upregulation ODE
 //! - [`circuit`] — Rate-model populations, synaptic propagation, Hebbian plasticity
 //! - [`spiking`] — Izhikevich + LIF neurons, SpikingNetwork, STDP (standalone ms-timescale)
 //! - [`sleep`] — Borbely two-process model, automated ultradian cycle

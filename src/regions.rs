@@ -1,6 +1,6 @@
 //! Brain region models — specialized dynamics for major neural structures.
 //!
-//! Five brain regions with distinct dynamics, inputs, and outputs suitable
+//! Ten brain regions with distinct dynamics, inputs, and outputs suitable
 //! for behavioral-timescale personality/emotion simulation:
 //!
 //! - [`PfcState`] — Prefrontal cortex: executive function, impulse control, working memory
@@ -8,6 +8,11 @@
 //! - [`HippocampusState`] — Hippocampus: memory formation, context encoding, neurogenesis
 //! - [`BasalGangliaState`] — Basal ganglia: action selection, habits, reward prediction error
 //! - [`CerebellumState`] — Cerebellum: motor precision, timing, error correction
+//! - [`RewardCircuitState`] — VTA/nucleus accumbens: incentive salience, craving
+//! - [`LocusCoeruleusState`] — NE source: tonic/phasic modes
+//! - [`RapheState`] — 5-HT source: autoreceptor feedback
+//! - [`AccState`] — Anterior cingulate: conflict monitoring, effort allocation
+//! - [`InsulaState`] — Interoceptive cortex: body awareness, disgust, pain
 
 use serde::{Deserialize, Serialize};
 
@@ -593,12 +598,26 @@ impl Default for LocusCoeruleusState {
 }
 
 impl LocusCoeruleusState {
-    /// Tick LC dynamics. Phasic burst decays rapidly; tonic decays to resting.
+    /// Resting tonic rate during wakefulness.
+    pub const WAKE_RESTING_TONIC: f32 = 0.3;
+
+    /// Tick LC dynamics. Phasic burst decays rapidly; tonic decays to the
+    /// waking resting rate.
     #[inline]
     pub fn tick(&mut self, dt: f32) -> Result<(), MastishkError> {
+        self.tick_toward(Self::WAKE_RESTING_TONIC, dt)
+    }
+
+    /// Tick LC dynamics with an explicit resting tonic rate.
+    ///
+    /// LC firing is state-dependent: it falls during NREM sleep and is nearly
+    /// silent in REM (Aston-Jones & Bloom 1981). [`crate::brain::BrainState`]
+    /// passes a sleep-stage-dependent resting rate here.
+    #[inline]
+    pub fn tick_toward(&mut self, resting_tonic: f32, dt: f32) -> Result<(), MastishkError> {
         validate_dt(dt)?;
-        self.phasic_burst *= (-dt / 0.3).exp(); // ~300ms decay
-        self.tonic_rate += (0.3 - self.tonic_rate) * (1.0 - (-0.05 * dt).exp());
+        self.phasic_burst *= (-dt / 0.3).exp(); // τ = 300 ms
+        self.tonic_rate += (resting_tonic - self.tonic_rate) * (1.0 - (-0.05 * dt).exp());
         self.explore_exploit = (self.tonic_rate * 1.5 - self.phasic_burst).clamp(0.0, 1.0);
         tracing::trace!(
             tonic = self.tonic_rate,

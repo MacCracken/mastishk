@@ -28,8 +28,14 @@ echo "  date:   $TIMESTAMP"
 echo "======================================"
 echo ""
 
+# Optional sample count (CI sets BENCH_SAMPLES=10 for faster release runs)
+BENCH_ARGS=()
+if [ -n "${BENCH_SAMPLES:-}" ]; then
+    BENCH_ARGS=(-- --sample-size "$BENCH_SAMPLES")
+fi
+
 # Run benchmarks and capture output, stripping ANSI escape codes
-BENCH_OUTPUT=$(cargo bench --bench benchmarks 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+BENCH_OUTPUT=$(cargo bench --bench benchmarks "${BENCH_ARGS[@]}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
 
 # Show full output
 echo "$BENCH_OUTPUT"

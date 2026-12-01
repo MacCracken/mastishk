@@ -100,7 +100,7 @@ impl HpaState {
         // Stress sensitization driven by allostatic load (Post 1992 kindling)
         // High load → increased sensitization, low load → slow recovery
         let sens_target = (self.allostatic_load / 3.0).min(1.0);
-        let sens_alpha = 1.0 - (-0.0001 * dt).exp(); // very slow (days timescale)
+        let sens_alpha = 1.0 - (-0.0001 * dt).exp(); // τ = 10⁴ s ≈ 2.8 h
         self.sensitization += (sens_target - self.sensitization) * sens_alpha;
         self.sensitization = self.sensitization.clamp(0.0, 1.0);
 

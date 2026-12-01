@@ -92,9 +92,9 @@ brain.cerebellum.signal_error(0.5);
 brain.inflammation.infect(0.6);
 
 // Sleep
-brain.sleep.fall_asleep();
+brain.fall_asleep();
 // ... tick for 8 hours ...
-brain.sleep.wake_up();
+brain.wake_up(); // also anchors the cortisol awakening response to "now"
 ```
 
 ## Drug Administration
@@ -108,9 +108,14 @@ brain.administer_drug(DrugProfile::benzodiazepine_diazepam(), 0.3);
 brain.administer_drug(DrugProfile::stimulant_amphetamine(), 0.7);
 brain.administer_drug(DrugProfile::stimulant_methylphenidate(), 0.4);
 
-// Drugs have pharmacokinetics: absorption → peak → elimination
-// SSRI effects build over ~2 weeks due to 5-HT1A receptor desensitization
-// Benzodiazepines act within minutes but tolerance builds in days
+// Drugs have pharmacokinetics: absorption → peak → elimination.
+// Reuptake inhibitors raise the steady-state transmitter level within hours
+// (and slow its clearance). Effects are recomputed every tick, so they do not
+// depend on tick rate and vanish on elimination.
+// Agonists/PAMs desensitize their receptors over days (tolerance); antagonists
+// upregulate them. After washout the receptor deviation shows up as withdrawal
+// or rebound that fades as receptors recover.
+// Not yet modeled: the ~2-week SSRI lag via 5-HT1A autoreceptor desensitization.
 ```
 
 ## Bridge — Consuming in bhava/kiran/joshua
@@ -191,4 +196,30 @@ brain.coupling.sleep_nt_smoothing = 0.3;      // faster sleep-NT transition
 brain.coupling.dmn_hpa_gain = 0.6;            // stronger rumination→stress
 brain.coupling.circuit_gain.k_ne = 0.5;       // stronger NE→circuit modulation
 brain.coupling.region.ne_amygdala_gain = 0.4;  // stronger NE→amygdala amplification
+brain.coupling.max_step_seconds = 1.0;        // internal step for long dt (default 1 s)
+```
+
+## Tick Rate and Time Skips
+
+`BrainState::tick(dt)` gives the same results at 60 fps, 1 Hz, or once a minute.
+A `dt` longer than `coupling.max_step_seconds` (default 1 s) is split into equal
+sub-steps, so `tick(3600.0)` costs about 3600 fine ticks (~1 ms). Set
+`max_step_seconds = 0.0` to disable sub-stepping when a fixed per-call cost
+matters more than accuracy for coarse ticks.
+
+Non-finite `dt` (NaN, ±∞) is rejected with `MastishkError::NonFiniteTimeDelta`
+and leaves the state untouched.
+
+## Using Pharmacology Standalone
+
+`PharmacologyState::tick` removes its previous tick's effects before applying new
+ones. If other code in your loop also moves transmitter baselines (for example
+`apply_sleep_neurotransmitter_coupling`), call `remove_effects` first so that code
+sees drug-free baselines:
+
+```rust
+pharm.remove_effects(&mut nt);
+apply_sleep_neurotransmitter_coupling(stage, &mut nt, 0.2, dt)?;
+pharm.tick(dt, &mut nt)?;
+nt.tick_all(dt)?;
 ```

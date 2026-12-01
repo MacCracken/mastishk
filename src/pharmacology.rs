@@ -18,15 +18,18 @@ use crate::receptor::{ReceptorMap, ReceptorOccupancies, ReceptorSubtype, Transpo
 /// Returns the effect magnitude (0.0–emax) for a given concentration.
 /// `ec50` is the half-maximal effective concentration, `hill_coeff` controls
 /// steepness, `emax` is the maximal effect.
+///
+/// Evaluated as `emax / (1 + (ec50/c)^n)`, algebraically equal to
+/// `emax·cⁿ/(ec50ⁿ + cⁿ)` but with one `powf` instead of two, and no
+/// `inf/inf = NaN` when `cⁿ` overflows.
 #[inline]
 #[must_use]
 pub fn hill_equation(concentration: f32, ec50: f32, hill_coeff: f32, emax: f32) -> f32 {
-    if concentration <= 0.0 || ec50 <= 0.0 {
+    // `!(x > 0)` also rejects NaN.
+    if !(concentration > 0.0 && ec50 > 0.0) {
         return 0.0;
     }
-    let conc_n = concentration.powf(hill_coeff);
-    let ec50_n = ec50.powf(hill_coeff);
-    emax * conc_n / (ec50_n + conc_n)
+    emax / (1.0 + (ec50 / concentration).powf(hill_coeff))
 }
 
 // ── Drug Types ─────────────────────────────────────────────────────
@@ -256,7 +259,12 @@ impl ActiveDrug {
             profile,
             plasma_concentration: 0.0,
             time_since_admin: 0.0,
-            dose: dose.clamp(0.0, 1.0),
+            // NaN would survive `clamp` and poison every downstream occupancy.
+            dose: if dose.is_finite() {
+                dose.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
         }
     }
 
@@ -264,7 +272,8 @@ impl ActiveDrug {
     ///
     /// Two-phase model: linear absorption ramp over `onset_delay` to peak
     /// concentration (`dose`), then first-order exponential elimination with
-    /// rate constant `ln(2) / half_life`.
+    /// rate constant `ln(2) / half_life`. A non-positive or non-finite
+    /// `half_life` is treated as instant elimination after the peak.
     #[inline]
     pub(crate) fn tick_pk(&mut self, dt: f32) {
         self.time_since_admin += dt;
@@ -275,8 +284,15 @@ impl ActiveDrug {
         } else {
             // Elimination phase: exponential decay from peak
             let elapsed = self.time_since_admin - self.profile.onset_delay;
-            let k_elim = core::f32::consts::LN_2 / self.profile.half_life;
-            self.plasma_concentration = self.dose * (-k_elim * elapsed).exp();
+            let half_life = self.profile.half_life;
+            self.plasma_concentration = if half_life > 0.0 && half_life.is_finite() {
+                let k_elim = core::f32::consts::LN_2 / half_life;
+                self.dose * (-k_elim * elapsed).exp()
+            } else if elapsed > 0.0 {
+                0.0
+            } else {
+                self.dose
+            };
         }
     }
 
@@ -315,9 +331,143 @@ impl ActiveDrug {
     }
 }
 
-// ── Clearance Rate Snapshot ────────────────────────────────────────
+// ── Effect Ledger ──────────────────────────────────────────────────
 
-/// Snapshot of drug-free clearance rates for drift prevention.
+/// Number of neurotransmitters a drug effect can target.
+const N_TRANSMITTERS: usize = 12;
+
+/// Fraction of reuptake that full transporter occupancy blocks.
+const MAX_REUPTAKE_BLOCK: f32 = 0.7;
+/// Baseline shift per unit of effective occupancy for a full agonist.
+const AGONIST_BASELINE_GAIN: f32 = 0.3;
+/// Baseline shift per unit of effective occupancy for an antagonist.
+const ANTAGONIST_BASELINE_GAIN: f32 = 0.3;
+/// Partial agonist push toward its ceiling when endogenous tone is below it.
+const PARTIAL_AGONIST_RAISE_GAIN: f32 = 0.2;
+/// Partial agonist pull toward its ceiling when endogenous tone is above it.
+const PARTIAL_AGONIST_LOWER_GAIN: f32 = 0.15;
+/// Ceiling of a partial agonist's target tone, as a fraction of its `emax`.
+const PARTIAL_AGONIST_CEILING_SCALE: f32 = 0.5;
+/// GABA-A PAM gain: multiplier contributed per unit of effective occupancy.
+const PAM_GAIN: f32 = 1.5;
+/// Transmitter baseline shift per unit of receptor-availability deviation
+/// once all drugs are gone (withdrawal when desensitized, rebound when
+/// upregulated). The shift tracks the deviation and fades as receptors recover.
+const WITHDRAWAL_GAIN: f32 = 0.5;
+
+/// Drug effects currently applied to a [`NeurotransmitterProfile`], recorded
+/// so the next tick can remove exactly what was added.
+///
+/// Effects are recomputed from scratch every tick from current occupancies,
+/// so they cannot accumulate across ticks and do not depend on tick rate.
+/// Anything else that sets a baseline or clearance rate (sleep coupling, the
+/// consumer) is preserved underneath.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppliedDrugEffects {
+    /// Whether any effect is currently applied (avoids scanning the arrays).
+    #[serde(default)]
+    active: bool,
+    /// Additive offset applied to each transmitter's `baseline`.
+    baseline_offset: [f32; N_TRANSMITTERS],
+    /// Multiplier applied to each transmitter's `clearance_rate` (> 0).
+    clearance_multiplier: [f32; N_TRANSMITTERS],
+}
+
+impl Default for AppliedDrugEffects {
+    fn default() -> Self {
+        Self {
+            active: false,
+            baseline_offset: [0.0; N_TRANSMITTERS],
+            clearance_multiplier: [1.0; N_TRANSMITTERS],
+        }
+    }
+}
+
+impl AppliedDrugEffects {
+    /// Undo the recorded effects on `nt` and reset to identity.
+    #[inline]
+    fn remove(&mut self, nt: &mut NeurotransmitterProfile) {
+        if !self.active {
+            return;
+        }
+        for target in TransmitterTarget::ALL {
+            let i = target as usize;
+            let (offset, mult) = (self.baseline_offset[i], self.clearance_multiplier[i]);
+            if offset == 0.0 && mult == 1.0 {
+                continue;
+            }
+            let state = transmitter_mut(nt, target);
+            if offset != 0.0 {
+                state.baseline = (state.baseline - offset).clamp(0.0, 1.0);
+            }
+            if mult > 0.0 && mult != 1.0 {
+                state.clearance_rate /= mult;
+            }
+        }
+        *self = Self::default();
+    }
+
+    /// Apply `pending` to `nt` (which must currently carry no drug effects)
+    /// and record what was actually applied after clamping.
+    #[inline]
+    fn apply(&mut self, pending: &PendingEffects, nt: &mut NeurotransmitterProfile) {
+        if !pending.touched {
+            return;
+        }
+        self.active = true;
+        for target in TransmitterTarget::ALL {
+            let i = target as usize;
+            if pending.baseline_offset[i] == 0.0 && pending.clearance_multiplier[i] == 1.0 {
+                // Nothing to apply; the recorded entry is already identity.
+                continue;
+            }
+            let state = transmitter_mut(nt, target);
+            let underlying = state.baseline;
+            let mut baseline = (underlying + pending.baseline_offset[i]).clamp(0.0, 1.0);
+            let mult = pending.clearance_multiplier[i];
+            if mult < 1.0 {
+                // Reuptake blockade raises the steady state, not just the
+                // decay time. Level relaxes to baseline, so the blockade has to
+                // move the baseline: with a saturating readout L = c/(c + K)
+                // and c ∝ production / clearance, scaling clearance by `mult`
+                // maps L to L / (L + mult·(1 − L)).
+                let denom = baseline + mult * (1.0 - baseline);
+                if denom > 0.0 {
+                    baseline = (baseline / denom).clamp(0.0, 1.0);
+                }
+                state.clearance_rate *= mult;
+                self.clearance_multiplier[i] = mult;
+            }
+            state.baseline = baseline;
+            self.baseline_offset[i] = baseline - underlying;
+        }
+    }
+}
+
+/// Effects computed for one tick before they are applied.
+struct PendingEffects {
+    /// Set when any entry may differ from identity.
+    touched: bool,
+    baseline_offset: [f32; N_TRANSMITTERS],
+    clearance_multiplier: [f32; N_TRANSMITTERS],
+}
+
+impl Default for PendingEffects {
+    fn default() -> Self {
+        Self {
+            touched: false,
+            baseline_offset: [0.0; N_TRANSMITTERS],
+            clearance_multiplier: [1.0; N_TRANSMITTERS],
+        }
+    }
+}
+
+// ── Legacy Clearance Snapshot ──────────────────────────────────────
+
+/// Drug-free clearance rates as stored by mastishk ≤ 1.1 (`clearance_snapshot`).
+///
+/// Only read when loading old saves, so a state saved while a drug was active
+/// gets its drug-free clearance rates back before the effect ledger takes over.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ClearanceRateSnapshot {
     pub serotonin: f32,
@@ -335,24 +485,7 @@ pub(crate) struct ClearanceRateSnapshot {
 }
 
 impl ClearanceRateSnapshot {
-    pub fn capture(profile: &NeurotransmitterProfile) -> Self {
-        Self {
-            serotonin: profile.serotonin.clearance_rate,
-            dopamine: profile.dopamine.clearance_rate,
-            norepinephrine: profile.norepinephrine.clearance_rate,
-            gaba: profile.gaba.clearance_rate,
-            glutamate: profile.glutamate.clearance_rate,
-            oxytocin: profile.oxytocin.clearance_rate,
-            endorphins: profile.endorphins.clearance_rate,
-            acetylcholine: profile.acetylcholine.clearance_rate,
-            bdnf: profile.bdnf.clearance_rate,
-            histamine: profile.histamine.clearance_rate,
-            endocannabinoid: profile.endocannabinoid.clearance_rate,
-            orexin: profile.orexin.clearance_rate,
-        }
-    }
-
-    pub fn restore(&self, profile: &mut NeurotransmitterProfile) {
+    fn restore(&self, profile: &mut NeurotransmitterProfile) {
         profile.serotonin.clearance_rate = self.serotonin;
         profile.dopamine.clearance_rate = self.dopamine;
         profile.norepinephrine.clearance_rate = self.norepinephrine;
@@ -368,12 +501,6 @@ impl ClearanceRateSnapshot {
     }
 }
 
-impl Default for ClearanceRateSnapshot {
-    fn default() -> Self {
-        Self::capture(&NeurotransmitterProfile::default())
-    }
-}
-
 // ── Pharmacology State ─────────────────────────────────────────────
 
 /// Complete pharmacological state — receptors, active drugs, and coupling logic.
@@ -383,10 +510,19 @@ pub struct PharmacologyState {
     pub receptors: ReceptorMap,
     /// Currently active drug compounds.
     pub active_drugs: Vec<ActiveDrug>,
-    /// Drug-free clearance rates (for drift prevention).
-    clearance_snapshot: ClearanceRateSnapshot,
+    /// Drug effects currently applied to the neurotransmitter profile.
+    #[serde(default)]
+    applied: AppliedDrugEffects,
+    /// Pre-1.2 drift-prevention snapshot, read from old saves only.
+    #[serde(default, rename = "clearance_snapshot", skip_serializing)]
+    legacy_clearance: Option<ClearanceRateSnapshot>,
     /// Cached GABA PAM multiplier from last tick.
+    #[serde(default = "default_pam")]
     gaba_pam_cache: f32,
+}
+
+fn default_pam() -> f32 {
+    1.0
 }
 
 impl Default for PharmacologyState {
@@ -394,7 +530,8 @@ impl Default for PharmacologyState {
         Self {
             receptors: ReceptorMap::default(),
             active_drugs: Vec::new(),
-            clearance_snapshot: ClearanceRateSnapshot::default(),
+            applied: AppliedDrugEffects::default(),
+            legacy_clearance: None,
             gaba_pam_cache: 1.0,
         }
     }
@@ -414,113 +551,156 @@ impl PharmacologyState {
         self.gaba_pam_cache
     }
 
+    /// Remove the drug effects applied by the last [`tick`](Self::tick),
+    /// leaving `nt` as it would be without drugs.
+    ///
+    /// [`tick`](Self::tick) calls this itself. Call it earlier in your own
+    /// update loop when other systems also adjust transmitter baselines
+    /// (e.g. sleep coupling) before pharmacology runs; otherwise those systems
+    /// smooth toward their targets *including* the drug offset and cancel it.
+    /// [`crate::brain::BrainState::tick`] does this automatically.
+    #[inline]
+    pub fn remove_effects(&mut self, nt: &mut NeurotransmitterProfile) {
+        if let Some(snapshot) = self.legacy_clearance.take()
+            && !self.active_drugs.is_empty()
+        {
+            // Old save taken mid-drug: its clearance rates still include the
+            // drug effect, and the ledger is empty. Restore the drug-free rates.
+            snapshot.restore(nt);
+        }
+        self.applied.remove(nt);
+    }
+
     /// Tick pharmacology: advance PK, compute occupancies, tick receptors,
     /// apply effects to neurotransmitter profile.
     ///
+    /// Effects are recomputed every tick and replace (not add to) the
+    /// previous tick's, so results do not depend on tick rate and vanish
+    /// when the drug is eliminated. After elimination, receptor deviation
+    /// from baseline produces withdrawal (desensitized) or rebound
+    /// (upregulated) shifts that fade as receptors recover.
+    ///
     /// # Errors
-    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`.
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
     #[inline]
     pub fn tick(&mut self, dt: f32, nt: &mut NeurotransmitterProfile) -> Result<(), MastishkError> {
         validate_dt(dt)?;
+        self.remove_effects(nt);
 
-        // When no drugs active, still check for withdrawal/rebound effects
-        if self.active_drugs.is_empty() {
-            self.gaba_pam_cache = 1.0;
-            // Withdrawal/rebound: receptor availability != baseline → NT modulation
-            apply_withdrawal_rebound(&self.receptors, nt, dt);
-            // Tick receptor recovery toward baseline (even without drugs)
-            let zero_occ = ReceptorOccupancies::default();
-            self.receptors.tick_all(&zero_occ, dt)?;
-            return Ok(());
-        }
-
-        tracing::trace!(active_drugs = self.active_drugs.len(), "pharmacology tick");
-
-        // 1. Tick PK for all drugs
+        // 1. PK, then drop eliminated drugs
         for drug in &mut self.active_drugs {
             drug.tick_pk(dt);
         }
-
-        // 2. Remove negligible drugs
         self.active_drugs.retain(|d| !d.is_negligible());
 
-        if self.active_drugs.is_empty() {
-            // All drugs eliminated — restore original clearance rates
-            self.clearance_snapshot.restore(nt);
-            self.gaba_pam_cache = 1.0;
-            return Ok(());
-        }
-
-        // 3. Compute aggregate occupancies per receptor
-        let mut occupancies = ReceptorOccupancies::default();
-        for drug in &self.active_drugs {
-            for binding in &drug.profile.bindings {
-                let occ = drug.occupancy_at(binding);
-                occupancies.add(binding.receptor, occ);
-            }
-        }
-
-        // 4. Tick receptor desensitization
-        self.receptors.tick_all(&occupancies, dt)?;
-
-        // 5. Restore drug-free clearance rates, then apply drug effects
-        self.clearance_snapshot.restore(nt);
+        let mut pending = PendingEffects::default();
         let mut gaba_pam = 1.0_f32;
 
-        for drug in &self.active_drugs {
-            // Process receptor bindings (agonist, antagonist, PAM)
-            for binding in &drug.profile.bindings {
-                let occ = drug.occupancy_at(binding);
-                let receptor_avail = self.receptors.get(binding.receptor).availability;
-                let effective = (occ * receptor_avail).clamp(0.0, 1.0);
+        if self.active_drugs.is_empty() {
+            apply_withdrawal_rebound(&self.receptors, &mut pending);
+            // Receptors relax back toward baseline; skip entirely once at rest.
+            if !self.receptors.is_quiescent() {
+                self.receptors
+                    .tick_all(&ReceptorOccupancies::default(), dt)?;
+            }
+        } else {
+            pending.touched = true;
+            let mut agonist = ReceptorOccupancies::default();
+            let mut antagonist = ReceptorOccupancies::default();
+            tracing::trace!(active_drugs = self.active_drugs.len(), "pharmacology tick");
+            let mut reuptake_block = [0.0_f32; N_TRANSMITTERS];
 
-                match binding.mechanism {
-                    DrugMechanism::Agonist => {
-                        let transmitter = receptor_to_transmitter(binding.receptor);
-                        let baseline = get_baseline_mut(nt, transmitter);
-                        *baseline = (*baseline + effective * 0.3).min(1.0);
-                    }
-                    DrugMechanism::Antagonist => {
-                        let transmitter = receptor_to_transmitter(binding.receptor);
-                        let baseline = get_baseline_mut(nt, transmitter);
-                        *baseline = (*baseline - effective * 0.3).max(0.0);
-                    }
-                    DrugMechanism::PositiveAllostericModulator => {
-                        gaba_pam += effective * 1.5;
-                    }
-                    DrugMechanism::PartialAgonist => {
-                        // Partial agonist: ceiling at emax. Acts as agonist below ceiling,
-                        // functional antagonist above (stabilizes signaling).
-                        let transmitter = receptor_to_transmitter(binding.receptor);
-                        let baseline = get_baseline_mut(nt, transmitter);
-                        let ceiling = binding.emax * 0.5; // target level = emax * scale
-                        if *baseline < ceiling {
-                            // Below ceiling: agonist effect (push up)
-                            *baseline = (*baseline + effective * 0.2).min(ceiling);
-                        } else {
-                            // Above ceiling: functional antagonist (push down)
-                            *baseline = (*baseline - effective * 0.15).max(ceiling);
+            for (i, drug) in self.active_drugs.iter().enumerate() {
+                let name = &drug.profile.name;
+                // Repeat doses of one drug add concentrations, not effects:
+                // count each drug once, at its first occurrence.
+                if self.active_drugs[..i]
+                    .iter()
+                    .any(|d| &d.profile.name == name)
+                {
+                    continue;
+                }
+                let concentration: f32 = drug.plasma_concentration
+                    + self.active_drugs[i + 1..]
+                        .iter()
+                        .filter(|d| &d.profile.name == name)
+                        .map(|d| d.plasma_concentration)
+                        .sum::<f32>();
+
+                for binding in &drug.profile.bindings {
+                    let occ = hill_equation(
+                        concentration,
+                        binding.ec50,
+                        binding.hill_coeff,
+                        binding.emax,
+                    );
+                    let receptor_avail = self.receptors.get(binding.receptor).availability;
+                    let effective = (occ * receptor_avail).clamp(0.0, 1.0);
+                    let target = receptor_to_transmitter(binding.receptor) as usize;
+
+                    match binding.mechanism {
+                        DrugMechanism::Agonist => {
+                            agonist.add(binding.receptor, occ);
+                            pending.baseline_offset[target] += effective * AGONIST_BASELINE_GAIN;
+                        }
+                        DrugMechanism::Antagonist => {
+                            antagonist.add(binding.receptor, occ);
+                            pending.baseline_offset[target] -= effective * ANTAGONIST_BASELINE_GAIN;
+                        }
+                        DrugMechanism::PositiveAllostericModulator => {
+                            agonist.add(binding.receptor, occ);
+                            gaba_pam += effective * PAM_GAIN;
+                        }
+                        DrugMechanism::PartialAgonist => {
+                            // Ceiling at emax: agonist below it, functional
+                            // antagonist above it (stabilizes signaling).
+                            agonist.add(binding.receptor, occ);
+                            let underlying =
+                                transmitter_mut(nt, receptor_to_transmitter(binding.receptor))
+                                    .baseline
+                                    + pending.baseline_offset[target];
+                            let ceiling = binding.emax * PARTIAL_AGONIST_CEILING_SCALE;
+                            pending.baseline_offset[target] += if underlying < ceiling {
+                                (effective * PARTIAL_AGONIST_RAISE_GAIN).min(ceiling - underlying)
+                            } else {
+                                -(effective * PARTIAL_AGONIST_LOWER_GAIN).min(underlying - ceiling)
+                            };
+                        }
+                        DrugMechanism::ReuptakeInhibitor => {
+                            // Legacy receptor-keyed reuptake inhibition (prefer
+                            // transporter_bindings). Not a receptor ligand, so it
+                            // does not drive receptor adaptation.
+                            reuptake_block[target] = (reuptake_block[target] + effective).min(1.0);
                         }
                     }
-                    DrugMechanism::ReuptakeInhibitor => {
-                        // Legacy: receptor-based reuptake inhibition (prefer transporter_bindings)
-                        let transmitter = receptor_to_transmitter(binding.receptor);
-                        let rate = get_clearance_rate_mut(nt, transmitter);
-                        *rate *= (1.0 - effective * 0.7).max(0.3);
-                    }
+                }
+
+                for binding in &drug.profile.transporter_bindings {
+                    let occ = hill_equation(
+                        concentration,
+                        binding.ec50,
+                        binding.hill_coeff,
+                        binding.emax,
+                    );
+                    let target = transporter_to_transmitter(binding.transporter) as usize;
+                    reuptake_block[target] = (reuptake_block[target] + occ).min(1.0);
                 }
             }
 
-            // Process transporter bindings (reuptake inhibition — pharmacologically correct)
-            for binding in &drug.profile.transporter_bindings {
-                let occ = drug.occupancy_at_transporter(binding);
-                let transmitter = transporter_to_transmitter(binding.transporter);
-                let rate = get_clearance_rate_mut(nt, transmitter);
-                // Block reuptake: reduce clearance rate, minimum 30% of original
-                *rate *= (1.0 - occ * 0.7).max(0.3);
+            // Aggregate transporter occupancy per transmitter, so the 30%
+            // clearance floor holds however many drugs share a transporter.
+            for (mult, &block) in pending.clearance_multiplier.iter_mut().zip(&reuptake_block) {
+                *mult = 1.0 - block * MAX_REUPTAKE_BLOCK;
             }
+
+            // 2. Receptor adaptation from net (agonist − antagonist) occupancy
+            let net = ReceptorOccupancies::net_of(&agonist, &antagonist);
+            self.receptors.tick_all(&net, dt)?;
         }
 
+        // 3. Apply this tick's effects
+        self.applied.apply(&pending, nt);
         self.gaba_pam_cache = gaba_pam;
         Ok(())
     }
@@ -528,63 +708,72 @@ impl PharmacologyState {
 
 // ── Helpers ────────────────────────────────────────────────────────
 
-/// Apply withdrawal/rebound effects when no drugs are active but receptors
-/// deviate from baseline. Availability < baseline = reduced efficacy (withdrawal).
-/// Availability > baseline = rebound hypersensitivity.
-fn apply_withdrawal_rebound(receptors: &ReceptorMap, nt: &mut NeurotransmitterProfile, dt: f32) {
-    let alpha = 1.0 - (-0.05 * dt).exp();
-    // Check each receptor type for deviation from baseline
-    let pairs: [(f32, f32, TransmitterTarget); 4] = [
+/// Withdrawal/rebound once no drugs are active: receptor availability below
+/// baseline lowers the transmitter baseline (withdrawal), above baseline
+/// raises it (rebound). Proportional to the deviation, so it fades as the
+/// receptors recover instead of accumulating.
+fn apply_withdrawal_rebound(receptors: &ReceptorMap, pending: &mut PendingEffects) {
+    let deviation = |r: &crate::receptor::ReceptorState| r.availability - r.baseline;
+    let pairs = [
+        (deviation(&receptors.ht1a), TransmitterTarget::Serotonin),
         (
-            receptors.ht1a.availability,
-            receptors.ht1a.baseline,
-            TransmitterTarget::Serotonin,
-        ),
-        (
-            receptors.d1.availability,
-            receptors.d1.baseline,
+            0.5 * (deviation(&receptors.d1) + deviation(&receptors.d2)),
             TransmitterTarget::Dopamine,
         ),
+        (deviation(&receptors.gaba_a), TransmitterTarget::Gaba),
         (
-            receptors.gaba_a.availability,
-            receptors.gaba_a.baseline,
-            TransmitterTarget::Gaba,
-        ),
-        (
-            receptors.mu_opioid.availability,
-            receptors.mu_opioid.baseline,
+            deviation(&receptors.mu_opioid),
             TransmitterTarget::Endorphins,
         ),
     ];
-    for (avail, baseline_avail, target) in pairs {
-        let deviation = avail - baseline_avail;
-        if deviation.abs() > 0.01 {
-            let nt_baseline = get_baseline_mut(nt, target);
-            // Reduced availability → withdrawal (lower baseline)
-            // Increased availability → rebound (higher baseline)
-            *nt_baseline = (*nt_baseline + deviation * 0.1 * alpha).clamp(0.0, 1.0);
+    for (dev, target) in pairs {
+        if dev != 0.0 {
+            pending.baseline_offset[target as usize] += dev * WITHDRAWAL_GAIN;
+            pending.touched = true;
         }
     }
 }
 
-/// Which transmitter a receptor subtype primarily modulates.
+/// Which transmitter a receptor subtype primarily modulates. The discriminant
+/// indexes the effect-ledger arrays.
 #[derive(Debug, Clone, Copy)]
 enum TransmitterTarget {
-    Serotonin,
+    Serotonin = 0,
     Dopamine,
     Norepinephrine,
     Gaba,
     Glutamate,
-    Endocannabinoid,
+    Oxytocin,
     Endorphins,
-    Orexin,
     Acetylcholine,
+    Bdnf,
     Histamine,
+    Endocannabinoid,
+    Orexin,
+}
+
+impl TransmitterTarget {
+    const ALL: [Self; N_TRANSMITTERS] = [
+        Self::Serotonin,
+        Self::Dopamine,
+        Self::Norepinephrine,
+        Self::Gaba,
+        Self::Glutamate,
+        Self::Oxytocin,
+        Self::Endorphins,
+        Self::Acetylcholine,
+        Self::Bdnf,
+        Self::Histamine,
+        Self::Endocannabinoid,
+        Self::Orexin,
+    ];
 }
 
 fn receptor_to_transmitter(subtype: ReceptorSubtype) -> TransmitterTarget {
     match subtype {
-        ReceptorSubtype::Ht1a | ReceptorSubtype::Ht2a => TransmitterTarget::Serotonin,
+        ReceptorSubtype::Ht1a | ReceptorSubtype::Ht2a | ReceptorSubtype::Ht2c => {
+            TransmitterTarget::Serotonin
+        }
         ReceptorSubtype::D1 | ReceptorSubtype::D2 => TransmitterTarget::Dopamine,
         ReceptorSubtype::Alpha1 | ReceptorSubtype::Alpha2 | ReceptorSubtype::Beta => {
             TransmitterTarget::Norepinephrine
@@ -593,7 +782,6 @@ fn receptor_to_transmitter(subtype: ReceptorSubtype) -> TransmitterTarget {
         ReceptorSubtype::Cb1 => TransmitterTarget::Endocannabinoid,
         ReceptorSubtype::MuOpioid => TransmitterTarget::Endorphins,
         ReceptorSubtype::Nmda | ReceptorSubtype::Ampa => TransmitterTarget::Glutamate,
-        ReceptorSubtype::Ht2c => TransmitterTarget::Serotonin,
         ReceptorSubtype::NicotinicA4b2 | ReceptorSubtype::NicotinicA7 => {
             TransmitterTarget::Acetylcholine
         }
@@ -610,33 +798,23 @@ fn transporter_to_transmitter(transporter: TransporterType) -> TransmitterTarget
     }
 }
 
-fn get_clearance_rate_mut(nt: &mut NeurotransmitterProfile, target: TransmitterTarget) -> &mut f32 {
+fn transmitter_mut(
+    nt: &mut NeurotransmitterProfile,
+    target: TransmitterTarget,
+) -> &mut crate::neurotransmitter::TransmitterState {
     match target {
-        TransmitterTarget::Serotonin => &mut nt.serotonin.clearance_rate,
-        TransmitterTarget::Dopamine => &mut nt.dopamine.clearance_rate,
-        TransmitterTarget::Norepinephrine => &mut nt.norepinephrine.clearance_rate,
-        TransmitterTarget::Gaba => &mut nt.gaba.clearance_rate,
-        TransmitterTarget::Glutamate => &mut nt.glutamate.clearance_rate,
-        TransmitterTarget::Endocannabinoid => &mut nt.endocannabinoid.clearance_rate,
-        TransmitterTarget::Endorphins => &mut nt.endorphins.clearance_rate,
-        TransmitterTarget::Orexin => &mut nt.orexin.clearance_rate,
-        TransmitterTarget::Acetylcholine => &mut nt.acetylcholine.clearance_rate,
-        TransmitterTarget::Histamine => &mut nt.histamine.clearance_rate,
-    }
-}
-
-fn get_baseline_mut(nt: &mut NeurotransmitterProfile, target: TransmitterTarget) -> &mut f32 {
-    match target {
-        TransmitterTarget::Serotonin => &mut nt.serotonin.baseline,
-        TransmitterTarget::Dopamine => &mut nt.dopamine.baseline,
-        TransmitterTarget::Norepinephrine => &mut nt.norepinephrine.baseline,
-        TransmitterTarget::Gaba => &mut nt.gaba.baseline,
-        TransmitterTarget::Glutamate => &mut nt.glutamate.baseline,
-        TransmitterTarget::Endocannabinoid => &mut nt.endocannabinoid.baseline,
-        TransmitterTarget::Endorphins => &mut nt.endorphins.baseline,
-        TransmitterTarget::Orexin => &mut nt.orexin.baseline,
-        TransmitterTarget::Acetylcholine => &mut nt.acetylcholine.baseline,
-        TransmitterTarget::Histamine => &mut nt.histamine.baseline,
+        TransmitterTarget::Serotonin => &mut nt.serotonin,
+        TransmitterTarget::Dopamine => &mut nt.dopamine,
+        TransmitterTarget::Norepinephrine => &mut nt.norepinephrine,
+        TransmitterTarget::Gaba => &mut nt.gaba,
+        TransmitterTarget::Glutamate => &mut nt.glutamate,
+        TransmitterTarget::Oxytocin => &mut nt.oxytocin,
+        TransmitterTarget::Endorphins => &mut nt.endorphins,
+        TransmitterTarget::Acetylcholine => &mut nt.acetylcholine,
+        TransmitterTarget::Bdnf => &mut nt.bdnf,
+        TransmitterTarget::Histamine => &mut nt.histamine,
+        TransmitterTarget::Endocannabinoid => &mut nt.endocannabinoid,
+        TransmitterTarget::Orexin => &mut nt.orexin,
     }
 }
 
@@ -664,6 +842,22 @@ mod tests {
     fn test_hill_equation_high_concentration() {
         let effect = hill_equation(10.0, 0.5, 1.0, 1.0);
         assert!(effect > 0.9);
+    }
+
+    #[test]
+    fn test_hill_equation_matches_classic_form_and_never_nan() {
+        for &(c, ec50, n) in &[
+            (0.3_f32, 0.5_f32, 1.0_f32),
+            (0.05, 0.1, 1.5),
+            (2.0, 0.08, 1.8),
+        ] {
+            let classic = c.powf(n) / (ec50.powf(n) + c.powf(n));
+            assert!((hill_equation(c, ec50, n, 1.0) - classic).abs() < 1e-6);
+        }
+        // c^n overflows f32 here; the classic form gives inf/inf = NaN.
+        let v = hill_equation(1.0e30, 0.5, 4.0, 0.9);
+        assert!((v - 0.9).abs() < 1e-6, "{v}");
+        assert!(hill_equation(f32::NAN, 0.5, 1.0, 1.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -839,6 +1033,213 @@ mod tests {
             nt.serotonin.clearance_rate,
             original_clearance
         );
+    }
+
+    fn short_agonist() -> DrugProfile {
+        DrugProfile {
+            name: "test_agonist".into(),
+            bindings: vec![ReceptorBinding {
+                receptor: ReceptorSubtype::D1,
+                ec50: 0.2,
+                hill_coeff: 1.0,
+                emax: 0.9,
+                mechanism: DrugMechanism::Agonist,
+            }],
+            transporter_bindings: Vec::new(),
+            half_life: 600.0,
+            onset_delay: 60.0,
+        }
+    }
+
+    fn run(pharm: &mut PharmacologyState, nt: &mut NeurotransmitterProfile, dt: f32, secs: f32) {
+        let steps = (secs / dt).round() as usize;
+        for _ in 0..steps {
+            pharm.tick(dt, nt).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_agonist_effect_independent_of_tick_rate() {
+        let mut results = Vec::new();
+        for dt in [0.1_f32, 1.0, 30.0] {
+            let mut pharm = PharmacologyState::default();
+            let mut nt = NeurotransmitterProfile::default();
+            pharm.administer(DrugProfile::stimulant_amphetamine(), 0.5);
+            run(&mut pharm, &mut nt, dt, 3600.0);
+            results.push(nt.dopamine.baseline);
+        }
+        assert!(results[0] < 1.0, "agonist saturated baseline: {results:?}");
+        for r in &results {
+            assert!((r - results[0]).abs() < 0.01, "{results:?}");
+        }
+    }
+
+    #[test]
+    fn test_effects_fully_removed_after_washout() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        let original = nt.clone();
+        pharm.administer(short_agonist(), 0.6);
+        run(&mut pharm, &mut nt, 1.0, 300.0);
+        assert!(nt.dopamine.baseline > original.dopamine.baseline + 0.05);
+
+        // Eliminate (~20 half-lives), then let receptors recover for weeks.
+        run(&mut pharm, &mut nt, 1.0, 12_000.0);
+        assert!(pharm.active_drugs.is_empty());
+        run(&mut pharm, &mut nt, 600.0, 60.0 * 86_400.0);
+        assert!(
+            (nt.dopamine.baseline - original.dopamine.baseline).abs() < 1e-3,
+            "baseline={} original={}",
+            nt.dopamine.baseline,
+            original.dopamine.baseline
+        );
+    }
+
+    #[test]
+    fn test_custom_clearance_preserved_through_drug_course() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        nt.serotonin.clearance_rate = 0.11; // consumer-specific trait
+        pharm.administer(
+            DrugProfile {
+                half_life: 100.0,
+                onset_delay: 10.0,
+                ..DrugProfile::ssri_sertraline()
+            },
+            0.5,
+        );
+        run(&mut pharm, &mut nt, 1.0, 50.0);
+        assert!(nt.serotonin.clearance_rate < 0.11);
+        run(&mut pharm, &mut nt, 1.0, 3000.0);
+        assert!(pharm.active_drugs.is_empty());
+        assert!((nt.serotonin.clearance_rate - 0.11).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_ssri_raises_steady_state_serotonin() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        let before = nt.serotonin.level;
+        pharm.administer(DrugProfile::ssri_sertraline(), 0.8);
+        for _ in 0..(4 * 3600) {
+            pharm.tick(1.0, &mut nt).unwrap();
+            nt.tick_all(1.0).unwrap();
+        }
+        assert!(
+            nt.serotonin.level > before + 0.1,
+            "level={} before={before}",
+            nt.serotonin.level
+        );
+        assert!(nt.serotonin.level <= 1.0);
+    }
+
+    #[test]
+    fn test_repeat_doses_sum_concentration() {
+        let mut split = PharmacologyState::default();
+        let mut single = PharmacologyState::default();
+        let mut nt_split = NeurotransmitterProfile::default();
+        let mut nt_single = NeurotransmitterProfile::default();
+        split.administer(DrugProfile::ssri_fluoxetine(), 0.1);
+        split.administer(DrugProfile::ssri_fluoxetine(), 0.1);
+        single.administer(DrugProfile::ssri_fluoxetine(), 0.2);
+        run(&mut split, &mut nt_split, 60.0, 7200.0);
+        run(&mut single, &mut nt_single, 60.0, 7200.0);
+        assert!(
+            (nt_split.serotonin.clearance_rate - nt_single.serotonin.clearance_rate).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn test_clearance_floor_holds_across_drugs() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        let original = nt.dopamine.clearance_rate;
+        pharm.administer(DrugProfile::stimulant_amphetamine(), 1.0);
+        pharm.administer(DrugProfile::stimulant_methylphenidate(), 1.0);
+        run(&mut pharm, &mut nt, 1.0, 1800.0);
+        assert!(nt.dopamine.clearance_rate >= original * 0.3 - 1e-6);
+    }
+
+    #[test]
+    fn test_chronic_antagonist_rebound() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        let original = nt.dopamine.baseline;
+        let antipsychotic = DrugProfile {
+            name: "test_d2_antagonist".into(),
+            bindings: vec![ReceptorBinding {
+                receptor: ReceptorSubtype::D2,
+                ec50: 0.1,
+                hill_coeff: 1.0,
+                emax: 0.9,
+                mechanism: DrugMechanism::Antagonist,
+            }],
+            transporter_bindings: Vec::new(),
+            half_life: 86_400.0,
+            onset_delay: 3600.0,
+        };
+        // Daily dosing for three weeks.
+        for _ in 0..21 {
+            pharm.administer(antipsychotic.clone(), 0.8);
+            run(&mut pharm, &mut nt, 60.0, 86_400.0);
+        }
+        assert!(pharm.receptors.d2.availability > 1.0, "D2 not upregulated");
+        // Stop: once eliminated, supersensitive D2 → rebound above baseline.
+        run(&mut pharm, &mut nt, 60.0, 30.0 * 86_400.0);
+        assert!(pharm.active_drugs.is_empty());
+        assert!(nt.dopamine.baseline > original, "no rebound");
+    }
+
+    #[test]
+    fn test_legacy_save_mid_drug_restores_clearance() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        pharm.administer(DrugProfile::ssri_fluoxetine(), 0.8);
+        run(&mut pharm, &mut nt, 60.0, 7200.0);
+        let expected = nt.serotonin.clearance_rate;
+
+        // Rebuild the state as mastishk 1.1 would have saved it: effects baked
+        // into the profile, a drug-free snapshot, and no ledger.
+        let mut json: serde_json::Value = serde_json::to_value(&pharm).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        obj.remove("applied");
+        let snapshot = serde_json::json!({
+            "serotonin": 0.03, "dopamine": 0.05, "norepinephrine": 0.06,
+            "gaba": 0.03, "glutamate": 0.04, "oxytocin": 0.02, "endorphins": 0.03,
+            "acetylcholine": 0.04, "bdnf": 0.005, "histamine": 0.06,
+            "endocannabinoid": 0.02, "orexin": 0.05
+        });
+        obj.insert("clearance_snapshot".into(), snapshot);
+        let mut old: PharmacologyState = serde_json::from_value(json).unwrap();
+        old.tick(1.0, &mut nt).unwrap();
+        // Not reduced twice: drug-free rate restored, then the drug applied once.
+        assert!(
+            (nt.serotonin.clearance_rate - expected).abs() < 1e-4,
+            "{} vs {expected}",
+            nt.serotonin.clearance_rate
+        );
+        // The legacy field is not written back out.
+        let out = serde_json::to_string(&old).unwrap();
+        assert!(!out.contains("clearance_snapshot"));
+    }
+
+    #[test]
+    fn test_degenerate_profiles_stay_finite() {
+        let mut pharm = PharmacologyState::default();
+        let mut nt = NeurotransmitterProfile::default();
+        pharm.administer(
+            DrugProfile {
+                half_life: 0.0,
+                onset_delay: 0.0,
+                ..DrugProfile::ssri_sertraline()
+            },
+            0.5,
+        );
+        pharm.administer(DrugProfile::benzodiazepine_alprazolam(), f32::NAN);
+        run(&mut pharm, &mut nt, 1.0, 10.0);
+        assert!(nt.serotonin.clearance_rate.is_finite());
+        assert!(nt.gaba.baseline.is_finite());
+        assert!(pharm.gaba_pam_multiplier().is_finite());
     }
 
     #[test]

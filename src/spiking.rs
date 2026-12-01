@@ -102,24 +102,46 @@ impl IzhikevichNeuron {
     /// Advance by `dt_ms` milliseconds with external input current `input`.
     /// Returns `true` if the neuron spiked (v crossed 30 mV).
     ///
-    /// Uses 0.5ms Euler substeps for numerical stability when dt_ms > 0.5.
+    /// Uses forward-Euler substeps of at most 0.5 ms for numerical stability,
+    /// so the cost is proportional to `dt_ms / 0.5`. A non-finite or
+    /// non-positive `dt_ms` is a no-op.
     #[inline]
     pub fn tick(&mut self, input: f32, dt_ms: f32) -> bool {
+        const MAX_STEP_MS: f32 = 0.5;
+        if !(dt_ms.is_finite() && dt_ms > 0.0) {
+            return false;
+        }
+        if dt_ms <= MAX_STEP_MS {
+            // Common case (dt ≤ 0.5 ms): one step, no step-count arithmetic.
+            return self.euler_step(input, dt_ms);
+        }
+        // Integer step count: decrementing a float remainder stalls once
+        // `dt_ms` is large enough that `remaining - 0.5 == remaining`.
+        // Float-to-int `as` saturates, so the count is always defined.
+        let full_steps = (dt_ms / MAX_STEP_MS) as u64;
+        let remainder = dt_ms - full_steps as f32 * MAX_STEP_MS;
         let mut spiked = false;
-        let mut remaining = dt_ms;
-        while remaining > 0.0 {
-            let step = remaining.min(0.5);
-            // Izhikevich update (half-step v for stability)
-            self.v += step * (0.04 * self.v * self.v + 5.0 * self.v + 140.0 - self.u + input);
-            self.u += step * self.a * (self.b * self.v - self.u);
-            if self.v >= 30.0 {
-                self.v = self.c;
-                self.u += self.d;
-                spiked = true;
-            }
-            remaining -= step;
+        for _ in 0..full_steps {
+            spiked |= self.euler_step(input, MAX_STEP_MS);
+        }
+        if remainder > 0.0 {
+            spiked |= self.euler_step(input, remainder);
         }
         spiked
+    }
+
+    /// One forward-Euler step of `step_ms`. Returns `true` on spike.
+    #[inline]
+    fn euler_step(&mut self, input: f32, step_ms: f32) -> bool {
+        self.v += step_ms * (0.04 * self.v * self.v + 5.0 * self.v + 140.0 - self.u + input);
+        self.u += step_ms * self.a * (self.b * self.v - self.u);
+        if self.v >= 30.0 {
+            self.v = self.c;
+            self.u += self.d;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -165,11 +187,19 @@ impl LifNeuron {
     }
 
     /// Advance by `dt_ms` milliseconds. Returns `true` on spike.
+    ///
+    /// Input is held constant over the step and the membrane equation is
+    /// solved exactly (`v∞ + (v − v∞)·e^(−dt/τm)`, with `v∞ = v_rest + r_m·I`),
+    /// so it is stable for any `dt_ms`; forward Euler diverges once
+    /// `dt_ms > 2·tau_m`. A non-finite or non-positive `dt_ms` is a no-op.
     #[inline]
     pub fn tick(&mut self, input: f32, dt_ms: f32) -> bool {
+        if !(dt_ms.is_finite() && dt_ms > 0.0) {
+            return false;
+        }
         let tau = self.tau_m.max(f32::EPSILON);
-        let dv = (-(self.v - self.v_rest) + self.r_m * input) / tau;
-        self.v += dv * dt_ms;
+        let v_inf = self.v_rest + self.r_m * input;
+        self.v = v_inf + (self.v - v_inf) * (-dt_ms / tau).exp();
         if self.v >= self.v_thresh {
             self.v = self.v_reset;
             return true;
@@ -220,7 +250,7 @@ pub struct SpikingSynapse {
 ///
 /// Pre-before-post (causal) → LTP (weight increase).
 /// Post-before-pre (anti-causal) → LTD (weight decrease).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct StdpRule {
     /// LTP amplitude (weight increase for causal pairing). Typical: 0.01.
     pub a_plus: f32,
@@ -244,7 +274,7 @@ impl Default for StdpRule {
 }
 
 /// BCM sliding threshold rule for rate-based plasticity.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BcmRule {
     /// Modification threshold — activity level below which LTD occurs.
     pub theta_m: f32,
@@ -258,6 +288,35 @@ impl Default for BcmRule {
             theta_m: 0.5,
             tau_theta: 1000.0,
         }
+    }
+}
+
+impl BcmRule {
+    /// Slide the modification threshold toward the square of postsynaptic
+    /// activity: `dθ/dt = (y² − θ) / τθ`, solved exactly over `dt`
+    /// (same time unit as `tau_theta`). Sustained high activity raises θ,
+    /// making further potentiation harder (Bienenstock, Cooper & Munro 1982).
+    /// A non-finite or non-positive `dt` is a no-op.
+    #[inline]
+    pub fn update_threshold(&mut self, post_activity: f32, dt: f32) {
+        if !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        let target = post_activity * post_activity;
+        let alpha = if self.tau_theta > 0.0 {
+            1.0 - (-dt / self.tau_theta).exp()
+        } else {
+            1.0
+        };
+        self.theta_m += (target - self.theta_m) * alpha;
+    }
+
+    /// BCM weight change `learning_rate · x · y · (y − θ)`: potentiation when
+    /// postsynaptic activity `y` exceeds the threshold, depression below it.
+    #[inline]
+    #[must_use]
+    pub fn weight_change(&self, pre_activity: f32, post_activity: f32, learning_rate: f32) -> f32 {
+        learning_rate * pre_activity * post_activity * (post_activity - self.theta_m)
     }
 }
 
@@ -348,16 +407,24 @@ impl SpikingNetwork {
     pub fn tick(&mut self, dt_ms: f32) -> Result<(), MastishkError> {
         validate_dt(dt_ms)?;
 
-        // Compute synaptic inputs using pooled buffer (no allocation per tick)
-        self.inputs.iter_mut().for_each(|x| *x = 0.0);
-        self.inputs.resize(self.neurons.len(), 0.0);
+        // `neurons` is public, so it can grow without `add_neuron` (or arrive
+        // from deserialized state); keep the per-neuron buffers in step with it.
+        let n = self.neurons.len();
+        self.spike_times.resize(n, None);
+        self.inputs.clear();
+        self.inputs.resize(n, 0.0);
+
+        // Compute synaptic inputs using pooled buffer (no allocation per tick).
+        // A spike emitted during one tick can arrive at the earliest on the
+        // next, so delays shorter than `dt_ms` (including zero) take one tick.
         for syn in &self.synapses {
-            if syn.from < self.neurons.len()
-                && syn.to < self.neurons.len()
+            if syn.from < n
+                && syn.to < n
                 && let Some(t) = self.spike_times[syn.from]
             {
                 let elapsed = self.time_ms - t;
-                if elapsed >= syn.delay_ms && elapsed < syn.delay_ms + dt_ms {
+                let delay = syn.delay_ms.max(dt_ms);
+                if elapsed >= delay && elapsed < delay + dt_ms {
                     self.inputs[syn.to] += syn.weight;
                 }
             }
@@ -392,27 +459,55 @@ impl SpikingNetwork {
         &self.last_spiked
     }
 
-    /// Apply STDP weight updates based on spike timing.
+    /// Apply STDP weight updates based on spike timing (nearest-neighbour pairing).
+    ///
+    /// Only synapses whose pre- or postsynaptic neuron spiked on this tick are
+    /// updated, so each spike pair is counted once: a postsynaptic spike pairs
+    /// with the last presynaptic spike (LTP), a presynaptic spike with the last
+    /// postsynaptic spike (LTD). Weights never change sign; excitatory weights
+    /// stay in `[0, 2]` and inhibitory weights in `[-2, 0]`.
     fn apply_stdp(&mut self) {
-        let rule = match &self.stdp {
-            Some(r) => r.clone(),
-            None => return,
+        let Some(rule) = self.stdp else {
+            return;
         };
+        let now = self.time_ms;
 
         for syn in &mut self.synapses {
-            let pre_time = self.spike_times[syn.from];
-            let post_time = self.spike_times[syn.to];
+            let (Some(&pre_time), Some(&post_time)) =
+                (self.spike_times.get(syn.from), self.spike_times.get(syn.to))
+            else {
+                continue;
+            };
+            let pre_now = pre_time == Some(now);
+            let post_now = post_time == Some(now);
 
-            if let (Some(t_pre), Some(t_post)) = (pre_time, post_time) {
-                let delta_t = t_post - t_pre;
-                if delta_t > 0.0 && delta_t < rule.tau_plus * 3.0 {
+            let dw = match (pre_time, post_time) {
+                (Some(t_pre), _) if post_now && !pre_now => {
                     // Pre before post → LTP
-                    syn.weight += rule.a_plus * (-delta_t / rule.tau_plus).exp();
-                } else if delta_t < 0.0 && -delta_t < rule.tau_minus * 3.0 {
-                    // Post before pre → LTD
-                    syn.weight -= rule.a_minus * (delta_t / rule.tau_minus).exp();
+                    let delta_t = now - t_pre;
+                    if delta_t < rule.tau_plus * 3.0 {
+                        rule.a_plus * (-delta_t / rule.tau_plus).exp()
+                    } else {
+                        0.0
+                    }
                 }
-                syn.weight = syn.weight.clamp(-2.0, 2.0);
+                (_, Some(t_post)) if pre_now && !post_now => {
+                    // Post before pre → LTD
+                    let delta_t = now - t_post;
+                    if delta_t < rule.tau_minus * 3.0 {
+                        -rule.a_minus * (-delta_t / rule.tau_minus).exp()
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            };
+            if dw != 0.0 {
+                syn.weight = if syn.weight >= 0.0 {
+                    (syn.weight + dw).clamp(0.0, 2.0)
+                } else {
+                    (syn.weight + dw).clamp(-2.0, 0.0)
+                };
             }
         }
     }
@@ -563,6 +658,157 @@ mod tests {
             net.synapses[0].weight,
             initial_weight
         );
+    }
+
+    #[test]
+    fn test_lif_exact_step_is_stable_for_large_dt() {
+        let mut n = LifNeuron::default_params();
+        // Sub-threshold drive: v∞ = -65 + 10·0.5 = -60 mV (< -55 threshold).
+        let spiked = n.tick(0.5, 1000.0);
+        assert!(!spiked);
+        assert!((n.v + 60.0).abs() < 1e-3, "v={}", n.v);
+        // Exact solution composes: two half steps equal one full step.
+        let mut a = LifNeuron::default_params();
+        let mut b = a.clone();
+        a.tick(0.3, 2.0);
+        b.tick(0.3, 1.0);
+        b.tick(0.3, 1.0);
+        assert!((a.v - b.v).abs() < 1e-4);
+        assert!(!a.tick(0.3, f32::NAN));
+    }
+
+    #[test]
+    fn test_bcm_threshold_slides_and_sign_flips() {
+        let mut rule = BcmRule::default();
+        assert!(rule.weight_change(1.0, 0.8, 0.1) > 0.0); // y > θ → LTP
+        assert!(rule.weight_change(1.0, 0.2, 0.1) < 0.0); // y < θ → LTD
+        for _ in 0..10 {
+            rule.update_threshold(0.9, 1000.0);
+        }
+        assert!((rule.theta_m - 0.81).abs() < 1e-3);
+        assert!(rule.weight_change(1.0, 0.8, 0.1) < 0.0); // now below θ
+        rule.update_threshold(0.9, f32::INFINITY);
+        assert!(rule.theta_m.is_finite());
+    }
+
+    #[test]
+    fn test_izhikevich_huge_dt_terminates() {
+        // Previously `remaining -= 0.5` stalled for dt ≥ ~8.4e6 ms and looped forever.
+        let mut n = IzhikevichNeuron::regular_spiking();
+        let _ = n.tick(10.0, 1.0e7);
+        assert!(n.v.is_finite());
+        // Non-finite dt is a no-op instead of an infinite loop.
+        assert!(!n.tick(10.0, f32::INFINITY));
+        assert!(!n.tick(10.0, f32::NAN));
+    }
+
+    #[test]
+    fn test_izhikevich_substeps_match_manual_steps() {
+        let mut a = IzhikevichNeuron::regular_spiking();
+        let mut b = a.clone();
+        a.tick(5.0, 1.3);
+        b.tick(5.0, 0.5);
+        b.tick(5.0, 0.5);
+        b.tick(5.0, 0.3);
+        assert!((a.v - b.v).abs() < 1e-4 && (a.u - b.u).abs() < 1e-4);
+    }
+
+    fn spike_now(net: &mut SpikingNetwork, idx: usize) {
+        net.neurons[idx] = SpikingNeuron::Izhikevich(IzhikevichNeuron {
+            v: 31.0,
+            ..IzhikevichNeuron::regular_spiking()
+        });
+    }
+
+    #[test]
+    fn test_zero_delay_spike_is_delivered() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        // Strong enough that one delivered spike makes the LIF neuron fire.
+        net.add_synapse(a, b, 100.0, 0.0).unwrap();
+        spike_now(&mut net, a);
+        net.tick(0.5).unwrap();
+        assert!(net.last_spikes().contains(&a));
+        net.tick(0.5).unwrap();
+        assert!(net.last_spikes().contains(&b), "zero-delay spike lost");
+    }
+
+    #[test]
+    fn test_stdp_pair_counted_once() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let c = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        net.add_synapse(a, b, 0.5, 0.5).unwrap();
+        net.stdp = Some(StdpRule::default());
+
+        spike_now(&mut net, a);
+        net.tick(0.5).unwrap();
+        spike_now(&mut net, b);
+        net.tick(0.5).unwrap();
+        let after_pair = net.synapses[0].weight;
+        assert!(after_pair > 0.5, "causal pairing should potentiate");
+
+        // An unrelated neuron spiking must not re-apply the a→b pairing.
+        for _ in 0..5 {
+            spike_now(&mut net, c);
+            net.tick(0.5).unwrap();
+        }
+        assert!((net.synapses[0].weight - after_pair).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_stdp_never_flips_sign() {
+        let mut net = SpikingNetwork::new();
+        let a = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        let b = net.add_neuron(SpikingNeuron::Izhikevich(
+            IzhikevichNeuron::regular_spiking(),
+        ));
+        net.add_synapse(a, b, 0.005, 0.5).unwrap();
+        net.stdp = Some(StdpRule {
+            a_minus: 1.0,
+            ..StdpRule::default()
+        });
+        // Anti-causal: b then a → LTD far larger than the weight.
+        spike_now(&mut net, b);
+        net.tick(0.5).unwrap();
+        spike_now(&mut net, a);
+        net.tick(0.5).unwrap();
+        assert!(net.synapses[0].weight >= 0.0);
+    }
+
+    #[test]
+    fn test_network_tolerates_directly_pushed_neurons_and_bad_synapses() {
+        let mut net = SpikingNetwork::new();
+        net.add_neuron(SpikingNeuron::Lif(LifNeuron::default_params()));
+        // Bypass add_neuron/add_synapse through the public fields.
+        net.neurons
+            .push(SpikingNeuron::Izhikevich(IzhikevichNeuron {
+                v: 31.0,
+                ..IzhikevichNeuron::regular_spiking()
+            }));
+        net.synapses.push(SpikingSynapse {
+            from: 1,
+            to: 9,
+            weight: 1.0,
+            delay_ms: 1.0,
+        });
+        net.stdp = Some(StdpRule::default());
+        for _ in 0..10 {
+            net.tick(0.5).unwrap();
+        }
+        assert!(net.time_ms > 0.0);
     }
 
     #[test]

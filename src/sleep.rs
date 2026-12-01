@@ -95,8 +95,9 @@ impl SleepState {
     ///
     /// During wakefulness: exponential rise toward 1.0 with tau_w = 18.2 hours.
     /// During sleep: exponential decay toward 0.0 with tau_s = 4.2 hours.
-    /// These time constants produce realistic sleep pressure dynamics:
-    /// ~0.8 after 16hr wake, ~0.12 after 8hr sleep.
+    /// These are the Daan, Beersma & Borbély (1984) time constants. On a
+    /// steady 16 h wake / 8 h sleep schedule, Process S cycles between
+    /// ~0.62 at bedtime and ~0.09 on waking.
     ///
     /// # Errors
     /// Returns [`MastishkError::NegativeTimeDelta`] if `dt_hours < 0.0`.
@@ -159,8 +160,30 @@ impl SleepState {
         if self.stage == SleepStage::Wake {
             return;
         }
+        if !(dt_hours.is_finite() && dt_hours > 0.0) {
+            return;
+        }
         self.time_in_stage += dt_hours;
 
+        // A long step can span several stages: carry the time left over after
+        // each transition into the next stage instead of dropping it. Bounded
+        // so a pathological dt cannot spin; 8 h of sleep is ~25 transitions.
+        for _ in 0..MAX_TRANSITIONS_PER_TICK {
+            let Some((next, duration)) = self.next_transition() else {
+                break;
+            };
+            if self.stage == SleepStage::Rem {
+                self.cycles_completed += 1;
+            }
+            tracing::trace!(from = ?self.stage, to = ?next, cycle = self.cycles_completed, "sleep stage transition");
+            self.stage = next;
+            self.time_in_stage -= duration;
+        }
+    }
+
+    /// The stage to move to, and the duration of the current stage, if the
+    /// current stage has run its course.
+    fn next_transition(&self) -> Option<(SleepStage, f32)> {
         // Stage durations (in hours) — vary by cycle
         let nrem3_duration = if self.cycles_completed < 2 { 0.5 } else { 0.2 };
         let rem_duration = if self.cycles_completed < 2 {
@@ -168,37 +191,69 @@ impl SleepState {
         } else {
             0.33
         };
-
-        let transition = match self.stage {
-            SleepStage::Nrem1 if self.time_in_stage > 0.1 => Some(SleepStage::Nrem2),
+        // Time asleep at the moment the current stage ends: `total_sleep` is
+        // advanced for the whole step by `tick_adenosine`, so back out the
+        // part of the step not yet spent in earlier stages.
+        match self.stage {
+            SleepStage::Nrem1 if self.time_in_stage > 0.1 => Some((SleepStage::Nrem2, 0.1)),
             SleepStage::Nrem2 if self.time_in_stage > 0.33 => {
-                // First pass through NREM2 → NREM3; return pass → REM
-                // Use total_sleep to distinguish: early in cycle → NREM3
-                if self.total_sleep < (self.cycles_completed as f32 + 0.5) * 1.5 {
-                    Some(SleepStage::Nrem3)
+                // First pass through NREM2 → NREM3; return pass → REM.
+                // Use time asleep (at this stage's end) to tell them apart.
+                let slept = self.total_sleep - (self.time_in_stage - 0.33);
+                if slept < (self.cycles_completed as f32 + 0.5) * 1.5 {
+                    Some((SleepStage::Nrem3, 0.33))
                 } else {
-                    Some(SleepStage::Rem)
+                    Some((SleepStage::Rem, 0.33))
                 }
             }
-            SleepStage::Nrem3 if self.time_in_stage > nrem3_duration => Some(SleepStage::Nrem2),
+            SleepStage::Nrem3 if self.time_in_stage > nrem3_duration => {
+                Some((SleepStage::Nrem2, nrem3_duration))
+            }
+            // Start a new cycle
             SleepStage::Rem if self.time_in_stage > rem_duration => {
-                self.cycles_completed += 1;
-                Some(SleepStage::Nrem2) // start new cycle
+                Some((SleepStage::Nrem2, rem_duration))
             }
             _ => None,
-        };
-
-        if let Some(next) = transition {
-            tracing::trace!(from = ?self.stage, to = ?next, cycle = self.cycles_completed, "sleep stage transition");
-            self.stage = next;
-            self.time_in_stage = 0.0;
         }
     }
 }
 
+/// Upper bound on stage transitions processed in one `tick_stage_transitions`.
+const MAX_TRANSITIONS_PER_TICK: usize = 64;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_one_long_step_matches_many_short_steps() {
+        let mut coarse = SleepState::default();
+        coarse.fall_asleep();
+        let mut fine = coarse.clone();
+        coarse.tick_adenosine(7.5).unwrap();
+        coarse.tick_stage_transitions(7.5);
+        for _ in 0..450 {
+            fine.tick_adenosine(1.0 / 60.0).unwrap();
+            fine.tick_stage_transitions(1.0 / 60.0);
+        }
+        assert!(
+            coarse.cycles_completed.abs_diff(fine.cycles_completed) <= 1,
+            "coarse {} vs fine {}",
+            coarse.cycles_completed,
+            fine.cycles_completed
+        );
+        assert!(coarse.cycles_completed >= 3);
+    }
+
+    #[test]
+    fn test_stage_transitions_ignore_non_finite_dt() {
+        let mut s = SleepState::default();
+        s.fall_asleep();
+        s.tick_stage_transitions(f32::INFINITY);
+        s.tick_stage_transitions(f32::NAN);
+        assert_eq!(s.stage, SleepStage::Nrem1);
+        assert!(s.time_in_stage.is_finite());
+    }
 
     #[test]
     fn test_default_is_awake() {

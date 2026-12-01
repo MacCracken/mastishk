@@ -166,7 +166,7 @@ impl NeurotransmitterProfile {
         self.histamine.tick_unchecked(dt);
         self.endocannabinoid.tick_unchecked(dt);
         self.orexin.tick_unchecked(dt);
-        // Phasic DA decays rapidly (transient burst, ~500ms half-life)
+        // Phasic DA decays rapidly (transient burst, τ = 0.5 s, half-life ≈ 0.35 s)
         self.dopamine_phasic *= (-dt / 0.5).exp();
         Ok(())
     }

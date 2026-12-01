@@ -249,6 +249,18 @@ fn test_ssri_raises_serotonin_over_time() {
     // Serotonin clearance should be reduced, causing level to stay elevated
     let default_clearance = NeurotransmitterProfile::default().serotonin.clearance_rate;
     assert!(brain.neurotransmitter.serotonin.clearance_rate < default_clearance);
+
+    // ...and the steady-state level itself must rise, not just decay slower.
+    let mut control = BrainState::default();
+    for _ in 0..7200 {
+        control.tick(1.0).unwrap();
+    }
+    assert!(
+        brain.neurotransmitter.serotonin.level > control.neurotransmitter.serotonin.level + 0.05,
+        "SSRI {} vs control {}",
+        brain.neurotransmitter.serotonin.level,
+        control.neurotransmitter.serotonin.level
+    );
 }
 
 #[test]

@@ -1,16 +1,27 @@
 # Benchmarks
 
-Latest: **2026-04-01T04:42:25Z** -- commit `51718e7`
+Latest: **2026-11-20T18:34:19Z** -- commit `53ad07f`
 
-| Benchmark | Current (`51718e7`) |
-|-----------|------|
-| `neurotransmitter_tick_all` | 60.24 ns |
-| `circuit_tick_4pop_5syn` | 99.00 ns |
-| `hpa_tick` | 26.30 ns |
-| `brain_state_tick` | 479.4 ns |
-| `brain_state_tick_with_drugs` | 641.5 ns |
-| `composite_arousal` | 3.06 ns |
-| `composite_stress` | 1.32 ns |
+Tracking: `51718e7` (baseline) -> `53ad07f` (optimized) -> `53ad07f` (current)
+
+| Benchmark | Baseline (`51718e7`) | Mid (`53ad07f`) | Current (`53ad07f`) |
+|-----------|------|------|------|
+| `neurotransmitter_tick_all` | 60.24 ns | 67.10 ns +11% | 68.11 ns +13% |
+| `circuit_tick_4pop_5syn` | 99.00 ns | 96.70 ns | 97.38 ns |
+| `hpa_tick` | 26.30 ns | 23.07 ns **-12%** | 22.78 ns **-13%** |
+| `brain_state_tick` | 479.4 ns | 550.5 ns +15% | 542.1 ns +13% |
+| `brain_state_tick_with_drugs` | 641.5 ns | 685.0 ns +7% | 762.4 ns +19% |
+| `composite_arousal` | 3.06 ns | 2.99 ns | 3.00 ns |
+| `composite_stress` | 1.32 ns | 1.13 ns **-14%** | 1.27 ns **-3%** |
+| `brain_state_tick_inplace` | -- | -- | 501.5 ns |
+| `brain_state_tick_with_drugs_inplace` | -- | -- | 652.5 ns |
+| `brain_state_tick_60s_substepped` | -- | -- | 31061.0 ns |
+| `brain_mood_modifiers` | -- | -- | 18.88 ns |
+| `pharmacology_tick_3drugs` | -- | -- | 164.9 ns |
+| `pharmacology_tick_idle` | -- | -- | 20.93 ns |
+| `receptor_map_tick_occupied` | -- | -- | 69.52 ns |
+| `circuit_tick_32pop_64syn_inplace` | -- | -- | 164.4 ns |
+| `spiking_network_100n_300syn_tick_0_5ms` | -- | -- | 559.9 ns |
 
 ---
 

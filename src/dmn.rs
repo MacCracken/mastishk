@@ -87,6 +87,22 @@ impl DmnState {
         Ok(())
     }
 
+    /// Relax state that has no other decay: meditation depth fades with a
+    /// 5-minute time constant once the entity stops meditating. Calling
+    /// [`Self::meditate`] every tick still reaches full depth.
+    ///
+    /// # Errors
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
+    #[inline]
+    pub fn tick(&mut self, dt: f32) -> Result<(), MastishkError> {
+        validate_dt(dt)?;
+        if self.meditation_depth != 0.0 {
+            self.meditation_depth *= (-dt / 300.0).exp();
+        }
+        Ok(())
+    }
+
     /// Net self-referential processing level.
     #[inline]
     #[must_use]
@@ -98,6 +114,21 @@ impl DmnState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_meditation_depth_fades() {
+        let mut d = DmnState::default();
+        for _ in 0..60 {
+            d.meditate(1.0).unwrap();
+            d.tick(1.0).unwrap();
+        }
+        let deep = d.meditation_depth;
+        assert!(deep > 0.9, "sustained meditation should deepen: {deep}");
+        for _ in 0..1800 {
+            d.tick(1.0).unwrap();
+        }
+        assert!(d.meditation_depth < 0.01);
+    }
 
     #[test]
     fn test_task_engagement_suppresses_dmn() {

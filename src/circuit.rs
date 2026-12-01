@@ -51,7 +51,13 @@ impl NeuralPopulation {
     #[inline]
     pub(crate) fn tick_unchecked(&mut self, input: f32, dt: f32) {
         let target = (self.resting_rate + input).clamp(0.0, 1.0);
-        let alpha = 1.0 - (-dt / self.tau).exp();
+        // A non-positive time constant means the rate follows its target instantly
+        // (and avoids 0/0 = NaN when dt is also zero).
+        let alpha = if self.tau > 0.0 {
+            1.0 - (-dt / self.tau).exp()
+        } else {
+            1.0
+        };
         self.rate += (target - self.rate) * alpha;
         self.rate = self.rate.clamp(0.0, 1.0);
     }
@@ -63,6 +69,9 @@ impl NeuralPopulation {
         self.rate - self.resting_rate
     }
 }
+
+/// Circuits with at most this many populations tick without heap allocation.
+const STACK_POPULATIONS: usize = 32;
 
 /// A synaptic connection between two populations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,15 +145,7 @@ impl Circuit {
             synapses = self.synapses.len(),
             "ticking circuit"
         );
-        let mut inputs = vec![0.0_f32; self.populations.len()];
-        for syn in &self.synapses {
-            if syn.from < self.populations.len() && syn.to < self.populations.len() {
-                inputs[syn.to] += self.populations[syn.from].rate * syn.weight;
-            }
-        }
-        for (i, pop) in self.populations.iter_mut().enumerate() {
-            pop.tick_unchecked(inputs[i], dt);
-        }
+        self.propagate(1.0, dt);
         Ok(())
     }
 
@@ -165,31 +166,60 @@ impl Circuit {
             synapses = self.synapses.len(),
             "ticking circuit with gain"
         );
-        let mut inputs = vec![0.0_f32; self.populations.len()];
+        self.propagate(gain, dt);
+        Ok(())
+    }
+
+    /// Accumulate gain-scaled synaptic input per population, then advance each
+    /// population. Circuits of up to `STACK_POPULATIONS` populations use a
+    /// stack buffer, so the common case performs no heap allocation.
+    #[inline]
+    fn propagate(&mut self, gain: f32, dt: f32) {
+        let n = self.populations.len();
+        if n <= STACK_POPULATIONS {
+            let mut inputs = [0.0_f32; STACK_POPULATIONS];
+            self.propagate_into(&mut inputs[..n], gain, dt);
+        } else {
+            let mut inputs = vec![0.0_f32; n];
+            self.propagate_into(&mut inputs, gain, dt);
+        }
+    }
+
+    #[inline]
+    fn propagate_into(&mut self, inputs: &mut [f32], gain: f32, dt: f32) {
+        let n = inputs.len();
         for syn in &self.synapses {
-            if syn.from < self.populations.len() && syn.to < self.populations.len() {
+            if syn.from < n && syn.to < n {
                 inputs[syn.to] += self.populations[syn.from].rate * syn.weight * gain;
             }
         }
-        for (i, pop) in self.populations.iter_mut().enumerate() {
-            pop.tick_unchecked(inputs[i], dt);
+        for (pop, &input) in self.populations.iter_mut().zip(inputs.iter()) {
+            pop.tick_unchecked(input, dt);
         }
-        Ok(())
     }
 
     /// Apply Hebbian learning to synaptic weights.
     ///
-    /// Strengthens synapses where pre and post populations are coactive,
-    /// weakens where uncorrelated. Weight change: `dw = learning_rate * pre_rate * post_rate`.
-    /// Weights clamped to `[-1.0, 1.0]`.
+    /// Strengthens synapses whose pre- and postsynaptic populations are
+    /// coactive: the weight's magnitude grows by `learning_rate * pre_rate * post_rate`
+    /// and its sign is preserved (Dale's principle), so an inhibitory synapse
+    /// becomes more inhibitory rather than drifting toward excitation. A zero
+    /// weight takes the sign of its source population. This rule only
+    /// potentiates; there is no decay term. Weights are clamped to `[-1.0, 1.0]`.
     #[inline]
     pub fn apply_hebbian(&mut self, learning_rate: f32) {
         for syn in &mut self.synapses {
-            if syn.from < self.populations.len() && syn.to < self.populations.len() {
-                let pre = self.populations[syn.from].rate;
-                let post = self.populations[syn.to].rate;
-                syn.weight += learning_rate * pre * post;
-                syn.weight = syn.weight.clamp(-1.0, 1.0);
+            if let (Some(pre), Some(post)) =
+                (self.populations.get(syn.from), self.populations.get(syn.to))
+            {
+                let sign = if syn.weight > 0.0 || (syn.weight == 0.0 && pre.excitatory) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let magnitude =
+                    (syn.weight.abs() + learning_rate * pre.rate * post.rate).clamp(0.0, 1.0);
+                syn.weight = sign * magnitude;
             }
         }
         tracing::trace!(learning_rate, "Hebbian learning applied");
@@ -303,6 +333,64 @@ mod tests {
         c2.tick_with_gain(1.0, 0.5).unwrap();
 
         assert!((c1.populations[b].rate - c2.populations[b].rate).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_hebbian_preserves_sign() {
+        let mut c = Circuit::new();
+        let e = c.add_population(NeuralPopulation::new("E", 0.8, 0.1, true));
+        let i = c.add_population(NeuralPopulation::new("I", 0.8, 0.1, false));
+        c.add_synapse(e, i, 0.2).unwrap();
+        c.add_synapse(i, e, -0.2).unwrap();
+        for _ in 0..100 {
+            c.apply_hebbian(0.05);
+        }
+        // Excitatory strengthens toward +1, inhibitory toward -1; neither flips.
+        assert!((c.synapses[0].weight - 1.0).abs() < f32::EPSILON);
+        assert!((c.synapses[1].weight + 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_hebbian_zero_weight_takes_source_sign() {
+        let mut c = Circuit::new();
+        let i = c.add_population(NeuralPopulation::new("I", 0.5, 0.1, false));
+        let e = c.add_population(NeuralPopulation::new("E", 0.5, 0.1, true));
+        c.add_synapse(i, e, 0.0).unwrap();
+        c.apply_hebbian(0.1);
+        assert!(c.synapses[0].weight < 0.0);
+    }
+
+    #[test]
+    fn test_zero_tau_is_finite() {
+        let mut pop = NeuralPopulation::new("instant", 0.2, 0.0, true);
+        pop.tick(0.3, 0.0).unwrap();
+        assert!(pop.rate.is_finite());
+        pop.tick(0.3, 1.0).unwrap();
+        assert!((pop.rate - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_large_circuit_uses_heap_path() {
+        let mut c = Circuit::new();
+        for k in 0..(STACK_POPULATIONS + 8) {
+            c.add_population(NeuralPopulation::new(format!("p{k}"), 0.2, 0.5, true));
+        }
+        c.add_synapse(0, STACK_POPULATIONS + 7, 0.5).unwrap();
+        c.tick(1.0).unwrap();
+        assert!(c.populations[STACK_POPULATIONS + 7].rate > 0.2);
+    }
+
+    #[test]
+    fn test_hand_built_invalid_synapse_ignored() {
+        let mut c = Circuit::new();
+        c.add_population(NeuralPopulation::new("A", 0.5, 0.1, true));
+        c.synapses.push(Synapse {
+            from: 0,
+            to: 7,
+            weight: 0.5,
+        });
+        c.tick(1.0).unwrap();
+        c.apply_hebbian(0.1);
     }
 
     #[test]

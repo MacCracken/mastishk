@@ -2,7 +2,7 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क — brain) — computational neuroscience engine for AGNOS
 
-World-class behavioral-timescale brain simulation: 12 neurotransmitters, 20 receptor subtypes, 10 brain regions, pharmacology with 6 drug presets, spiking neural networks, and 30+ step integrated brain state tick. All parameters validated against neuroscience literature.
+World-class behavioral-timescale brain simulation: 12 neurotransmitters, 19 receptor subtypes, 10 brain regions, pharmacology with 6 drug presets, spiking neural networks, and a tick-rate-independent integrated brain state tick. Parameters are drawn from the neuroscience literature (see the roadmap for known accuracy gaps).
 
 Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration).
 
@@ -11,7 +11,7 @@ Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bod
 | Module | Description |
 |--------|-------------|
 | `neurotransmitter` | 12 transmitters: serotonin, dopamine (tonic+phasic), norepinephrine, GABA, glutamate, oxytocin, endorphins, acetylcholine, BDNF, histamine, endocannabinoid, orexin |
-| `receptor` | 20 receptor subtypes: 5-HT1A/2A/2C, D1/D2, Alpha1/Alpha2/Beta, GABA-A/B, CB1, mu-opioid, NMDA, AMPA, OX1/OX2, nicotinic ACh alpha4beta2/alpha7, H1. Desensitization/upregulation ODE |
+| `receptor` | 19 receptor subtypes + 3 transporters: 5-HT1A/2A/2C, D1/D2, Alpha1/Alpha2/Beta, GABA-A/B, CB1, mu-opioid, NMDA, AMPA, OX1/OX2, nicotinic ACh alpha4beta2/alpha7, H1. Desensitization/upregulation ODE |
 | `pharmacology` | Drug profiles with Hill equation, transporters (SERT/DAT/NET), receptor bindings, PK lifecycle, partial agonism, withdrawal/rebound. Presets: fluoxetine, sertraline, diazepam, alprazolam, amphetamine, methylphenidate |
 | `regions` | 10 brain regions: PFC (executive/WM), amygdala (threat/fear), hippocampus (memory), basal ganglia (Go/NoGo/habits), cerebellum (motor/timing), VTA/NAc (wanting/craving), locus coeruleus (NE tonic/phasic), raphe (5-HT source), ACC (conflict monitoring), insula (interoception) |
 | `circuit` | Rate-model neural populations, synaptic propagation, neuromodulatory gain, Hebbian plasticity |
@@ -34,6 +34,7 @@ Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bod
 |---------|---------|-------------|
 | `std` | yes | Standard library support |
 | `logging` | no | Structured logging via `MASTISHK_LOG` env var |
+| `biochemistry` | no | Precursor-driven synthesis kinetics via [rasayan](https://crates.io/crates/rasayan) |
 | `full` | -- | Enables all features |
 
 ## Quick Start
@@ -42,6 +43,8 @@ Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bod
 [dependencies]
 mastishk = "1"
 ```
+
+Requires Rust 1.100+ (edition 2024).
 
 ```rust
 use mastishk::brain::BrainState;
@@ -65,6 +68,7 @@ println!("Mood: {:.2}, Anxiety: {:.2}", effect.mood_offset, effect.anxiety);
 ## Key Design Principles
 
 - **No clock ownership** — accepts `dt` from the caller (kiran game engine, joshua agents). Caller controls simulation speed, pause, time-skip
+- **Tick-rate independent** — the same simulated time gives the same result at 60 fps or one tick per minute; long `dt`s are sub-stepped (`coupling.max_step_seconds`)
 - **Biologically grounded** — parameters from neuroscience literature, validated by two external domain audits
 - **Composable** — use `BrainState` for the full system, or individual modules with `coupling.rs` functions
 - **Two timescales** — `BrainState` at seconds (behavioral), `SpikingNetwork` at milliseconds (neural)

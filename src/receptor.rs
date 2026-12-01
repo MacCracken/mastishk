@@ -107,8 +107,15 @@ impl ReceptorState {
 
     /// Tick the receptor state given current occupancy.
     ///
+    /// `occupancy` is the net drug occupancy in `-1.0..=1.0`: positive values
+    /// are agonist-like (agonist, partial agonist, PAM) and drive
+    /// desensitization; negative values are net antagonism and drive
+    /// upregulation, which can raise availability above baseline (rebound
+    /// supersensitivity once the antagonist is withdrawn).
+    ///
     /// # Errors
-    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`.
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
     #[inline]
     pub fn tick(&mut self, occupancy: f32, dt: f32) -> Result<(), MastishkError> {
         validate_dt(dt)?;
@@ -116,24 +123,100 @@ impl ReceptorState {
         Ok(())
     }
 
-    /// Tick without validating dt. Updates occupancy EMA then applies the
-    /// desensitization ODE: `d(avail)/dt = (baseline - avail) / tau_turnover
-    /// - k_des * occupancy_ema + k_up * (1 - occupancy_ema) * max(0, baseline - avail)`.
+    /// Tick without validating dt.
     #[inline]
     pub(crate) fn tick_unchecked(&mut self, occupancy: f32, dt: f32) {
-        // Update occupancy EMA (time constant ~300s ≈ 5 minutes)
-        let ema_alpha = 1.0 - (-dt / 300.0).exp();
-        self.occupancy_ema += (occupancy - self.occupancy_ema) * ema_alpha;
-
-        // Desensitization ODE
-        let baseline_return = (self.baseline - self.availability) / self.tau_turnover;
-        let desensitization = self.k_des * self.occupancy_ema;
-        let upregulation =
-            self.k_up * (1.0 - self.occupancy_ema) * (self.baseline - self.availability).max(0.0);
-
-        self.availability += (baseline_return - desensitization + upregulation) * dt;
-        self.availability = self.availability.clamp(0.0, 1.5);
+        self.tick_with_ema_alpha(occupancy, dt, occupancy_ema_alpha(dt));
     }
+
+    /// Whether the receptor is at rest: no occupancy history and availability
+    /// exactly at baseline. Ticking it with zero occupancy would change nothing.
+    #[inline]
+    fn is_quiescent(&self) -> bool {
+        self.occupancy_ema == 0.0 && self.availability == self.baseline
+    }
+
+    /// Core update with a precomputed EMA smoothing factor (shared across all
+    /// receptors in [`ReceptorMap::tick_all`]).
+    ///
+    /// With `E` the occupancy EMA, `E+ = max(E, 0)` and `E- = max(-E, 0)`:
+    ///
+    /// ```text
+    /// dA/dt = (b - A) / tau_turnover
+    ///       - k_des * E+                              (agonist desensitization)
+    ///       + k_up * (1 - E+) * max(0, b - A)         (recovery after withdrawal)
+    ///       + k_up * E-                               (antagonist upregulation)
+    /// ```
+    ///
+    /// The ODE is linear in `A` on each side of the baseline, so it is solved
+    /// exactly per regime (`A* + (A - A*)·exp(-λ·dt)`), splitting the step where
+    /// `A` crosses `b`. This is unconditionally stable for any `dt`, including
+    /// multi-day time skips.
+    #[inline]
+    fn tick_with_ema_alpha(&mut self, occupancy: f32, dt: f32, ema_alpha: f32) {
+        let occupancy = occupancy.clamp(-1.0, 1.0);
+        self.occupancy_ema += (occupancy - self.occupancy_ema) * ema_alpha;
+        if dt <= 0.0 {
+            return;
+        }
+
+        let e_ag = self.occupancy_ema.max(0.0);
+        let e_ant = (-self.occupancy_ema).max(0.0);
+        let inv_tau = if self.tau_turnover > 0.0 {
+            1.0 / self.tau_turnover
+        } else {
+            f32::INFINITY
+        };
+        let drive = self.k_up * e_ant - self.k_des * e_ag;
+        let b = self.baseline;
+        let lambda_below = inv_tau + self.k_up * (1.0 - e_ag);
+        let lambda_above = inv_tau;
+
+        let a0 = self.availability;
+        let below = a0 < b;
+        let lambda = if below { lambda_below } else { lambda_above };
+        let mut a = relax(a0, b, lambda, drive, dt);
+        if (below && a > b) || (!below && a < b) {
+            // Crossed the baseline: finish the step in the other regime.
+            let rest = (dt - time_to_reach(a0, b, lambda, drive)).clamp(0.0, dt);
+            let other = if below { lambda_above } else { lambda_below };
+            a = relax(b, b, other, drive, rest);
+        }
+        self.availability = a.clamp(0.0, 1.5);
+    }
+}
+
+/// Exact solution after `t` of `dA/dt = λ·(b − A) + drive` starting at `a0`.
+#[inline]
+fn relax(a0: f32, b: f32, lambda: f32, drive: f32, t: f32) -> f32 {
+    if lambda == f32::INFINITY {
+        b
+    } else if lambda > 0.0 {
+        let fixed = b + drive / lambda;
+        fixed + (a0 - fixed) * (-lambda * t).exp()
+    } else {
+        a0 + drive * t
+    }
+}
+
+/// Time for [`relax`] to move from `a0` to `b` (only called once a crossing
+/// within the step is known to happen, so the logarithm's argument is > 1).
+#[inline]
+fn time_to_reach(a0: f32, b: f32, lambda: f32, drive: f32) -> f32 {
+    if lambda > 0.0 && lambda.is_finite() {
+        let fixed = b + drive / lambda;
+        ((a0 - fixed) / (b - fixed)).ln() / lambda
+    } else if drive != 0.0 {
+        (b - a0) / drive
+    } else {
+        0.0
+    }
+}
+
+/// EMA smoothing factor for receptor occupancy (time constant 300 s ≈ 5 min).
+#[inline]
+fn occupancy_ema_alpha(dt: f32) -> f32 {
+    1.0 - (-dt / 300.0).exp()
 }
 
 /// Occupancy values for all receptor subtypes (output of drug interaction computation).
@@ -188,10 +271,43 @@ impl ReceptorOccupancies {
         }
     }
 
-    /// Set occupancy for a specific subtype, clamping to 0.0..=1.0.
+    /// Add occupancy for a specific subtype, clamping the total to 0.0..=1.0.
     #[inline]
     pub fn add(&mut self, subtype: ReceptorSubtype, value: f32) {
-        let field = match subtype {
+        let field = self.field_mut(subtype);
+        *field = (*field + value).clamp(0.0, 1.0);
+    }
+
+    /// Per-subtype net occupancy `agonist − antagonist` (each `0.0..=1.0`, so
+    /// the result is in `-1.0..=1.0`). Used to drive receptor adaptation.
+    #[must_use]
+    pub(crate) fn net_of(agonist: &Self, antagonist: &Self) -> Self {
+        Self {
+            ht1a: agonist.ht1a - antagonist.ht1a,
+            ht2a: agonist.ht2a - antagonist.ht2a,
+            d1: agonist.d1 - antagonist.d1,
+            d2: agonist.d2 - antagonist.d2,
+            alpha1: agonist.alpha1 - antagonist.alpha1,
+            alpha2: agonist.alpha2 - antagonist.alpha2,
+            beta: agonist.beta - antagonist.beta,
+            gaba_a: agonist.gaba_a - antagonist.gaba_a,
+            gaba_b: agonist.gaba_b - antagonist.gaba_b,
+            cb1: agonist.cb1 - antagonist.cb1,
+            mu_opioid: agonist.mu_opioid - antagonist.mu_opioid,
+            nmda: agonist.nmda - antagonist.nmda,
+            ampa: agonist.ampa - antagonist.ampa,
+            ox1: agonist.ox1 - antagonist.ox1,
+            ox2: agonist.ox2 - antagonist.ox2,
+            ht2c: agonist.ht2c - antagonist.ht2c,
+            nicotinic_a4b2: agonist.nicotinic_a4b2 - antagonist.nicotinic_a4b2,
+            nicotinic_a7: agonist.nicotinic_a7 - antagonist.nicotinic_a7,
+            h1: agonist.h1 - antagonist.h1,
+        }
+    }
+
+    #[inline]
+    fn field_mut(&mut self, subtype: ReceptorSubtype) -> &mut f32 {
+        match subtype {
             ReceptorSubtype::Ht1a => &mut self.ht1a,
             ReceptorSubtype::Ht2a => &mut self.ht2a,
             ReceptorSubtype::D1 => &mut self.d1,
@@ -211,8 +327,7 @@ impl ReceptorOccupancies {
             ReceptorSubtype::NicotinicA4b2 => &mut self.nicotinic_a4b2,
             ReceptorSubtype::NicotinicA7 => &mut self.nicotinic_a7,
             ReceptorSubtype::H1 => &mut self.h1,
-        };
-        *field = (*field + value).min(1.0);
+        }
     }
 }
 
@@ -387,10 +502,44 @@ impl ReceptorMap {
         }
     }
 
+    /// Whether every receptor is at rest (no occupancy history, availability
+    /// exactly at baseline), so ticking with zero occupancy would change nothing.
+    #[must_use]
+    pub fn is_quiescent(&self) -> bool {
+        [
+            &self.ht1a,
+            &self.ht2a,
+            &self.d1,
+            &self.d2,
+            &self.alpha1,
+            &self.alpha2,
+            &self.beta,
+            &self.gaba_a,
+            &self.gaba_b,
+            &self.cb1,
+            &self.mu_opioid,
+            &self.nmda,
+            &self.ampa,
+            &self.ox1,
+            &self.ox2,
+            &self.ht2c,
+            &self.nicotinic_a4b2,
+            &self.nicotinic_a7,
+            &self.h1,
+        ]
+        .iter()
+        .all(|r| r.is_quiescent())
+    }
+
     /// Tick all receptors with the given occupancies.
     ///
+    /// Each occupancy is the net value for that subtype in `-1.0..=1.0`;
+    /// negative values denote net antagonism (see [`ReceptorState::tick`]).
+    /// Receptors that are fully at rest and unoccupied are skipped.
+    ///
     /// # Errors
-    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`.
+    /// Returns [`MastishkError::NegativeTimeDelta`] if `dt < 0.0`, or
+    /// [`MastishkError::NonFiniteTimeDelta`] if `dt` is NaN or infinite.
     #[inline]
     pub fn tick_all(
         &mut self,
@@ -398,27 +547,39 @@ impl ReceptorMap {
         dt: f32,
     ) -> Result<(), MastishkError> {
         validate_dt(dt)?;
-        self.ht1a.tick_unchecked(occupancies.ht1a, dt);
-        self.ht2a.tick_unchecked(occupancies.ht2a, dt);
-        self.d1.tick_unchecked(occupancies.d1, dt);
-        self.d2.tick_unchecked(occupancies.d2, dt);
-        self.alpha1.tick_unchecked(occupancies.alpha1, dt);
-        self.alpha2.tick_unchecked(occupancies.alpha2, dt);
-        self.beta.tick_unchecked(occupancies.beta, dt);
-        self.gaba_a.tick_unchecked(occupancies.gaba_a, dt);
-        self.gaba_b.tick_unchecked(occupancies.gaba_b, dt);
-        self.cb1.tick_unchecked(occupancies.cb1, dt);
-        self.mu_opioid.tick_unchecked(occupancies.mu_opioid, dt);
-        self.nmda.tick_unchecked(occupancies.nmda, dt);
-        self.ampa.tick_unchecked(occupancies.ampa, dt);
-        self.ox1.tick_unchecked(occupancies.ox1, dt);
-        self.ox2.tick_unchecked(occupancies.ox2, dt);
-        self.ht2c.tick_unchecked(occupancies.ht2c, dt);
-        self.nicotinic_a4b2
-            .tick_unchecked(occupancies.nicotinic_a4b2, dt);
-        self.nicotinic_a7
-            .tick_unchecked(occupancies.nicotinic_a7, dt);
-        self.h1.tick_unchecked(occupancies.h1, dt);
+        // One exp shared by all 19 receptors (same EMA time constant).
+        let ema_alpha = occupancy_ema_alpha(dt);
+        // Unrolled per field: measurably faster than looping over an array of
+        // (&mut ReceptorState, f32) pairs.
+        macro_rules! step {
+            ($($field:ident),+ $(,)?) => {$(
+                let occ = occupancies.$field;
+                if occ != 0.0 || !self.$field.is_quiescent() {
+                    self.$field.tick_with_ema_alpha(occ, dt, ema_alpha);
+                }
+            )+};
+        }
+        step!(
+            ht1a,
+            ht2a,
+            d1,
+            d2,
+            alpha1,
+            alpha2,
+            beta,
+            gaba_a,
+            gaba_b,
+            cb1,
+            mu_opioid,
+            nmda,
+            ampa,
+            ox1,
+            ox2,
+            ht2c,
+            nicotinic_a4b2,
+            nicotinic_a7,
+            h1,
+        );
         Ok(())
     }
 }
@@ -541,6 +702,95 @@ mod tests {
         }
         // With no occupancy, availability should stay near baseline
         assert!((r.availability - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_antagonist_upregulates_above_baseline() {
+        let mut r = ReceptorState::new(1.0, 259_200.0, 0.000_01, 0.000_005);
+        // Chronic antagonism (negative net occupancy) for 3 days.
+        for _ in 0..(3 * 86_400) {
+            r.tick_unchecked(-0.8, 1.0);
+        }
+        assert!(r.availability > 1.0, "avail={}", r.availability);
+        assert!(r.availability <= 1.5);
+    }
+
+    #[test]
+    fn test_large_dt_matches_fine_steps() {
+        // With the EMA already converged, one 7-day step must agree with
+        // 1-second steps (exact exponential solution, no Euler overshoot).
+        let mut coarse = ReceptorState::new(1.0, 172_800.0, 0.000_003, 0.000_002);
+        coarse.occupancy_ema = 0.6;
+        let mut fine = coarse.clone();
+        coarse.tick_unchecked(0.6, 7.0 * 86_400.0);
+        for _ in 0..(7 * 86_400) {
+            fine.tick_unchecked(0.6, 1.0);
+        }
+        assert!(
+            (coarse.availability - fine.availability).abs() < 1e-3,
+            "coarse={} fine={}",
+            coarse.availability,
+            fine.availability
+        );
+    }
+
+    #[test]
+    fn test_crossing_baseline_within_one_step() {
+        // Start upregulated, then chronic agonist: a long step crosses below
+        // baseline and must land on the agonist fixed point, not overshoot.
+        let mut r = ReceptorState::new(1.0, 100.0, 0.001, 0.001);
+        r.availability = 1.4;
+        r.occupancy_ema = 0.5;
+        r.tick_unchecked(0.5, 1.0e6);
+        let lambda = 1.0 / 100.0 + 0.001 * 0.5;
+        let expected = 1.0 - 0.001 * 0.5 / lambda;
+        assert!(
+            (r.availability - expected).abs() < 1e-4,
+            "{}",
+            r.availability
+        );
+    }
+
+    #[test]
+    fn test_degenerate_time_constants_are_finite() {
+        for tau in [0.0, -5.0, f32::INFINITY] {
+            let mut r = ReceptorState::new(1.0, tau, 0.000_01, 0.000_005);
+            r.tick_unchecked(0.5, 0.0);
+            r.tick_unchecked(0.5, 10.0);
+            r.tick_unchecked(-0.5, 10.0);
+            assert!(r.availability.is_finite(), "tau={tau}");
+        }
+    }
+
+    #[test]
+    fn test_quiescent_map_is_untouched() {
+        let mut map = ReceptorMap::default();
+        map.tick_all(&ReceptorOccupancies::default(), 60.0).unwrap();
+        assert!((map.d2.availability - 1.0).abs() < f32::EPSILON);
+        assert!(map.d2.occupancy_ema.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_occupancies_add_floor_at_zero() {
+        let mut occ = ReceptorOccupancies::default();
+        occ.add(ReceptorSubtype::D2, -0.5);
+        assert!(occ.d2.abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_net_occupancy() {
+        let ag = ReceptorOccupancies {
+            d2: 0.3,
+            ..Default::default()
+        };
+        let ant = ReceptorOccupancies {
+            d2: 0.8,
+            gaba_a: 0.1,
+            ..Default::default()
+        };
+        let net = ReceptorOccupancies::net_of(&ag, &ant);
+        assert!((net.d2 + 0.5).abs() < 1e-6);
+        assert!((net.gaba_a + 0.1).abs() < 1e-6);
     }
 
     #[test]
