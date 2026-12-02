@@ -18,6 +18,7 @@ Modules so far (M0 part 2a): `constants` (every scalar const of the spec's libra
 std method the library calls, over mastishk's ranges: classes A, B and C).
 """
 import hashlib
+import json
 import math
 import pathlib
 import re
@@ -735,7 +736,299 @@ def logging_rows():
     return m
 
 
-MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows)]
+# ── json (M1 part 3a): serde_json 1.0.154's text and decisions, and Rust's Display of an f64 ──
+#
+# Writers: an f64 is rustsrc.json_f64 (the shortest round-trip digits, ties to even, positional while the decimal
+# exponent is in −5..=15, `null` for NaN and ±inf) and Display rustsrc.display_f64 (an exact tie rounds up); a String
+# is Python's json.dumps with ensure_ascii off, which escapes exactly what serde_json escapes, with lowercase hex.
+#
+# Readers: rasayan 2.0.1's model of serde's derive rules on serde_json (its scripts/oracle/validate.py, written against
+# serde_json's own decisions on 1,265 documents; json_xcheck.py re-runs it on them). Python's json module parses
+# strictly (no NaN / Infinity, no raw control character in a string, duplicates kept through object_pairs_hook); the
+# bytes are decoded with surrogateescape, so an invalid UTF-8 byte inside a string survives as a lone surrogate and
+# refuses only where a string is read or is a key, as serde_json decodes only those. Then by type: an f64 takes a
+# finite number (a JSON integer converts correctly rounded); `-0` is −0.0 for an f64 and a float to an integer reader,
+# so refused; an integer reader takes JSON integers in range only; a bool takes `true` / `false`; a String must encode
+# to UTF-8; a struct reads by name (unknown fields ignored, a repeated known field refused) or as a sequence of exactly
+# its field count. The value is the correctly rounded one (ADR 002 row 11), which Python's float() gives.
+
+class NegZero(int):
+    """The integer token `-0`: serde_json reads it as the float −0.0."""
+
+
+def py_json(b):
+    """The parsed document, or raises ValueError."""
+    def bad_constant(name):
+        raise ValueError(f"{name} is no JSON number")
+    text = b.decode("utf-8", "surrogateescape")
+    return json.loads(text, parse_constant=bad_constant, parse_int=lambda s: NegZero(0) if s == "-0" else int(s),
+                      object_pairs_hook=lambda pairs: ("OBJ", pairs))
+
+
+def utf8_ok(s):
+    try:
+        s.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def serde_f64(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("not a number")
+    if isinstance(v, NegZero):
+        return -0.0
+    x = float(v)
+    if math.isinf(x):
+        raise ValueError("number out of range")
+    return x
+
+
+def serde_int(v, lo, hi):
+    if isinstance(v, bool) or not isinstance(v, int) or isinstance(v, NegZero):
+        raise ValueError("not an integer")
+    if not lo <= v <= hi:
+        raise ValueError("out of range")
+    return v
+
+
+def serde_str(v):
+    if not isinstance(v, str) or not utf8_ok(v):
+        raise ValueError("not a valid string")
+    return v
+
+
+def serde_struct(v, names):
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = {}
+        for k, val in v[1]:
+            if not utf8_ok(k):
+                raise ValueError("key not UTF-8")
+            if k in names:
+                if k in got:
+                    raise ValueError(f"duplicate field {k}")
+                got[k] = val
+        return [serde_f64(got[n]) if n in got else serde_f64(None) for n in names]
+    if isinstance(v, list) and len(v) == len(names):
+        return [serde_f64(x) for x in v]
+    raise ValueError("not a struct")
+
+
+TRANSMITTER_STATE = ["level", "baseline", "synthesis_rate", "clearance_rate"]
+
+
+def json_read(fn, doc):
+    """The output tokens serde's rules give for document bytes `doc` (E:Deserialize for a refusal)."""
+    try:
+        v = py_json(doc)
+        if fn == "serde_json::from_slice<f64>":
+            return [f(serde_f64(v))]
+        if fn == "serde_json::from_slice<Option<f64>>":
+            return [g.NONE] if v is None else [f(serde_f64(v))]
+        if fn == "serde_json::from_slice<String>":
+            return [g.s(serde_str(v))]
+        if fn == "serde_json::from_slice<u32>":
+            return [i(serde_int(v, 0, 2**32 - 1))]
+        if fn == "serde_json::from_slice<usize>":
+            n = serde_int(v, 0, 2**64 - 1)
+            return [i(n - 2**64 if n >= 2**63 else n)]
+        if fn == "serde_json::from_slice<bool>":
+            if not isinstance(v, bool):
+                raise ValueError("not a bool")
+            return [g.b(v)]
+        if fn == "serde_json::from_slice<Vec<f64>>":
+            if not isinstance(v, list):
+                raise ValueError("not a sequence")
+            return [f(serde_f64(x)) for x in v]
+        if fn == "serde_json::from_slice<[f64; 12]>":
+            if not isinstance(v, list) or len(v) != 12:
+                raise ValueError("not twelve")
+            return [f(serde_f64(x)) for x in v]
+        if fn == "serde_json::from_slice<TransmitterState>":
+            return [f(x) for x in serde_struct(v, TRANSMITTER_STATE)]
+    except (ValueError, RecursionError, KeyError):
+        return [g.err("Deserialize")]
+    raise SystemExit(f"gen: no reader model for {fn}")
+
+
+def f32_of(x):
+    """x rounded to binary32 (±inf past its range)."""
+    try:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+def f32_texts(v):
+    """serde_json's positional and exponent texts of the f32 v's shortest digits (a 1.x document's numbers)."""
+    sign = "-" if v < 0 else ""
+    if v == 0:
+        return [sign + "0.0"]
+    for p in range(1, 10):
+        s = f"{abs(v):.{p - 1}e}"
+        if f32_of(float(s)) == abs(v):
+            m, e = s.split("e")
+            d, k = m.replace(".", "").rstrip("0") or "0", int(e)
+            break
+    pos = sign + rs.positional(d, k, True)
+    mant = d[0] + ("." + d[1:] if len(d) > 1 else "")
+    exp = f"{sign}{mant}e{'+' if k > 0 else '-'}{abs(k)}"
+    return [pos, exp] if pos != exp else [pos]
+
+
+def json_doubles(rng):
+    """The doubles of the f64 text rows: specials, powers of ten and the forms' edges, 1.x's f32 values, random bit
+    patterns and unit draws, and exact ties (a double halfway between two shortest decimals, where serde_json's
+    ties-to-even and Display's round-up differ), found by the exact test in rustsrc.display_digits."""
+    xs = [0.0, -0.0, 1.0, -1.0, 0.1, 0.5, 100.0, 1e15, 1e16, 1e-5, 1e-6, 123456789012345.6, SUB, -SUB, TINY, MAX, -MAX,
+          NAN, INF, -INF, 0.30000000000000004, 9007199254740993.0, 2.0 ** 53, 2.0 ** 63, 2.0 ** 64, 1e21, 1e22, 1e23]
+    for e in range(-30, 31):
+        xs += [10.0 ** e, -(10.0 ** e), 1.5 * 10.0 ** e]
+    xs += [9.999999999999999e15, 1.0000000000000002e16, 9.99999e-6, 1.00001e-5, 999999999999999.9]
+    f32s = [0.05, 0.3, 0.5, 0.2, 0.1, 0.7, 0.9, 1.0 / 60.0, 0.016, 86400.0, 1209600.0, 3960.0, 866.0, 2.5, 0.4, 8.0,
+            1e-6, 2.3e-6, 6.43e-9, 3.4028234663852886e38, 1.1754943508222875e-38, 1.401298464324817e-45]
+    f32s += [rng.unit() for _ in range(1500)]
+    f32s += [struct.unpack("<f", struct.pack("<I", int(rng.unit() * 0x7F800000)))[0] for _ in range(1500)]
+    xs += [f32_of(v) for v in f32s]
+    xs += [-f32_of(v) for v in f32s[:200]]
+    for _ in range(4500):
+        b = int(rng.unit() * 0x7FF0000000000000)
+        x = struct.unpack("<d", struct.pack("<Q", b))[0]
+        xs.append(x if rng.unit() < 0.5 else -x)
+    xs += [rng.unit() for _ in range(1500)]
+    ties = []
+    while len(ties) < 60:
+        m = int(rng.unit() * 2 ** 52) + 2 ** 52 | 1
+        x = m / 2.0 ** (2 + int(rng.unit() * 7))
+        if rs.display_digits(x) != rs.shortest(x):
+            ties.append(x if len(ties) % 2 == 0 else -x)
+    return xs + ties, ties
+
+
+JSON_TEXTS = ["", "a", "abc", "Wake", "NREM3", "serotonin", "fluoxetine (SSRI)", "\"", "\\", "/", "\b", "\f", "\n",
+              "\r", "\t", "\x00", "\x01", "\x1f", "\x7f", " ", "'", "a\"b\\c\nd", "é", " ", " ", " ",
+              "﻿", "�", "中文", "\U0001f600", "é", "\U0010ffff", "line1\nline2\ttab"]
+
+
+def json_rows():
+    """json.rs (M1 part 3a): the shared writers and readers of src/json.cyr, one function per scalar kind mastishk's
+    serde types hold, class A. Writers: serde_json's text of an f64 (and Rust's Display of it), a String, u32, usize,
+    bool, Option<f64>, Vec<f64> / [f64; 12] and an all-f64 struct (TransmitterState). Readers: serde's decision on
+    each document for the same kinds, the value correctly rounded."""
+    m = g.Module("json")
+    rng = Rng(0x6A736F6E)  # "json"
+    xs, ties = json_doubles(rng)
+    for x in xs:
+        m.row("serde_json::to_string<f64>", "A", [f(x)], [g.s(rs.json_f64(x))])
+    for x in xs:
+        m.row("f64::fmt", "A", [f(x)], [g.s(rs.display_f64(x))])
+    texts = list(JSON_TEXTS) + ["".join(chr(c) for c in range(k, k + 8)) for k in range(0, 128, 8)]
+    for _ in range(100):
+        texts.append("".join(rng_choice(rng, JSON_TEXTS[:30] + ["x", "y", "0"]) for _ in range(1 + int(rng.unit() * 6))))
+    for s in texts:
+        m.row("serde_json::to_string<String>", "A", [g.s(s)], [g.s(json.dumps(s, ensure_ascii=False))])
+    for n in (0, 1, 9, 10, 99, 4294967295, 12345, 7, 100000, 65536, 2 ** 31):
+        m.row("serde_json::to_string<u32>", "A", [i(n)], [g.s(str(n))])
+    for n in (0, 1, 10, 2 ** 63 - 1, 2 ** 63, 2 ** 64 - 1, 2 ** 63 + 9, 2 ** 64 - 10, 1209600, 18446744073709551606):
+        m.row("serde_json::to_string<usize>", "A", [i(n - 2 ** 64 if n >= 2 ** 63 else n)], [g.s(str(n))])
+    for b in (True, False):
+        m.row("serde_json::to_string<bool>", "A", [g.b(b)], [g.s("true" if b else "false")])
+    m.row("serde_json::to_string<Option<f64>>", "A", [g.NONE], [g.s("null")])
+    for x in (0.0, -0.0, 1.5, NAN, INF, SUB, 1e16, 0.1, -2.5):
+        m.row("serde_json::to_string<Option<f64>>", "A", [f(x)], [g.s(rs.json_f64(x))])
+    for n in (0, 1, 2, 3, 5, 12):
+        arr = [xs[int(rng.unit() * len(xs))] for _ in range(n)]
+        m.row("serde_json::to_string<Vec<f64>>", "A", [f(x) for x in arr],
+              [g.s("[" + ",".join(rs.json_f64(x) for x in arr) + "]")])
+    for _ in range(4):
+        arr = [xs[int(rng.unit() * len(xs))] for _ in range(12)]
+        m.row("serde_json::to_string<[f64; 12]>", "A", [f(x) for x in arr],
+              [g.s("[" + ",".join(rs.json_f64(x) for x in arr) + "]")])
+    for vals in ([0.5, 0.5, 0.01, 0.1], [1.0, 0.0, -0.0, NAN], [SUB, MAX, 1e-7, 1e16]):
+        text = "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(TRANSMITTER_STATE, vals)) + "}"
+        m.row("serde_json::to_string<TransmitterState>", "A", [f(x) for x in vals], [g.s(text)])
+    for fn, docs in json_docs(rng, xs):
+        for d in docs:
+            m.row(fn, "A", [g.sb(d)], json_read(fn, d))
+    return m, len(ties)
+
+
+def rng_choice(rng, seq):
+    return seq[int(rng.unit() * len(seq)) % len(seq)]
+
+
+def json_docs(rng, xs):
+    """(reader, [document bytes]) for every reader: each kind's valid forms, the lexical edges of JSON, serde's
+    refusals, bayan's filed gaps (ADR 004's mapped rows), 1.x's f32 texts and seeded documents."""
+    nums = [b"0", b"-0", b"1", b"-1", b"123", b"1e2", b"1E2", b"1e+2", b"1e-2", b"0.1", b"-0.0", b"1.5e-7", b"0.0",
+            b"1.7976931348623157e308", b"1.7976931348623158e308", b"1.7976931348623159e308", b"1.8e308", b"1e400",
+            b"-1e400", b"4.9e-324", b"5e-324", b"2.4703282292062327e-324", b"2.4703282292062328e-324", b"1e-400",
+            b"2.2250738585072011e-308", b"2.2250738585072012e-308", b"9007199254740993", b"9007199254740992.5",
+            b"9223372036854775807", b"9223372036854775808", b"18446744073709551615", b"18446744073709551616",
+            b"123456789012345678901234567890", b"0.30000000000000004", b"0.3000000000000000444089209850062616169452667236328125",
+            b"1.00000000000000011102230246251565404236316680908203125", b"1.000000000000000111022302462515654042363166809082031251",
+            b"01", b"+1", b".5", b"5.", b"1.e2", b"1e", b"-", b"--1", b"0x10", b"NaN", b"Infinity", b"-Infinity", b"nan",
+            b"null", b"true", b"false", b'"1"', b"[1]", b"{}", b" 1 ", b"\t1\n", b"\r\n1", b"1 2", b"", b" ", b"1,",
+            b"1.0", b"-1.0", b"1e0", b"0e0", b"0E-0", b"100e-2", b"1000000000000000000000.0", b"1\x00"]
+    f32docs = []
+    for v in [0.1, 0.2, 0.3, 1.0 / 60.0, 0.016, 2.5, 1e-6, 6.43e-9, 3.4028234663852886e38, 1.401298464324817e-45]:
+        f32docs += [t.encode() for t in f32_texts(f32_of(v))]
+    for _ in range(250):
+        v = f32_of(rng.unit() * 10.0 ** int(rng.unit() * 12 - 6))
+        f32docs += [t.encode() for t in f32_texts(v)]
+    rt = [rs.json_f64(xs[int(rng.unit() * len(xs))]).encode() for _ in range(300)]
+    longd = []
+    for _ in range(200):
+        digits = "".join(str(int(rng.unit() * 10)) for _ in range(17 + int(rng.unit() * 9)))
+        longd.append(f"{digits[0]}.{digits[1:]}e{int(rng.unit() * 600) - 300}".encode())
+    f64docs = nums + f32docs + [d for d in rt if d != b"null"] + longd
+    opt = [b"null", b" null ", b"1.5", b"-0", b"-0.0", b'"x"', b"true", b"1e400", b"0", b"[null]", b"nul"]
+    strs = [b'""', b'"abc"', b'"\\n\\t\\\\\\"\\/\\b\\f\\r"', b'"\\u00e9"', b'"\\u00E9"', b'"\\ud83d\\ude00"',
+            b'"\\ud83d"', b'"\\ude00"', b'"\\ud83dx"', b'"\\u0000"', b'"a\\u0000b"', "\"é中\U0001f600\"".encode(),
+            b'"\xff"', b'"\xc3"', b'"\xed\xa0\x80"', b'"a\x01b"', b'"tab\tin"', b'"\x7f"', b'"unterminated', b'"\\x"',
+            b'"\\u12"', b'"\\uZZZZ"', b"abc", b"1", b"null", b'["a"]', b' "a" ', b'"a" "b"', b"'a'", b'"\\/"',
+            b'"\xe2\x80\xa8"', b'"\xef\xbb\xbf"', b'"\xf4\x90\x80\x80"', b'"\xc0\xaf"', b'"\\uDBFF\\uDFFF"',
+            b'"\\uDC00\\uD800"', b'"\\u0041\\u0301"', b'"' + b"x" * 300 + b'"']
+    u32s = [b"0", b"4294967295", b"4294967296", b"-1", b"1.0", b"1e2", b"-0", b"null", b" 7 ", b"07", b'"7"',
+            b"12345", b"1e0", b"0.0", b"99999999999999999999", b"2147483648", b"true", b"[1]", b"4294967295.0"]
+    usizes = [b"0", b"9223372036854775807", b"9223372036854775808", b"18446744073709551615", b"18446744073709551616",
+              b"-1", b"1.0", b"1e3", b"-0", b"null", b" 42 ", b"1209600", b"0.5", b"184467440737095516150"]
+    bools = [b"true", b"false", b"1", b"0", b'"true"', b"null", b"True", b" true ", b"tru", b"truex", b"[true]",
+             b"false ", b"\ttrue\n"]
+    vecs = [b"[]", b"[1]", b"[1,2.5,-3]", b"[1,null]", b"[1,]", b"[[1]]", b"{}", b"[1e400]", b"[-0]", b" [ 1 , 2 ] ",
+            b"[" + b",".join(str(k).encode() for k in range(12)) + b"]", b"null", b"[0.1,0.2,0.30000000000000004]",
+            b"[1 2]", b"[", b'["1"]', b"[true]", b"[1.7976931348623157e308,5e-324]"]
+    arr12 = [b"[" + b",".join(str(k).encode() for k in range(n)) + b"]" for n in (11, 12, 13)]
+    arr12 += [b"[" + b",".join(rs.json_f64(xs[int(rng.unit() * len(xs))]).replace("null", "0").encode()
+                               for _ in range(12)) + b"]" for _ in range(4)]
+    arr12 += [b"[0,0,0,0,0,0,0,0,0,0,0,null]", b"{}", b"[]"]
+    ts = [b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1}',
+          b'{"clearance_rate":0.1,"synthesis_rate":0.01,"baseline":0.5,"level":0.5}',
+          b'{"level":1,"baseline":0,"synthesis_rate":-0,"clearance_rate":1e2}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":null}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":"0.1"}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"extra":{"deep":[1,{"x":null}]}}',
+          b'{"level":0.5,"level":0.6,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"x":1,"x":2}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"s":"\\ud800"}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"d":' + b"[" * 130 + b"]" * 130 + b"}",
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"s":"a\xffb"}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"s":"a\x01b"}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"\xff":1}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"n":18446744073709551615}',
+          b"[0.5,0.5,0.01,0.1]", b"[0.5,0.5,0.01]", b"[0.5,0.5,0.01,0.1,0.2]", b"{}", b"null", b"[]",
+          b'{"level":0.1,"baseline":0.2,"synthesis_rate":0.3,"clearance_rate":0.016666668}',
+          b'{"level":1e400,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1}',
+          b' { "level" : 0.5 , "baseline" : 0.5 , "synthesis_rate" : 0.01 , "clearance_rate" : 0.1 } ']
+    return [("serde_json::from_slice<f64>", f64docs), ("serde_json::from_slice<Option<f64>>", opt),
+            ("serde_json::from_slice<String>", strs), ("serde_json::from_slice<u32>", u32s),
+            ("serde_json::from_slice<usize>", usizes), ("serde_json::from_slice<bool>", bools),
+            ("serde_json::from_slice<Vec<f64>>", vecs), ("serde_json::from_slice<[f64; 12]>", arr12),
+            ("serde_json::from_slice<TransmitterState>", ts)]
+
+
+MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0])]
 
 
 def outputs():

@@ -375,3 +375,37 @@ every row).
   an indented one at line 292. It would have checked 34 of pharmacology's 48 public items at M2b. It now cuts at the
   top-level one, as `rustsrc.library_part` does, and so does gen.py's scan of event targets.
 - **Gates:** `scripts/gates.sh` exits 0 in 144 s, the cross-check among its steps; the four targets print one parity summary line, warning-free.
+
+### 4.3 json (M1 part 3a, 2026-12-02)
+
+- **Rows:** 20,429, class A, all ok; 16 reader rows accepted under ADR 004 (bayan's filed gaps):
+  - writers: serde_json's text of 9,498 doubles, and Rust's Display of the same 9,498. They include specials, every
+    power of ten from 1e-30 to 1e30 with its 1.5 multiple, the forms' edges, 3,022 f32 values and 200 of their
+    negatives, 4,500 random bit patterns, 1,500 unit draws and 60 exact ties;
+  - writers of the other kinds: 149 strings (every ASCII byte, the escapes, UTF-8, mixes), u32, usize (to 2⁶⁴ − 1),
+    bool, Option<f64>, `Vec<f64>`, `[f64; 12]` and TransmitterState (the all-f64 struct writer);
+  - readers: 1,238 documents. 1,091 are read as an f64: JSON's lexical edges, rounding edges, 520 1.x f32 texts
+    (positional and exponent), 300 round trips and 200 long decimals. The rest are read as the other kinds and as
+    TransmitterState (field order, unknown and nested members, missing, null, duplicate, sequence form).
+- **Exact ties:** in [2⁵⁰, 2⁵¹) the ulp is 0.25, so a double ending in .25 or .75 sits exactly between two 17-digit
+  decimals that both read back to it. serde_json picks the even digit and Display rounds up, so the two texts
+  differ. gen.py generates 60 such ties (both signs, several binades) and finds each by the exact test.
+- **Against serde_json itself:** `json_xcheck.py` runs gen.py's model over rasayan 2.0.1's frozen rows. Those hold
+  serde_json 1.0.154's and Rust's own output: rasayan's generator ran them, and both crates pin the same serde_json and
+  serde. The kinds mastishk holds cover 19,943 rows, and the model differs on 0. The 177 `char` and `i32` rows are
+  skipped, since no mastishk type holds one.
+- **The accepted rows** (ADR 004's table): an integer `-0` read as an f64, an Option, a Vec element, a struct field,
+  a u32 and a usize (6 rows); integers at or past 2⁶³ as an f64, a usize and an ignored member (7); and a repeated
+  key, a lone surrogate and 130-deep nesting, each in an ignored member (3).
+- **Tests:** `tests/json.tcyr` has 80 assertions:
+  - a refused grow returns -1, never exits, and writes only what fits;
+  - the reserve bounds the longest f64 texts, and the buffer never moves;
+  - nested reads, and a 1.x document's f32 texts read to the nearest f64;
+  - a bit-for-bit round trip;
+  - one arena over 10,000 documents;
+  - each helper's edges.
+- **Fuzz:** the readers join `tests/mastishk.fcyr`. Over 50,000 inputs, every accepted f64 is finite, every string
+  valid UTF-8, every bool 0 or 1, and every Vec reads its own length; 1,505 documents read as a TransmitterState.
+- **Benchmarks** (x86_64): `_msk_jw_f64(1/60)` 3.35 µs (17 digits by impetus's exact printer); a TransmitterState
+  of short values written 2.15 µs, its document parsed and read 3.18 µs.
+- **Gates:** `scripts/gates.sh` exits 0 in 143 s, `json_xcheck.py` among its steps; the four targets print one parity summary line (27,141 ok, 16 accepted), warning-free.

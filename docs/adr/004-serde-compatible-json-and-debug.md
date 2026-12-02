@@ -40,6 +40,48 @@ defects. The stdlib has no shortest-digit printer and no `Debug` derive.
    - reader rows record the value each document decodes to;
    - Debug text is class A against Rust's `{:?}` / `{:#?}` rendering of the f64 values.
 
+## As built (M1 part 3a, 2026-12-02)
+
+`src/json.cyr` is rasayan 2.0.1's helpers (its ADR 0004 and amendment) with mastishk's names, plus a bool and a Vec
+length.
+
+- **Writers never abort.** fmtf's and lib/str.cyr's puts exit the process when a builder cannot grow (`_sb_die`).
+  Each writer helper therefore takes the builder's allocator and reserves its own worst case through the
+  non-aborting `_sb_grow_a` first: an f64 32 bytes, a string 6 per byte plus 2, an integer 20. Only then does it
+  write, so the puts underneath never grow the builder. A refused reserve returns -1 with nothing written, and a codec
+  answers `Err(MSK_ERR_OUT_OF_MEMORY)`.
+- **Readers** apply serde's derive rules on bayan's tree:
+  - a struct reads by name (unknown members ignored, however deep; a repeated known field refused) or as a sequence
+    of exactly its field count;
+  - an f64 takes any finite JSON number, correctly rounded, never `null` and never one bayan reads as ±inf;
+  - an integer takes integers in range only;
+  - a bool takes `true` / `false`;
+  - a string read, or a key, must be UTF-8;
+  - a raw control byte in any string refuses the document.
+
+  An absent field reads as 0 from `_msk_jr_at`, so a codec applies its serde default there.
+- **The model is serde_json's own.** `tests/golden/json.tsv` (20,429 rows) comes from gen.py's Python model: rasayan's
+  model, written against serde_json's decisions. `scripts/oracle/json_xcheck.py` runs that model over 19,943 of
+  rasayan's rows, which hold serde_json 1.0.154's and Rust's actual output (the same serde_json and serde both crates
+  pin): 9,262 doubles in serde and Display form, string escapes, integers, Option, arrays and 1,231 reader
+  decisions. It finds 0 differences.
+- **Mapped divergences.** Each is a filed bayan issue, accepted only when bayan reports that reason (the harness reads
+  `bayan_json_last_error()`). bayan is the same file as rasayan's (the lock hash matches):
+
+  | serde_json | the port (bayan, as locked) | bayan issue |
+  |---|---|---|
+  | an integer `-0` is −0.0 for an f64, a refusal for an integer | +0.0, or the integer 0 | json-integer-negative-zero-loses-its-sign |
+  | integers at or past 2⁶³ (to an f64, or a usize up to u64::MAX) | the document is refused | json-integer-above-i64-max-refuses-the-document |
+  | a repeated key in a member serde ignores | refused | json-duplicate-key-has-no-opt-in-for-ignored-members |
+  | a lone surrogate escape in a string serde ignores | refused | the same issue's family |
+  | nesting past 128 levels in a member serde ignores | refused | json-nesting-cap-of-128-refuses-what-serde-skips |
+
+  None appears in a document serde_json writes; 16 of mastishk's 1,238 reader rows hit them.
+- **Cost** (x86_64): one 17-digit f64's text 3.35 µs (impetus's exact printer; recorded, not changed here); a
+  four-field TransmitterState written 2.15 µs and read back 3.18 µs.
+
+Part 3b carries Debug's primitives (Rust's `{:?}` of an f64, the `{:#?}` layout).
+
 ## Consequences
 
 - **Positive**

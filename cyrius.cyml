@@ -60,4 +60,5 @@ modules = [
     "src/ucd.cyr",
     "src/error.cyr",
     "src/logging.cyr",
+    "src/json.cyr",
 ]

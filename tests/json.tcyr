@@ -1,0 +1,333 @@
+# mastishk — src/json.cyr's writers and readers (M1 part 3a)
+# Stdlib auto-included via cyrius.cyml
+#
+# tests/golden/json.tsv compares every writer with serde_json byte for byte and every reader with serde's decision.
+# Here: the writers never abort (a builder whose allocator refuses to grow gets -1 back, with nothing written, where
+# lib/str.cyr's puts would exit the process); the reserve is exact enough that the printer's puts never grow a
+# builder; a document written field by field is serde_json's; the unsigned usize path; a nested struct read through
+# its node, a 1.x document's f32 texts read to the nearest f64, a write-then-read round trip, one arena reused over
+# many documents, and each helper's edges.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/ucd.cyr"
+include "src/error.cyr"
+include "src/json.cyr"
+
+# The names of TransmitterState's fields, in Rust's declaration order.
+var _ts_names = "level\0baseline\0synthesis_rate\0clearance_rate\0";
+
+# 1 if builder `sb` holds exactly the C string `want`.
+fn holds(sb, want) {
+    var n = strlen(want);
+    if (load64(sb + 8) != n) { return 0; }
+    return memeq(load64(sb), want, n);
+}
+
+# The f64 with bit pattern `b` (an untyped word into an f64 local keeps its bits).
+fn f_of(b): f64 {
+    var x: f64 = b;
+    return x;
+}
+
+# A struct written field by field, as M2a's codecs will write theirs: TransmitterState's document.
+fn document() {
+    test_group("json: a document, field by field");
+    var sb = str_builder_new();
+    var a = default_alloc();
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, "level", 1);
+    e = e | _msk_jw_f64(a, sb, 0.5);
+    e = e | _msk_jw_key(a, sb, "baseline", 0);
+    e = e | _msk_jw_f64(a, sb, 1.0);
+    e = e | _msk_jw_key(a, sb, "synthesis_rate", 0);
+    e = e | _msk_jw_f64(a, sb, 0.01);
+    e = e | _msk_jw_key(a, sb, "clearance_rate", 0);
+    e = e | _msk_jw_f64(a, sb, 0.1);
+    e = e | _msk_jw_byte(a, sb, 125);
+    assert_eq(e, 0, "every write succeeds");
+    var want = "{\"level\":0.5,\"baseline\":1.0,\"synthesis_rate\":0.01,\"clearance_rate\":0.1}";
+    assert_eq(holds(sb, want), 1, "serde_json's text");
+    var w[32];
+    store64(&w, 0x3FE0000000000000);
+    store64(&w + 8, 0x3FF0000000000000);
+    store64(&w + 16, 0x3F847AE147AE147B);
+    store64(&w + 24, 0x3FB999999999999A);
+    store64(sb + 8, 0);
+    assert_eq(_msk_jw_f64_fields(a, sb, &w, 4, _ts_names), 0, "the all-f64 struct writer");
+    assert_eq(holds(sb, want), 1, "writes the same document");
+    store64(sb + 8, 0);
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    _msk_jw_byte(a, sb, 91);
+    _msk_jw_f64(a, sb, nan);
+    _msk_jw_byte(a, sb, 44);
+    _msk_jw_null(a, sb);
+    _msk_jw_byte(a, sb, 44);
+    _msk_jw_opt_f64(a, sb, 1, 2.5);
+    _msk_jw_byte(a, sb, 44);
+    _msk_jw_unit(a, sb, "NREM3");
+    _msk_jw_byte(a, sb, 44);
+    _msk_jw_bool(a, sb, 1);
+    _msk_jw_byte(a, sb, 44);
+    _msk_jw_bool(a, sb, 0);
+    _msk_jw_byte(a, sb, 44);
+    _msk_jw_str(a, sb, "PFC \"a\"", 7);
+    _msk_jw_byte(a, sb, 93);
+    assert_eq(holds(sb, "[null,null,2.5,\"NREM3\",true,false,\"PFC \\\"a\\\"\"]"), 1,
+        "NaN, None, Some, a unit variant, both bools, an escaped string");
+    return 0;
+}
+
+# Integers: usize as unsigned (a usize past i64::MAX is a negative word here).
+fn integers() {
+    test_group("json: integers");
+    var sb = str_builder_new();
+    var a = default_alloc();
+    _msk_jw_u64(a, sb, 0 - 1);
+    assert_eq(holds(sb, "18446744073709551615"), 1, "usize::MAX");
+    store64(sb + 8, 0);
+    _msk_jw_u64(a, sb, 0x8000000000000000);
+    assert_eq(holds(sb, "9223372036854775808"), 1, "2^63");
+    store64(sb + 8, 0);
+    _msk_jw_u64(a, sb, 0 - 10);
+    assert_eq(holds(sb, "18446744073709551606"), 1, "2^64 - 10 (last digit 6)");
+    store64(sb + 8, 0);
+    _msk_jw_u64(a, sb, 9223372036854775807);
+    assert_eq(holds(sb, "9223372036854775807"), 1, "i64::MAX");
+    store64(sb + 8, 0);
+    _msk_jw_u64(a, sb, 1209600);
+    assert_eq(holds(sb, "1209600"), 1, "MAX_SUBSTEPS");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: each writer that needs
+# more room returns -1 and writes nothing; the process goes on (lib/str.cyr's puts would have exited it).
+fn refused_growth() {
+    test_group("json: a refused grow returns -1, never exits");
+    var a = fail_after_n_allocs(0);
+    assert(a != 0, "a test allocator");
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    assert_eq(_msk_jw_byte(a, sb, 123), 0, "a byte fits the 8 bytes");
+    var big: f64 = f_of(0x8010000000000000);
+    assert_eq(_msk_jw_f64(a, sb, big), 0 - 1, "an f64 needs 32: refused");
+    assert_eq(_msk_jw_key(a, sb, "synthesis_rate", 0), 0 - 1, "a key past the room: refused");
+    assert_eq(_msk_jw_str(a, sb, "fluoxetine", 10), 0 - 1, "a string: refused");
+    assert_eq(_msk_jw_u64(a, sb, 7), 0 - 1, "an integer: refused");
+    var arr[16];
+    store64(&arr, 0);
+    store64(&arr + 8, 0);
+    assert_eq(_msk_jw_f64_array(a, sb, &arr, 2), 0 - 1, "an array: refused");
+    var w[32];
+    assert_eq(_msk_jw_f64_fields(a, sb, &w, 4, _ts_names), 0 - 1, "a struct: refused");
+    assert_eq(load64(sb + 8), 3, "only the bytes that fit: `{`, then the struct's `{` and `}` around refused fields");
+    assert_eq(load8(&buf), 123, "the first is `{`");
+    assert_eq(load8(&buf + 2), 125, "the struct's `}`: no document, as the -1 says");
+    store64(sb + 8, 1);
+    assert_eq(_msk_jw_bool(a, sb, 0), 0, "false fits the room left (5 of 7)");
+    assert_eq(holds(sb, "{false"), 1, "and is written");
+    assert_eq(_msk_jw_null(a, sb), 0 - 1, "null past the room: refused");
+    return 0;
+}
+
+# The reserve covers every printer's worst case: the longest serde_json f64 texts write into exactly the room
+# reserved, with no grow (the builder's buffer never moves).
+fn reserve_bounds() {
+    test_group("json: the reserve covers the longest f64 texts");
+    var sb = str_builder_new();
+    var a = default_alloc();
+    assert_eq(_msk_jw_reserve(a, sb, _MSK_JW_F64_MAX), 0, "room for one f64");
+    var before = load64(sb);
+    var m: f64 = f_of(0x8010000000000000);
+    _msk_jw_f64(a, sb, m);
+    assert_eq(holds(sb, "-2.2250738585072014e-308"), 1, "-MIN_POSITIVE");
+    assert(load64(sb + 8) <= _MSK_JW_F64_MAX, "within the bound");
+    store64(sb + 8, 0);
+    var mx: f64 = f_of(0xFFEFFFFFFFFFFFFF);
+    _msk_jw_f64(a, sb, mx);
+    assert_eq(holds(sb, "-1.7976931348623157e+308"), 1, "-MAX");
+    store64(sb + 8, 0);
+    var pos: f64 = f_of(0xBEE9E3B6AD9E6E2F);
+    _msk_jw_f64(a, sb, pos);
+    assert(load64(sb + 8) <= _MSK_JW_F64_MAX, "a 17-digit positional text, within the bound");
+    assert_eq(load64(sb), before, "the buffer never moved");
+    return 0;
+}
+
+# A JSON document from a C string, on arena allocator `a` (reset first). The tree, or 0.
+fn doc(a, text) {
+    reset_via(a);
+    return _msk_jr_parse(a, text, strlen(text));
+}
+
+# A struct holding a struct, as NeurotransmitterProfile holds TransmitterStates: the outer member read through its
+# node, with a string, a bool, an integer and a Vec beside it.
+fn nested() {
+    test_group("json readers: a nested struct through its node");
+    var a = arena_allocator_growable(4096);
+    var full = str_builder_new();
+    str_builder_add_cstr(full, "{\"name\":\"PFC\",\"serotonin\":{\"clearance_rate\":0.1,\"level\":0.5,");
+    str_builder_add_cstr(full, "\"baseline\":0.5,\"synthesis_rate\":0.01},\"excitatory\":true,\"cycles\":4,");
+    str_builder_add_cstr(full, "\"weights\":[0.25,-1.5,3]}");
+    reset_via(a);
+    var v = _msk_jr_parse(a, load64(full), load64(full + 8));
+    var form = _msk_jr_form(v, 5);
+    assert_eq(form, 1, "the outer object");
+    var w[32];
+    assert_eq(_msk_jr_f64_fields(_msk_jr_at(v, form, 1, "serotonin"), &w, 4, _ts_names), 1, "the inner struct");
+    var x: f64 = load64(&w + 24);
+    assert(x == 0.1, "its clearance_rate, read by name");
+    var b[8];
+    assert_eq(_msk_jr_bool(_msk_jr_at(v, form, 2, "excitatory"), &b), 1, "a bool");
+    assert_eq(load64(&b), 1, "true");
+    var c[8];
+    assert_eq(_msk_jr_int(_msk_jr_at(v, form, 3, "cycles"), 0, 4294967295, &c), 1, "a u32");
+    assert_eq(load64(&c), 4, "4");
+    var wv = _msk_jr_at(v, form, 4, "weights");
+    assert_eq(_msk_jr_len(wv), 3, "a Vec's length first");
+    var vec[24];
+    assert_eq(_msk_jr_f64_array(wv, &vec, 3), 1, "then its elements");
+    var y: f64 = load64(&vec + 16);
+    assert(y == 3.0, "an integer element reads as an f64");
+    var sp[8];
+    var sn[8];
+    assert_eq(_msk_jr_str(_msk_jr_at(v, form, 0, "name"), &sp, &sn), 1, "the outer string");
+    assert_eq(load64(&sn), 3, "three bytes");
+    assert_eq(_msk_jr_at(v, form, 0, "absent"), 0, "an absent field is 0 (a codec applies its serde default)");
+    var miss = doc(a, "{\"serotonin\":{\"level\":0.5,\"baseline\":0.5,\"synthesis_rate\":0.01}}");
+    var inner = _msk_jr_at(miss, 1, 1, "serotonin");
+    assert_eq(_msk_jr_f64_fields(inner, &w, 4, _ts_names), 0, "an inner field missing, with no default");
+    return 0;
+}
+
+# A 1.x document: serde_json wrote each f32 as its shortest f32 text, which reads as the nearest f64 of that text,
+# not the f32's value widened (ADR 002 row 11).
+fn one_x_document() {
+    test_group("json readers: a 1.x document's f32 texts");
+    var a = arena_allocator_growable(4096);
+    var v = doc(a, "{\"level\":0.016666668,\"baseline\":0.1,\"synthesis_rate\":3.4028235e38,\"clearance_rate\":1e-45}");
+    var w[32];
+    assert_eq(_msk_jr_f64_fields(v, &w, 4, _ts_names), 1, "reads");
+    assert_eq(load64(&w), 0x3F91111127F920F1, "0.016666668: the nearest f64 of the text");
+    assert_eq(load64(&w + 8), 0x3FB999999999999A, "0.1: f64's 0.1, not f32's widened");
+    assert_eq(load64(&w + 16), 0x47EFFFFFE54DAFF8, "3.4028235e38");
+    assert_eq(load64(&w + 24), 0x3696D601AD376AB9, "1e-45: the f64, not f32's smallest subnormal");
+    return 0;
+}
+
+# What the writers write, the readers read back bit for bit (fmtf's shortest digits, bayan's correctly rounded parse).
+fn round_trip() {
+    test_group("json readers: write, then read back");
+    var a = arena_allocator_growable(4096);
+    var sb = str_builder_new();
+    var d = default_alloc();
+    var vals[40];
+    store64(&vals, 0x3FB999999999999A);
+    store64(&vals + 8, 0x8000000000000000);
+    store64(&vals + 16, 0x0000000000000001);
+    store64(&vals + 24, 0x7FEFFFFFFFFFFFFF);
+    store64(&vals + 32, 0x40F78E555060882C);
+    _msk_jw_f64_array(d, sb, &vals, 5);
+    reset_via(a);
+    var v = _msk_jr_parse(a, load64(sb), load64(sb + 8));
+    var back[40];
+    assert_eq(_msk_jr_f64_array(v, &back, 5), 1, "the array reads back");
+    var same = 1;
+    var k = 0;
+    while (k < 5) {
+        if (load64(&back + 8 * k) != load64(&vals + 8 * k)) { same = 0; }
+        k = k + 1;
+    }
+    assert_eq(same, 1, "bit for bit: 0.1, -0.0, 5e-324, MAX, the Faraday constant (serde_json misreads it)");
+    return 0;
+}
+
+# One arena over 10,000 documents, reset per document: every read stays correct.
+fn arena_reuse() {
+    test_group("json readers: one arena, reset per document");
+    var a = arena_allocator_growable(4096);
+    # A TransmitterState document with unknown members, nested, among its fields.
+    var d = str_builder_new();
+    str_builder_add_cstr(d, "{\"level\":0.5,\"x\":[1,2,{\"y\":\"z\"}],\"baseline\":0.5,");
+    str_builder_add_cstr(d, "\"synthesis_rate\":0.01,\"clearance_rate\":0.1}");
+    var bad = 0;
+    var i = 0;
+    while (i < 10000) {
+        reset_via(a);
+        var v = _msk_jr_parse(a, load64(d), load64(d + 8));
+        var w[32];
+        if (_msk_jr_f64_fields(v, &w, 4, _ts_names) != 1) { bad = bad + 1; }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "10,000 reads");
+    return 0;
+}
+
+# Each helper's edges.
+fn edges() {
+    test_group("json readers: edges");
+    var a = arena_allocator_growable(4096);
+    var w[8];
+    var p[8];
+    var n[8];
+    assert_eq(_msk_jr_str(doc(a, "\"\\ud83d\\ude00\""), &p, &n), 1, "a surrogate pair");
+    assert_eq(load64(&n), 4, "is 4 bytes of UTF-8");
+    assert_eq(_msk_jr_str(doc(a, "\"a\\u0000b\""), &p, &n), 1, "a decoded NUL");
+    assert_eq(load64(&n), 3, "is kept in the length");
+    assert_eq(_msk_jr_str(doc(a, "\"\xFF\""), &p, &n), 0, "invalid UTF-8 in a string read");
+    assert_eq(_msk_jr_int(doc(a, "4294967295"), 0, 4294967295, &w), 1, "u32::MAX");
+    assert_eq(_msk_jr_int(doc(a, "4294967296"), 0, 4294967295, &w), 0, "past u32::MAX");
+    assert_eq(_msk_jr_int(doc(a, "1.0"), 0, 4294967295, &w), 0, "a float is no u32");
+    assert_eq(_msk_jr_bool(doc(a, "false"), &w), 1, "false");
+    assert_eq(load64(&w), 0, "is 0");
+    assert_eq(_msk_jr_bool(doc(a, "1"), &w), 0, "1 is no bool");
+    assert_eq(_msk_jr_bool(doc(a, "\"true\""), &w), 0, "nor is a string");
+    var has[8];
+    assert_eq(_msk_jr_opt_f64(doc(a, "null"), &has, &w), 1, "None");
+    assert_eq(load64(&has), 0, "has no value");
+    assert_eq(_msk_jr_opt_f64(doc(a, "2.5"), &has, &w), 1, "Some");
+    assert_eq(load64(&has), 1, "has a value");
+    assert_eq(_msk_jr_f64(doc(a, "1e400"), &w), 0, "1e400 is refused (bayan reads inf)");
+    assert_eq(_msk_jr_f64(doc(a, "null"), &w), 0, "null is no f64 (serde_json writes NaN so, and refuses it)");
+    assert_eq(doc(a, "{\"p\":\"a\x01b\"}"), 0, "a raw control byte in any string refuses the document");
+    assert_eq(_msk_jr_len(doc(a, "[]")), 0, "an empty Vec");
+    assert_eq(_msk_jr_len(doc(a, "{}")), 0 - 1, "an object is no Vec");
+    assert_eq(_msk_jr_len(0), 0 - 1, "no tree");
+    var w4[32];
+    var f = doc(a, "{\"level\":1,\"baseline\":2}");
+    assert_eq(_msk_jr_f64_fields(f, &w4, 4, _ts_names), 0, "a missing field");
+    assert_eq(_msk_jr_f64_fields(doc(a, "[1,2,3,4]"), &w4, 4, _ts_names), 1, "the sequence form");
+    assert_eq(_msk_jr_f64_fields(doc(a, "[1,2,3]"), &w4, 4, _ts_names), 0, "a short sequence");
+    assert_eq(_msk_jr_f64_fields(0, &w4, 4, _ts_names), 0, "no tree");
+    assert_eq(_msk_utf8_valid("\xED\xA0\x80", 3), 0, "a surrogate is not UTF-8");
+    assert_eq(_msk_utf8_valid("\xF0\x9F\x98\x80", 4), 1, "U+1F600 is");
+    return 0;
+}
+
+# Runs the json suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    document();
+    integers();
+    refused_growth();
+    reserve_bounds();
+    nested();
+    one_x_document();
+    round_trip();
+    arena_reuse();
+    edges();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

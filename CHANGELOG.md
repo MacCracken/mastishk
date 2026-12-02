@@ -89,6 +89,19 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **json** (M1 part 3a) — `src/json.cyr`, the shared helpers behind every type's codec (ADR 004):
+  - writers of serde_json 1.0.154's text: an f64, a string, an integer, a bool, null, Option<f64>, an array and an
+    all-f64 struct. Each takes the builder's allocator and reserves its worst case first, so it never aborts; a
+    refused reserve returns -1 with nothing written;
+  - readers with serde's derive rules on bayan's tree: an f64 correctly rounded, so a 1.x document's f32 text reads
+    as the nearest f64 of the text; integers in range; bools; UTF-8-checked strings; structs by name or by sequence,
+    with unknown members ignored; a raw control byte anywhere refuses the document.
+- **The json rows** — 20,429 golden rows, class A, all ok: 9,498 doubles' serde and Display text (60 exact ties
+  among them), every kind's writer and 1,238 reader documents. 16 reader rows are accepted under ADR 004, each one of
+  bayan's filed gaps. `scripts/oracle/json_xcheck.py` runs the model over rasayan 2.0.1's 19,943 rows of
+  serde_json's own output and finds 0 differences.
+- **`tests/json.tcyr`** (80 assertions) — refused growth, reserve bounds, nested and 1.x documents, round trips, arena
+  reuse and each helper's edges. The JSON readers join the fuzz harness, and their benches join the bench file.
 
 ### Fixed
 - **`scripts/surface_parity.py`** cut each Rust file at its first `#[cfg(test)]`, and pharmacology.rs has an indented

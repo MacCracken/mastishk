@@ -22,7 +22,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | **M0** | **done 2026-12-02** |
 | M1 part 1: error, its rows and tests, surface parity, the Rust-test ledger | done 2026-12-02 |
 | M1 part 2: logging, `MASTISHK_LOG`, fuzz, the M1 benches | done 2026-12-02 |
-| M1 part 3: `src/json.cyr` | next |
+| M1 part 3a: `src/json.cyr`, its rows, `json_xcheck.py` | done 2026-12-02 |
+| M1 part 3b: Debug's primitives (`{:?}` of an f64, the `{:#?}` layout) | next |
 | M2–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -162,6 +163,17 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   `#[cfg(test)]`.
 - **Gates:** `scripts/gates.sh` exits 0 in 144 s. All 6,728 rows are ok on ELF, `--bounds`, PE and aarch64, with one parity summary across them. The logging cross-check, fuzz, benches, surface parity (error 9 of 9, logging 2 of 2) and the ledger all pass
 
+**M1 part 3a, 2026-12-02:**
+- **`src/json.cyr`:** rasayan's helpers with mastishk's names, plus a bool and a Vec length.
+  - The writers produce serde_json's text and never abort: each reserves first, and a refused reserve returns -1.
+  - The readers apply serde's derive rules on bayan's tree, an f64 correctly rounded (a 1.x f32 text reads as the
+    nearest f64 of the text).
+- **Rows:** json has 20,429, all ok, 16 accepted under ADR 004 (bayan's filed gaps). `json_xcheck.py` runs the model
+  over rasayan's 19,943 rows of serde_json's own output: 0 differences.
+- **Tests:** `tests/json.tcyr`, 80 assertions. The readers join the fuzz harness, and three benches join the bench
+  file (an f64's text 3.35 µs, a TransmitterState written 2.15 µs and read 3.18 µs).
+- **Gates:** `scripts/gates.sh` exits 0 in 143 s. 27,141 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, with one parity summary across them; both cross-checks, fuzz, benches, surface parity and the ledger pass
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -174,13 +186,15 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/constants.cyr` and `src/ucd.cyr` are generated;
   - `src/crmath*.cyr` is vendored from kimiya, and `src/fmtf.cyr` from impetus;
   - `src/mathx.cyr` holds the helpers;
-  - `src/error.cyr` and `src/logging.cyr` are the ported spec modules.
+  - `src/error.cyr` and `src/logging.cyr` are the ported spec modules, and `src/json.cyr` holds the codecs' helpers.
 
 ## Tests
 
-- **Parity corpus:** 6,728 golden rows (constants 53, math 5,823, error 656, logging 196), all ok on three targets.
-- **Suites:** `tests/error.tcyr` 76 assertions, `tests/logging.tcyr` 108; the smoke suite 2.
-- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers). **Benches:** 9 in `tests/mastishk.bcyr`.
+- **Parity corpus:** 27,157 golden rows (constants 53, math 5,823, error 656, logging 196, json 20,429): 27,141 ok
+  and 16 accepted (ADR 004) on three targets.
+- **Suites:** `tests/error.tcyr` 76 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80; the smoke suite 2.
+- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers). **Benches:** 12 in
+  `tests/mastishk.bcyr`.
 - **Rust test ledger:** 7 of 325 (289 unit, 36 integration): error.rs's 3 and tests/integration.rs's 4
   error-Display tests. None is due unported.
 
@@ -198,9 +212,13 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M1, Foundation (port plan §7), part 3:
-- `src/json.cyr`'s writers and readers on `fmtf.cyr` and bayan. Its writers must not abort, and fmtf's
-  `str_builder_putc` aborts the process when a grow is refused, so the writers' growth policy is part 3's first
-  decision.
+M1, Foundation (port plan §7), part 3b: Debug's primitives (ADR 004 point 4).
+- Rust's `{:?}` of an f64: shortest digits, `.0` on an integer, exponent form outside 1e-4 ≤ |x| < 1e16, written on
+  fmtf's digit core.
+- The `{:?}` / `{:#?}` layout every `msk_<type>_debug(sb, alternate)` writes: a struct's fields, a Vec, an Option, a
+  unit and a tuple variant, nested at four spaces per level.
+- The rows: Rust's Debug text of doubles and of nested shapes, from a Python model.
+
+Then M2a (neurotransmitters and receptors), the first spec modules with codecs.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

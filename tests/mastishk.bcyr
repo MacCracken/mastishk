@@ -8,7 +8,8 @@
 #
 # Each Rust criterion bench gets a twin here as its module lands (port plan §9). error.rs and logging.rs have none;
 # the M1 benches measure what every tick will pay: the dt check, an event's gate with the event filtered out, and the
-# event built and emitted (to a hook that drops it), plus MASTISHK_LOG's reader and the text writers.
+# event built and emitted (to a hook that drops it), plus MASTISHK_LOG's reader and the text writers. M1 part 3a: one
+# f64's serde_json text, and a TransmitterState document written and read (every M2a codec's floor).
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -18,6 +19,7 @@ include "src/fmtf.cyr"
 include "src/ucd.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
+include "src/json.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -139,6 +141,50 @@ fn main(): i64 {
     i = 0;
     while (i < m) {
         msk_error_display_level(_msk_sb_on(&_bench_hdr, &_bench_buf, 512), "serotonin", 9, lv, lo, hi);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    var jsb = str_builder_new();
+    var da = default_alloc();
+    var tx: f64 = 0.016666666666666666;
+    b = bench_new("json: _msk_jw_f64(1/60), serde_json's text");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        store64(jsb + 8, 0);
+        var e1 = _msk_jw_f64(da, jsb, tx);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    var ts[32];
+    store64(&ts, 0x3FE0000000000000);
+    store64(&ts + 8, 0x3FE0000000000000);
+    store64(&ts + 16, 0x3F847AE147AE147B);
+    store64(&ts + 24, 0x3FB999999999999A);
+    b = bench_new("json: a TransmitterState written (4 fields)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        store64(jsb + 8, 0);
+        var e2 = _msk_jw_f64_fields(da, jsb, &ts, 4, "level\0baseline\0synthesis_rate\0clearance_rate\0");
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    var ar = arena_allocator_growable(65536);
+    var back[32];
+    b = bench_new("json: a TransmitterState read (parse, 4 fields)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        reset_via(ar);
+        var v = _msk_jr_parse(ar, load64(jsb), load64(jsb + 8));
+        var ok = _msk_jr_f64_fields(v, &back, 4, "level\0baseline\0synthesis_rate\0clearance_rate\0");
         i = i + 1;
     }
     bench_batch_stop(b, m);

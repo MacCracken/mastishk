@@ -3,8 +3,9 @@
 # `cyrius fuzz --poison --bounds` runs it (port plan §7: every reader of untrusted input) over 50,000 seeded inputs: a
 # quarter random bytes, the rest mutations of seeds (rasayan's harness: xorshift64*, byte edits, insertions,
 # deletions, truncations, case flips). M1 part 2: MASTISHK_LOG, which comes from the environment, and the text
-# writers that read a caller's bytes (Rust's Display and `{:?}` of a String, the error writers). The JSON readers join
-# at M1 part 3, set_inputs with its module.
+# writers that read a caller's bytes (Rust's Display and `{:?}` of a String, the error writers). M1 part 3a: the JSON
+# readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. Each
+# type's codec joins with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -14,6 +15,7 @@ include "src/fmtf.cyr"
 include "src/ucd.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
+include "src/json.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -22,6 +24,8 @@ var _fz_cut = 0;
 var _fz_cstr[2056];
 var _fz_hdr[24];
 var _fz_out[256];
+var _fz_arena = 0;
+var _fz_json_read = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -151,12 +155,53 @@ fn fuzz_text(data, len) {
     return 0;
 }
 
+# 1 when the f64 word w is finite.
+fn fz_finite(w): i64 {
+    if ((w & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }
+    return 1;
+}
+
+# The JSON readers on one input: any outcome is fine, but an accepted f64 is finite, an accepted string is valid
+# UTF-8 inside the tree, an accepted bool is 0 or 1, an accepted u32 is in range, and a Vec reads exactly its length.
+fn fuzz_json(data, len) {
+    reset_via(_fz_arena);
+    var v = _msk_jr_parse(_fz_arena, data, len);
+    if (v == 0) { return 0; }
+    var w[128];
+    var p[8];
+    var n[8];
+    if (_msk_jr_f64(v, &w) == 1 && fz_finite(load64(&w)) == 0) { _fz_bad = _fz_bad + 1; }
+    if (_msk_jr_str(v, &p, &n) == 1 && _msk_utf8_valid(load64(&p), load64(&n)) == 0) { _fz_bad = _fz_bad + 1; }
+    if (_msk_jr_bool(v, &w) == 1 && load64(&w) != 0 && load64(&w) != 1) { _fz_bad = _fz_bad + 1; }
+    if (_msk_jr_int(v, 0, 4294967295, &w) == 1 && (load64(&w) < 0 || load64(&w) > 4294967295)) {
+        _fz_bad = _fz_bad + 1;
+    }
+    var len2 = _msk_jr_len(v);
+    if (len2 >= 0 && len2 <= 16 && _msk_jr_f64_array(v, &w, len2) == 1) {
+        var k = 0;
+        while (k < len2) {
+            if (fz_finite(load64(&w + 8 * k)) == 0) { _fz_bad = _fz_bad + 1; }
+            k = k + 1;
+        }
+    }
+    if (_msk_jr_f64_fields(v, &w, 4, "level\0baseline\0synthesis_rate\0clearance_rate\0") == 1) {
+        _fz_json_read = _fz_json_read + 1;
+        var j = 0;
+        while (j < 4) {
+            if (fz_finite(load64(&w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+            j = j + 1;
+        }
+    }
+    return 0;
+}
+
 # Runs the readers over 50,000 seeded inputs and reports.
 fn main() {
     alloc_init();
     var cap = 1024;
     var buf = alloc(cap + 1);
-    var seeds = alloc(8 * 16);
+    _fz_arena = arena_allocator_growable(65536);
+    var seeds = alloc(8 * 24);
     store64(seeds, "debug");
     store64(seeds + 8, "mastishk=trace");
     store64(seeds + 16, "info,mastishk=warn");
@@ -173,6 +218,14 @@ fn main() {
     store64(seeds + 104, "serotonin");
     store64(seeds + 112, "\xF3\xA0\x80\xA1\xF0\x9D\x85\xA5");
     store64(seeds + 120, "NREM3");
+    store64(seeds + 128, "{\"level\":0.5,\"baseline\":0.5,\"synthesis_rate\":0.01,\"clearance_rate\":0.1}");
+    store64(seeds + 136, "[0.5,0.5,0.01,0.1]");
+    store64(seeds + 144, "{\"level\":1e400,\"x\":[1,{\"y\":null}],\"baseline\":-0}");
+    store64(seeds + 152, "\"a\\ud83d\\ude00\\u0000\\n\"");
+    store64(seeds + 160, "[1.7976931348623157e308,5e-324,-0.0,0.016666668]");
+    store64(seeds + 168, "true");
+    store64(seeds + 176, "18446744073709551615");
+    store64(seeds + 184, "{\"level\":0.5,\"level\":0.6}");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -184,10 +237,11 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(16)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(24)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
+        fuzz_json(buf, n);
         i = i + 1;
     }
     if (_fz_bad != 0) {
@@ -199,6 +253,8 @@ fn main() {
     fmt_int(_fz_read);
     print(", Debug texts cut at their buffer: ", 35);
     fmt_int(_fz_cut);
+    print(", JSON documents read as a TransmitterState: ", 45);
+    fmt_int(_fz_json_read);
     println(")");
     return 0;
 }
