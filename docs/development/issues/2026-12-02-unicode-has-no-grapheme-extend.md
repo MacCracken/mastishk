@@ -33,3 +33,11 @@ model built from the same extract agrees with.
 `unicode_is_grapheme_extend(cp)` in `lib/unicode`, generated from DerivedCoreProperties.txt alongside the category
 table. It could be a 49-range table on top of `unicode_category`, as mastishk's is, or the full 419-range table
 (2,232 code points) if the stdlib prefers no dependence between its tables. mastishk would then drop `src/ucd.cyr`.
+
+## Also measured: `unicode_category` costs about 1 µs
+
+On x86_64 at 6.7.18, `unicode_category(0x4E2D)` takes 1.03 µs (`cyrius bench`, 100,000 calls). The binary search
+decodes the hex text of the range records (`_uc_u24`, `_uc_hex2`) at every probe. A Debug writer makes one lookup
+per non-ASCII char: 12 chars with 6 non-ASCII took 6.20 µs, nearly all of it lookups. Tables of integer words, as
+mastishk's `src/ucd.cyr` and kimiya's generated tables use, would avoid the decoding.
+

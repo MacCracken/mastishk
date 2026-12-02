@@ -1,17 +1,205 @@
 # mastishk fuzz harness
+#
+# `cyrius fuzz --poison --bounds` runs it (port plan §7: every reader of untrusted input) over 50,000 seeded inputs: a
+# quarter random bytes, the rest mutations of seeds (rasayan's harness: xorshift64*, byte edits, insertions,
+# deletions, truncations, case flips). M1 part 2: MASTISHK_LOG, which comes from the environment, and the text
+# writers that read a caller's bytes (Rust's Display and `{:?}` of a String, the error writers). The JSON readers join
+# at M1 part 3, set_inputs with its module.
 
-# Fuzz entry: one input of len bytes. The JSON decoders, MASTISHK_LOG and set_inputs are fuzzed here as they
-# land (port plan §7).
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/ucd.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+
+var _fz_state = 0x2545F4914F6CDD1D;
+var _fz_bad = 0;
+var _fz_read = 0;
+var _fz_cut = 0;
+var _fz_cstr[2056];
+var _fz_hdr[24];
+var _fz_out[256];
+
+# xorshift64*: the next pseudo-random word.
+fn fz_next(): i64 {
+    var x = _fz_state;
+    x = x ^ ((x >> 12) & 0x000FFFFFFFFFFFFF);
+    x = x ^ (x << 25);
+    x = x ^ ((x >> 27) & 0x0000001FFFFFFFFF);
+    _fz_state = x;
+    return x * 0x2545F4914F6CDD1D;
+}
+
+# A pseudo-random integer in 0 .. n - 1.
+fn fz_below(n): i64 {
+    var r = fz_next() & 0x7FFFFFFFFFFFFFFF;
+    return r % n;
+}
+
+# Copies seed s into buf (cap bytes) and applies up to three byte edits, insertions, deletions, truncations or case
+# flips: the new length.
+fn fz_mutate(buf, cap, s): i64 {
+    var n = strlen(s);
+    if (n > cap) { n = cap; }
+    memcpy(buf, s, n);
+    var edits = fz_below(4);
+    var k = 0;
+    while (k < edits) {
+        var op = fz_below(5);
+        if (op == 0 && n > 0) { store8(buf + fz_below(n), fz_below(256)); }
+        if (op == 1 && n < cap) {
+            var at = fz_below(n + 1);
+            var j = n;
+            while (j > at) {
+                store8(buf + j, load8(buf + j - 1));
+                j = j - 1;
+            }
+            store8(buf + at, fz_below(256));
+            n = n + 1;
+        }
+        if (op == 2 && n > 0) {
+            var at2 = fz_below(n);
+            var j2 = at2;
+            while (j2 + 1 < n) {
+                store8(buf + j2, load8(buf + j2 + 1));
+                j2 = j2 + 1;
+            }
+            n = n - 1;
+        }
+        if (op == 3) { n = fz_below(n + 1); }
+        if (op == 4 && n > 0) {
+            var at3 = fz_below(n);
+            var c = load8(buf + at3);
+            if (c >= 97 && c <= 122) { store8(buf + at3, c - 32); }
+        }
+        k = k + 1;
+    }
+    return n;
+}
+
+# MASTISHK_LOG's readers on one input: each answers a level in range without reading past the bytes; a value the port
+# reads is the level msk_log_level_of applies over any default; the same bytes as a default (NUL-terminated, up to its
+# first NUL) give a level in range too.
 fn fuzz_main(data, len) {
-    if (len == 0) { return 0; }
+    var lv = msk_log_parse(data, len);
+    if (lv < 0 - 1 || lv > MSK_LOG_OFF) { _fz_bad = _fz_bad + 1; }
+    var r = msk_log_level_of(data, len, "warn");
+    if (r < 0 || r > MSK_LOG_OFF) { _fz_bad = _fz_bad + 1; }
+    if (lv >= 0) {
+        _fz_read = _fz_read + 1;
+        if (r != lv) { _fz_bad = _fz_bad + 1; }
+    } elif (r != LOG_WARN) {
+        _fz_bad = _fz_bad + 1;
+    }
+    var n = len;
+    if (n > 2048) { n = 2048; }
+    memcpy(&_fz_cstr, data, n);
+    store8(&_fz_cstr + n, 0);
+    var d = msk_log_level_of(0, 0, &_fz_cstr);
+    if (d < 0 || d > MSK_LOG_OFF) { _fz_bad = _fz_bad + 1; }
     return 0;
 }
 
-# Runs fuzz_main on a fixed seed input.
+# A builder over the 256-byte output buffer, filled with 0xAA past `cap` so a write past it shows.
+fn fz_out(cap): i64 {
+    var k = 0;
+    while (k < 256) {
+        store8(&_fz_out + k, 170);
+        k = k + 1;
+    }
+    return _msk_sb_on(&_fz_hdr, &_fz_out, cap);
+}
+
+# 1 when the builder sb (from fz_out(cap)) holds min(want, cap) bytes and nothing past cap was touched.
+fn fz_fits(sb, cap, want): i64 {
+    var m = want;
+    if (m > cap) { m = cap; }
+    if (load64(sb + 8) != m || load64(sb + 16) != cap) { return 0; }
+    var k = cap;
+    while (k < 256) {
+        if (load8(&_fz_out + k) != 170) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# The text writers on one input, into a builder of random capacity (0–255): each writes min(its length, the room)
+# bytes and nothing past the room; `{:?}` is at least the two quotes and at most 10 bytes an input byte (`\u{10ffff}`
+# for a 4-byte sequence is 10 bytes: 2.5 a byte; a lone byte's U+FFFD is 3).
+fn fuzz_text(data, len) {
+    var cap = fz_below(256);
+    var sb = fz_out(cap);
+    var w = _msk_debug_str(sb, data, len);
+    if (w < 2 || w > 2 + 10 * len || fz_fits(sb, cap, w) == 0) { _fz_bad = _fz_bad + 1; }
+    if (w > cap) { _fz_cut = _fz_cut + 1; }
+    sb = fz_out(cap);
+    w = _msk_text_display(sb, data, len);
+    if (w < 0 || w > 3 * len || fz_fits(sb, cap, w) == 0) { _fz_bad = _fz_bad + 1; }
+    sb = fz_out(cap);
+    w = msk_error_display_transition(sb, data, len / 2, data + len / 2, len - len / 2);
+    if (fz_fits(sb, cap, w) == 0) { _fz_bad = _fz_bad + 1; }
+    sb = fz_out(cap);
+    var x: f64 = 1.5;
+    w = msk_error_display_level(sb, data, len, x, x, x);
+    if (fz_fits(sb, cap, w) == 0) { _fz_bad = _fz_bad + 1; }
+    sb = fz_out(cap);
+    w = msk_error_display_text(sb, MSK_ERR_INVALID_CIRCUIT, data, len);
+    if (fz_fits(sb, cap, w) == 0) { _fz_bad = _fz_bad + 1; }
+    return 0;
+}
+
+# Runs the readers over 50,000 seeded inputs and reports.
 fn main() {
     alloc_init();
-    fuzz_main("test", 4);
-    println("fuzz: ok");
+    var cap = 1024;
+    var buf = alloc(cap + 1);
+    var seeds = alloc(8 * 16);
+    store64(seeds, "debug");
+    store64(seeds + 8, "mastishk=trace");
+    store64(seeds + 16, "info,mastishk=warn");
+    store64(seeds + 24, "mastishk::hpa=debug");
+    store64(seeds + 32, "0005");
+    store64(seeds + 40, "mastishk=+3,off");
+    store64(seeds + 48, "mastishk[span]=debug");
+    store64(seeds + 56, ",,TRACE,");
+    store64(seeds + 64, "Wake");
+    store64(seeds + 72, "a\xCC\x81\t\x7F\xED\xA0\x80");
+    store64(seeds + 80, "\xEF\xBE\x9E\xE0\xAE\xBE\xF0\x9F\x98\x80");
+    store64(seeds + 88, "say \"hi\" \\ \xC2\xA0\xE2\x80\xA8");
+    store64(seeds + 96, "\xF4\x90\x80\x80\xC0\xAF\xE2\x82");
+    store64(seeds + 104, "serotonin");
+    store64(seeds + 112, "\xF3\xA0\x80\xA1\xF0\x9D\x85\xA5");
+    store64(seeds + 120, "NREM3");
+    var i = 0;
+    while (i < 50000) {
+        var n = 0;
+        if (fz_below(4) == 0) {
+            n = fz_below(41);
+            var k = 0;
+            while (k < n) {
+                store8(buf + k, fz_below(256));
+                k = k + 1;
+            }
+        } else {
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(16)));
+        }
+        fuzz_main(buf, n);
+        fuzz_text(buf, n);
+        i = i + 1;
+    }
+    if (_fz_bad != 0) {
+        print("fuzz: out-of-range results: ", 28);
+        println_int(_fz_bad);
+        return 1;
+    }
+    print("fuzz: ok (50000 inputs; MASTISHK_LOG values read: ", 50);
+    fmt_int(_fz_read);
+    print(", Debug texts cut at their buffer: ", 35);
+    fmt_int(_fz_cut);
+    println(")");
     return 0;
 }
 

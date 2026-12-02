@@ -74,7 +74,30 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   It runs in the gates.
 - **`scripts/rust_test_ledger.py`** — every Rust test is ported by its module's milestone, marked `# rust <file>:
   <test>`. It writes `docs/development/rust-test-ledger.md` and runs in the gates (7 of 325 ported, 0 due unported).
+- **logging** (M1 part 2) — `src/logging.cyr`, the port of `logging.rs`:
+  - `msk_log_init` and `msk_log_init_with_level` read `MASTISHK_LOG` as Rust's `EnvFilter` reads the forms that set
+    one level for all of mastishk (ADR 002 row 8); `msk_log_parse` and `msk_log_level_of` give that level without
+    applying it. Other forms are refused with one warning, and the default applies;
+  - the event helpers mastishk's 64 `tracing` sites port through. A site tests its level first and builds its event
+    on the stack only when the level passes, never allocating. Filtered out, a site costs 5 ns.
+- **The logging rows** — 196 golden rows, class A, all ok: every `MASTISHK_LOG` form and default. `scripts/oracle/
+  logging_xcheck.py` compares the forms with Rust's own filter, through rasayan 2.0.1's measurement of the same
+  statement on the same tracing-subscriber: the 98 forms the port reads match it exactly (port-parity §4.2). It runs in
+  the gates when a rasayan checkout sits beside this one.
+- **`tests/logging.tcyr`** (108 assertions) — every form read and refused, init, and each event helper's text and gate,
+  including events at extreme values with no heap byte.
+- **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
+- **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
+  the text writers, against an empty call.
 
+### Fixed
+- **`scripts/surface_parity.py`** cut each Rust file at its first `#[cfg(test)]`, and pharmacology.rs has an indented
+  one at line 292. It would have checked only 34 of pharmacology's 48 public items when M2b ports it. It now cuts at
+  the top-level one.
+### Performance
+- **Rust's `{:?}` of a str** (`_msk_debug_str`) looks a non-ASCII char's category up once, not up to twice: 12 chars
+  with 6 non-ASCII, 7.96 µs → 6.20 µs (x86_64). One lookup costs 1.03 µs on the stdlib's tables, so this is their
+  floor; the cost is in the upstream draft.
 
 ## [1.3.0] - 2026-12-01
 

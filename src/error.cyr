@@ -184,13 +184,9 @@ fn _msk_utf8_next(p, n, i, cpp): i64 {
     return need + 1;
 }
 
-# 1 when code point cp has Unicode's Grapheme_Extend property (Rust's `char::is_grapheme_extended`): Mn or Me by the
-# stdlib's general category, or one of src/ucd.cyr's ranges outside them. Below U+0300 none has it.
+# 1 when code point cp is in one of src/ucd.cyr's Grapheme_Extend ranges outside Mn and Me (a binary search).
 #must_use
-fn _msk_is_grapheme_extended(cp): i64 {
-    if (cp < 768) { return 0; }
-    var gc = unicode_category(cp);
-    if (gc == GC_MN || gc == GC_ME) { return 1; }
+fn _msk_ge_extra(cp): i64 {
     var lo = 0;
     var hi = _MSK_UCD_GE_EXTRA_N - 1;
     while (lo <= hi) {
@@ -208,6 +204,16 @@ fn _msk_is_grapheme_extended(cp): i64 {
     return 0;
 }
 
+# 1 when code point cp has Unicode's Grapheme_Extend property (Rust's `char::is_grapheme_extended`): Mn or Me by the
+# stdlib's general category, or one of src/ucd.cyr's ranges outside them. Below U+0300 none has it.
+#must_use
+fn _msk_is_grapheme_extended(cp): i64 {
+    if (cp < 768) { return 0; }
+    var gc = unicode_category(cp);
+    if (gc == GC_MN || gc == GC_ME) { return 1; }
+    return _msk_ge_extra(cp);
+}
+
 # 1 when Rust's `is_printable` holds for code point cp: U+0020, or any general category but Zs, Zl, Zp, Cc, Cf, Cs,
 # Co and Cn (the stdlib numbers those 22 … 29).
 #must_use
@@ -219,6 +225,22 @@ fn _msk_is_printable(cp): i64 {
     }
     if (unicode_category(cp) < GC_ZS) { return 1; }
     return 0;
+}
+
+# 1 when Rust's `{:?}` of a str writes code point cp as itself: printable and not Grapheme_Extend
+# (_msk_is_printable and _msk_is_grapheme_extended in one category lookup; every Grapheme_Extend code point outside Mn,
+# Me and the printable categories is Cf, so the unprintable test settles those first).
+#must_use
+fn _msk_debug_raw(cp): i64 {
+    if (cp < 127) {
+        if (cp >= 32) { return 1; }
+        return 0;
+    }
+    var gc = unicode_category(cp);
+    if (gc >= GC_ZS) { return 0; }
+    if (cp < 768) { return 1; }
+    if (gc == GC_MN || gc == GC_ME) { return 0; }
+    return 1 - _msk_ge_extra(cp);
 }
 
 # Appends Rust's `\u{…}` escape of code point cp (lowercase hex, no leading zeros). Returns its length.
@@ -294,7 +316,7 @@ fn _msk_debug_str(sb, p, n): i64 {
             if (cp < 0) {
                 w = w + _msk_sb_fffd(sb);
             } else {
-                if (_msk_is_grapheme_extended(cp) == 0 && _msk_is_printable(cp) == 1) {
+                if (_msk_debug_raw(cp) == 1) {
                     w = w + _msk_sb_fit(sb, p + i, k);
                 } else {
                     w = w + _msk_sb_hexu(sb, cp);

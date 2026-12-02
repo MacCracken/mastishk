@@ -608,7 +608,134 @@ def ucd_data():
     return "\n".join(out) + "\n"
 
 
-MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows)]
+# ── logging (M1 part 2): the level MASTISHK_LOG gives mastishk's events ──
+#
+# logging.rs builds `EnvFilter::try_from_env("MASTISHK_LOG").unwrap_or_else(|_| EnvFilter::new(default))`
+# (tracing-subscriber 0.3.23). The port reads the directives whose effect is one level for every mastishk target, and
+# refuses the rest (ADR 002 row 8). This is that grammar, from rasayan 2.0.1's scripts/oracle/validate.py, whose rows
+# came from Rust's own filter (same statement, same tracing-subscriber): a comma-separated list of level words (a name
+# in any ASCII case, or a decimal 0-5; after `mastishk=` an optional `+`) and `mastishk`, `mastishk=`,
+# `mastishk=<word>` items, the last mastishk item winning over the last word; no item at all gives OFF (ERROR for the
+# default). A value outside the grammar is refused and the default applies (a refused default is ERROR); so does a
+# variable that is not UTF-8, which Rust's `env::var` refuses. Each row's output is the level the port applies; the
+# refused rows are noted, and port-parity §4.2 compares every form with what Rust's filter gave it for rasayan.
+
+LOG_NAMES = {b"trace": "TRACE", b"debug": "DEBUG", b"info": "INFO", b"warn": "WARN", b"error": "ERROR", b"off": "OFF"}
+LOG_DIGITS = {0: "OFF", 1: "ERROR", 2: "WARN", 3: "INFO", 4: "DEBUG", 5: "TRACE"}
+CRATE = b"mastishk"
+
+
+def event_targets():
+    """`mastishk::<module>` for each module whose library code emits a tracing event, sorted."""
+    out = []
+    for path in sorted((ROOT / "rust-old/src").glob("*.rs")):
+        lib = rs.library_part(path.read_text())  # up to the top-level #[cfg(test)]: pharmacology has an inner one
+        if re.search(r"tracing::(trace|debug|info|warn|error)!", lib):
+            out.append(f"mastishk::{path.stem}")
+    return out
+
+
+def log_word(w, plus):
+    if plus and w.startswith(b"+"):
+        w = w[1:]
+    if re.fullmatch(rb"[0-9]+", w):
+        return LOG_DIGITS.get(int(w))
+    return LOG_NAMES.get(w.lower()) if w.isascii() else None
+
+
+def log_list(text, empty):
+    """The level of a list in the grammar, or None outside it."""
+    target = word = None
+    for item in text.split(b","):
+        if not item:
+            continue
+        if item.startswith(CRATE):
+            rest = item[len(CRATE):]
+            if rest in (b"", b"="):
+                target = "TRACE"
+            elif rest.startswith(b"="):
+                target = log_word(rest[1:], True)
+                if target is None:
+                    return None
+            else:
+                return None
+        else:
+            word = log_word(item, False)
+            if word is None:
+                return None
+    return target or word or empty
+
+
+def log_level_of(env, default):
+    """(level, refused): the level logging applies for MASTISHK_LOG `env` (None: unset) and `default`, and whether the
+    port refused the variable or (where it was used) the default."""
+    if env is not None:
+        try:
+            env.decode("utf-8")
+            lv = log_list(env, "OFF")
+        except UnicodeDecodeError:
+            lv = None
+        if lv is not None:
+            return lv, False
+    dl = log_list(default, "ERROR")
+    return (dl, env is not None) if dl is not None else ("ERROR", True)
+
+
+# MASTISHK_LOG forms: rasayan 2.0.1's 196 rows' forms (tests/golden/logging.tsv there), the crate's name and its
+# prefixes (`rasaya`, `ras`, `r`) carried over to mastishk's, and its modules to mastishk's (`hpa` has events,
+# `receptor` none, `gut` is a prefix of `gut_brain`).
+def _c(s):
+    return s.replace(b"{c}", CRATE).replace(b"{p}", CRATE[:-1])
+
+
+LOG_ENV_FORMS = [_c(s) for s in [
+    b"trace", b"TRACE", b"Trace", b"debug", b"DEBUG", b"Debug", b"info", b"INFO", b"Info", b"warn", b"WARN", b"Warn",
+    b"error", b"ERROR", b"Error", b"off", b"OFF", b"Off", b"", b" ", b"\t", b",", b",,",
+    b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"-1", b"deb", b"inf", b"err", b"warning", b"verbose", b"all", b"none",
+    b"infoo", b"debug!", b"tracee", b"05", b"003", b"0000000000000000000005", b"99999999999999999999999", b"+3", b"+",
+    b"-0", b"1.0", b" debug", b"debug ", b"\tdebug", b"debug\t", b"debug\n", b" debug ", b"de bug",
+    b"{c}=trace", b"{c}=debug", b"{c}=info", b"{c}=warn", b"{c}=error", b"{c}=off", b"{c}=DEBUG", b"{c}=Warn",
+    b"{c}=3", b"{c}", b"{c}=", b"=debug", b"{c}==debug", b"{c}=debug=info", b"Mastishk=debug", b"MASTISHK=debug",
+    b"{c} =debug", b"{c}= debug", b" {c}=debug", b"{c}=debug ", b"{c}=verbose", b"{c}:debug", b"{c}=+3", b"{c}=03",
+    b"{c}=+", b"{c}=6", b"{c}=-1", b"{c}=0", b"{c}=OFF,debug", b"{c},warn", b"{c}=,info",
+    b"other=debug", b"bhava=trace", b"{c}x=debug", b"{p}=debug", b"m=trace", b"mas=warn", b"::=debug",
+    b"{c}::hpa=debug", b"{c}::receptor=trace", b"{c}::gut=trace", b"{c}::gut_brain=trace", b"{c}::hpa", b"{c}::=trace",
+    b"{c}::coupling=warn,{c}=trace",
+    b"debug,info", b"info,debug", b"warn,trace", b"info,{c}=debug", b"{c}=debug,warn", b"warn,{c}=trace",
+    b"{c}=debug,{c}=warn", b"{c}=warn,{c}=debug", b"debug,", b",debug", b"debug,,info", b"other=trace,{c}=error",
+    b"{c}=trace,other=off", b"{c}::sleep=trace,{c}=warn", b"debug,{c}=off", b"off,{c}::hpa=trace",
+    b"[span]=debug", b"{c}[span]=debug", b"{c}[{x}]=debug", b"[{x=1}]=trace", b"{c}[]=debug", b"[", b"{c}[",
+    b"{c}[span", b"]=debug", b"{c}[{x=]=debug", b"{c}=debug;info", b"debug info", b"=", b"==", b"{c}==", b"info=",
+    b"/debug", "débug".encode(), "{c}=débug".encode(), "マスティシュク=debug".encode(),
+    b"debug\xff", b"\xfe",
+]]
+LOG_DEFAULTS = [_c(s) for s in [b"trace", b"debug", b"info", b"warn", b"error", b"off", b"DEBUG", b"", b" debug",
+                                 b"{c}=debug", b"other=debug", b"debug,info", b"{c}::hpa=debug", b"nonsense"]]
+
+
+def logging_rows():
+    """logging.rs (M1 part 2): `init` over every MASTISHK_LOG form (and the variable unset), `init_with_level` over
+    every default with the variable unset, read, refused and empty. Class A; one LevelFilter per row, the level every
+    one of mastishk's event targets gets."""
+    targets = event_targets()
+    if len(targets) != 16:
+        raise SystemExit(f"gen: {len(targets)} modules of rust-old/src emit tracing events; logging expects 16")
+    m = g.Module("logging")
+
+    def row(fn, ins, env, default):
+        lv, refused = log_level_of(env, default)
+        m.row(fn, "A", ins, [g.e("LevelFilter", lv)], "refused by the port (ADR 002 row 8)" if refused else None)
+
+    row("logging::init", [g.NONE], None, b"info")
+    for env in LOG_ENV_FORMS:
+        row("logging::init", [g.sb(env)], env, b"info")
+    for env in (None, b"debug", _c(b"{c}=verbose"), b""):
+        for d in LOG_DEFAULTS:
+            row("logging::init_with_level", [g.NONE if env is None else g.sb(env), g.sb(d)], env, d)
+    return m
+
+
+MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows)]
 
 
 def outputs():

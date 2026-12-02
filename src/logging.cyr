@@ -1,0 +1,375 @@
+# logging.cyr — mastishk's logging setup (Rust 1.3.0's `logging.rs`) and the helpers its 64 `tracing` events port
+# through (ADR 002 rows 7–8, D10), on lib/log.cyr and sakshi. rasayan 2.0.1's src/logging.cyr, with mastishk's names
+# and event shapes.
+#
+# ── MASTISHK_LOG ──
+# msk_log_init / msk_log_init_with_level set the level from the MASTISHK_LOG environment variable, as Rust's
+# `EnvFilter::try_from_env("MASTISHK_LOG").unwrap_or_else(|_| EnvFilter::new(default_level))` does (tracing-subscriber
+# 0.3.23), for the directives whose effect is one level for every mastishk target (ADR 002 row 8). A value is a
+# comma-separated list of items, each empty, a level word, or `mastishk` / `mastishk=` / `mastishk=<level word>`. A
+# level word is a level name in any ASCII case (`trace` `debug` `info` `warn` `error` `off`) or a decimal 0–5 (`0` off
+# … `5` trace, leading zeros allowed; after `mastishk=` a leading `+` too, as Rust's `usize` parse takes it).
+# `mastishk` and `mastishk=` enable every level, as Rust reads a target with no level. The level is the last
+# `mastishk` item's when there is one, else the last level word's; a list with no item at all (`""`, `","`) is OFF, as
+# Rust's filter with no directive enables nothing.
+#
+# Anything else — blanks, another target, a per-module one (`mastishk::hpa=debug`), a prefix of `mastishk`, span and
+# field directives, misspelled levels — is refused with one warning, and the default applies. Rust reads some of those
+# as directives the port doesn't carry (a misspelled level is a target there, so mastishk goes silent), and refuses
+# the rest itself. tests/golden/logging.tsv pins the port's level for every form; port-parity §4.2 compares the forms
+# with what Rust's own filter gave the same forms for rasayan.
+#
+# The default (`"info"` for msk_log_init) is read by the same rules, except that a list with no item is ERROR, as
+# Rust's `EnvFilter::new` uses its ERROR default directive then; a default the rules refuse is ERROR, with a warning.
+#
+# Levels are lib/log.cyr's LOG_TRACE … LOG_ERROR, and MSK_LOG_OFF for off. Rust's filter is the process's; so is
+# sakshi's level, which every library on sakshi shares.
+#
+# ── events ──
+# Rust emits 64 events (39 `trace!`, 25 `debug!`; no `warn!`, no span). Each ports as a block that tests the level
+# first and builds the event only when it passes (probe P7: a few ns filtered out). Most carry one to four f64
+# fields, and go through a helper that builds the event in its own frame, past the gate, so a tick's frame holds no
+# event buffer (rasayan 2.0.1 measured 5–10 % of a tick for a buffer in the tick's frame):
+#
+#     if (_msk_trace_on() == 1) { _msk_trace_f2("mastishk::gut_brain", "gut-brain tick", "gut_5ht", g, "vagal", v); }
+#
+# The rest build their fields in the gated block, with _msk_ev and the _msk_ev_* appenders:
+#
+#     if (_msk_debug_on() == 1) {
+#         var h[24];
+#         var b[_MSK_EV_CAP];
+#         var e = _msk_ev(&h, &b, _MSK_EV_CAP, "mastishk::circuit", "synapse added");
+#         _msk_ev_i(e, "from", from);
+#         _msk_ev_i(e, "to", to);
+#         _msk_ev_f(e, "weight", weight);
+#         _msk_debug(e);
+#     }
+#
+# The text is what Rust's fmt layer prints after the level: `<target>: <message> <key>=<value> …`. An f64 is in
+# Display form (`src/fmtf.cyr`; Rust's layer writes Debug, `1.0` for `1`), a `%` text as Display writes a String, a
+# `?` enum as its Debug name. The line format is sakshi's and is not compared (ADR 002 row 7); each event's text is
+# pinned in its module's tests. No sakshi span is used: sakshi's span calls never test the level (probe P7).
+
+# The level that lets no event through: lib/log.cyr's LOG_FATAL + 1 (Rust's LevelFilter::OFF).
+const MSK_LOG_OFF = 6;
+
+# ── MASTISHK_LOG ──
+
+# Rust's `LevelFilter::from_str` on the non-empty text [p, p + n): a level name in any case or a decimal 0–5, with a
+# leading `+` only when `plus` is 1. The LOG_* level (MSK_LOG_OFF for `off` and 0), or -1.
+#must_use
+fn _msk_log_word(p, n, plus): i64 {
+    if (n <= 0) { return 0 - 1; }
+    var k = 0;
+    if (plus == 1 && load8(p) == 43) { k = 1; }
+    if (k < n) {
+        var digits = 1;
+        var v = 0;
+        var j = k;
+        while (j < n) {
+            var c = load8(p + j);
+            if (c < 48 || c > 57) {
+                digits = 0;
+                break;
+            }
+            if (v <= 5) { v = v * 10 + (c - 48); }
+            j = j + 1;
+        }
+        if (digits == 1) {
+            if (v == 0) { return MSK_LOG_OFF; }
+            if (v == 1) { return LOG_ERROR; }
+            if (v == 2) { return LOG_WARN; }
+            if (v == 3) { return LOG_INFO; }
+            if (v == 4) { return LOG_DEBUG; }
+            if (v == 5) { return LOG_TRACE; }
+            return 0 - 1;
+        }
+    }
+    if (n < 3 || n > 5) { return 0 - 1; }
+    var buf[8];
+    var i = 0;
+    while (i < n) {
+        var ch = load8(p + i);
+        if (ch >= 65 && ch <= 90) { ch = ch + 32; }
+        store8(&buf + i, ch);
+        i = i + 1;
+    }
+    if (n == 5 && memeq(&buf, "trace", 5) == 1) { return LOG_TRACE; }
+    if (n == 5 && memeq(&buf, "debug", 5) == 1) { return LOG_DEBUG; }
+    if (n == 4 && memeq(&buf, "info", 4) == 1) { return LOG_INFO; }
+    if (n == 4 && memeq(&buf, "warn", 4) == 1) { return LOG_WARN; }
+    if (n == 5 && memeq(&buf, "error", 5) == 1) { return LOG_ERROR; }
+    if (n == 3 && memeq(&buf, "off", 3) == 1) { return MSK_LOG_OFF; }
+    return 0 - 1;
+}
+
+# The level a MASTISHK_LOG-style list [p, p + n) names (the header's rules), `empty` for a list with no item, or -1
+# when an item is refused.
+#must_use
+fn _msk_log_list(p, n, empty): i64 {
+    var global = 0 - 1;
+    var target = 0 - 1;
+    var at = 0;
+    while (at <= n) {
+        var end = at;
+        while (end < n && load8(p + end) != 44) { end = end + 1; }
+        var len = end - at;
+        if (len > 0) {
+            var q = p + at;
+            if (len >= 8 && memeq(q, "mastishk", 8) == 1) {
+                # `mastishk` and `mastishk=` enable every level; `mastishk=<level word>` sets one; any other text after
+                # `mastishk` is another target (`mastishkx`, `mastishk::hpa`, `mastishk[span]`), refused.
+                if (len == 8) {
+                    target = LOG_TRACE;
+                } elif (load8(q + 8) != 61) {
+                    return 0 - 1;
+                } elif (len == 9) {
+                    target = LOG_TRACE;
+                } else {
+                    var lv = _msk_log_word(q + 9, len - 9, 1);
+                    if (lv < 0) { return 0 - 1; }
+                    target = lv;
+                }
+            } else {
+                var gl = _msk_log_word(q, len, 0);
+                if (gl < 0) { return 0 - 1; }
+                global = gl;
+            }
+        }
+        at = end + 1;
+    }
+    if (target >= 0) { return target; }
+    if (global >= 0) { return global; }
+    return empty;
+}
+
+# The level a MASTISHK_LOG value [p, p + n) names: LOG_TRACE … LOG_ERROR or MSK_LOG_OFF (also for a value with no
+# item, `""` or `","`), or -1 when the port refuses it (the header's rules).
+#must_use
+fn msk_log_parse(p, n): i64 {
+    return _msk_log_list(p, n, MSK_LOG_OFF);
+}
+
+# The level logging gets from a MASTISHK_LOG value [env, env + env_len) (env 0: the variable is unset) and the default
+# `default_level` (a C string): the value's when the port reads it, else the default's (ERROR for a default with no
+# item, or one the port refuses). Mirrors the filter `logging::init_with_level` builds; changes nothing.
+#must_use
+fn msk_log_level_of(env, env_len, default_level): i64 {
+    if (env != 0) {
+        var lv = _msk_log_list(env, env_len, MSK_LOG_OFF);
+        if (lv >= 0) { return lv; }
+    }
+    var dl = _msk_log_list(default_level, strlen(default_level), LOG_ERROR);
+    if (dl >= 0) { return dl; }
+    return LOG_ERROR;
+}
+
+# Applies a level to lib/log.cyr and sakshi. MSK_LOG_OFF sets sakshi below its FATAL level, so no event passes.
+fn _msk_log_apply(level): i64 {
+    if (level >= MSK_LOG_OFF) {
+        log_set_level(MSK_LOG_OFF);
+        sakshi_set_level(SK_FATAL - 1);
+        return level;
+    }
+    log_init(level);
+    return level;
+}
+
+# Sets mastishk's log level from MASTISHK_LOG, or from `default_level` (a C string) when the variable is unset or
+# names what the port refuses; a default the port refuses is ERROR. Each refusal warns once (after the level is
+# applied, so a level above WARN hides it). Returns the level applied: LOG_TRACE … LOG_ERROR or MSK_LOG_OFF. Safe to
+# call again: the later call's level replaces the earlier one (Rust keeps the first subscriber; its level never
+# changes). Mirrors `logging::init_with_level`.
+fn msk_log_init_with_level(default_level): i64 {
+    var env = getenv("MASTISHK_LOG");
+    var en = 0;
+    if (env != 0) { en = strlen(env); }
+    var lv = msk_log_level_of(env, en, default_level);
+    _msk_log_apply(lv);
+    var env_refused = 0;
+    if (env != 0 && msk_log_parse(env, en) < 0) {
+        env_refused = 1;
+        log_warn("mastishk: MASTISHK_LOG refused (not a list of levels or mastishk=<level>): default used");
+    }
+    if ((env == 0 || env_refused == 1) && _msk_log_list(default_level, strlen(default_level), LOG_ERROR) < 0) {
+        log_warn("mastishk: default log level refused: error used");
+    }
+    return lv;
+}
+
+# Sets mastishk's log level from MASTISHK_LOG, defaulting to `info`. Returns the level applied. Mirrors
+# `logging::init`.
+fn msk_log_init(): i64 {
+    return msk_log_init_with_level("info");
+}
+
+# ── events ──
+
+# 1 when TRACE events pass: the gate a `trace!` block tests before it builds anything.
+#must_use
+#inline
+fn _msk_trace_on(): i64 {
+    return sakshi_get_level() >= SK_TRACE;
+}
+
+# 1 when DEBUG events pass.
+#must_use
+#inline
+fn _msk_debug_on(): i64 {
+    return sakshi_get_level() >= SK_DEBUG;
+}
+
+# Starts an event's text, `<target>: <message>` (C strings), in a str_builder over the caller's buffer: header `hdr`
+# (24 bytes) on `buf` of `cap` bytes (_MSK_EV_CAP at every event). Returns the builder. The appenders write with
+# _msk_sb_fit and never grow it: an event allocates nothing, at any value.
+fn _msk_ev(hdr, buf, cap, target, msg): i64 {
+    var sb = _msk_sb_on(hdr, buf, cap);
+    _msk_sb_cstr(sb, target);
+    _msk_sb_fit(sb, ": ", 2);
+    _msk_sb_cstr(sb, msg);
+    return sb;
+}
+
+# Appends ` <key>=`.
+fn _msk_ev_key(sb, key) {
+    _msk_sb_byte(sb, 32);
+    _msk_sb_cstr(sb, key);
+    _msk_sb_byte(sb, 61);
+    return 0;
+}
+
+# Appends the field ` <key>=<x>`, x in Display form (Rust's `dt`, `cortisol = self.cortisol`), written first in a
+# 336-byte frame buffer (the longest Display form is 327 bytes).
+fn _msk_ev_f(sb, key, x: f64) {
+    var hd[24];
+    var v[336];
+    var t = _msk_sb_on(&hd, &v, 336);
+    _msk_fmt_f64_display(t, x);
+    _msk_ev_key(sb, key);
+    _msk_sb_fit(sb, load64(t), load64(t + 8));
+    return 0;
+}
+
+# Appends the field ` <key>=<n>`, an integer (Rust's `idx`, `synapses = self.synapses.len()`, `steps`).
+fn _msk_ev_i(sb, key, n) {
+    var hd[24];
+    var v[32];
+    var t = _msk_sb_on(&hd, &v, 32);
+    str_builder_add_int(t, n);
+    _msk_ev_key(sb, key);
+    _msk_sb_fit(sb, load64(t), load64(t + 8));
+    return 0;
+}
+
+# Appends the field ` <key>=true` or ` <key>=false` (Rust's `excitatory = pop.excitatory`).
+fn _msk_ev_b(sb, key, b) {
+    _msk_ev_key(sb, key);
+    if (b != 0) {
+        _msk_sb_fit(sb, "true", 4);
+    } else {
+        _msk_sb_fit(sb, "false", 5);
+    }
+    return 0;
+}
+
+# Appends the field ` <key>=<text>`: the `n` bytes at `p` as Display writes a String (Rust's `name = %pop.name`,
+# `drug = %profile.name`; _msk_text_display), or the Debug name of a fieldless enum value (`stage = ?self.stage`).
+# Cut at the buffer's end if it does not fit.
+fn _msk_ev_s(sb, key, p, n) {
+    _msk_ev_key(sb, key);
+    _msk_text_display(sb, p, n);
+    return 0;
+}
+
+# Emits the event built in `sb` at TRACE (Rust's `tracing::trace!`).
+fn _msk_trace(sb) {
+    sakshi_trace(load64(sb), load64(sb + 8));
+    return 0;
+}
+
+# Emits the event built in `sb` at DEBUG (Rust's `tracing::debug!`).
+fn _msk_debug(sb) {
+    sakshi_debug(load64(sb), load64(sb + 8));
+    return 0;
+}
+
+# The TRACE event of one f64 field (Rust's `trace!(k1 = x1, "msg")`), built in its own frame: called past the site's
+# `_msk_trace_on()` gate, so a tick's frame holds no event buffer.
+fn _msk_trace_f1(target, msg, k1, x1: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_trace(e);
+    return 0;
+}
+
+# _msk_trace_f1 with two fields.
+fn _msk_trace_f2(target, msg, k1, x1: f64, k2, x2: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_ev_f(e, k2, x2);
+    _msk_trace(e);
+    return 0;
+}
+
+# _msk_trace_f1 with three fields.
+fn _msk_trace_f3(target, msg, k1, x1: f64, k2, x2: f64, k3, x3: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_ev_f(e, k2, x2);
+    _msk_ev_f(e, k3, x3);
+    _msk_trace(e);
+    return 0;
+}
+
+# _msk_trace_f1 with four fields.
+fn _msk_trace_f4(target, msg, k1, x1: f64, k2, x2: f64, k3, x3: f64, k4, x4: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_ev_f(e, k2, x2);
+    _msk_ev_f(e, k3, x3);
+    _msk_ev_f(e, k4, x4);
+    _msk_trace(e);
+    return 0;
+}
+
+# The DEBUG event of one f64 field (Rust's `debug!(k1 = x1, "msg")`), built in its own frame past the site's
+# `_msk_debug_on()` gate.
+fn _msk_debug_f1(target, msg, k1, x1: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_debug(e);
+    return 0;
+}
+
+# _msk_debug_f1 with two fields.
+fn _msk_debug_f2(target, msg, k1, x1: f64, k2, x2: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_ev_f(e, k2, x2);
+    _msk_debug(e);
+    return 0;
+}
+
+# _msk_debug_f1 with three fields.
+fn _msk_debug_f3(target, msg, k1, x1: f64, k2, x2: f64, k3, x3: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, target, msg);
+    _msk_ev_f(e, k1, x1);
+    _msk_ev_f(e, k2, x2);
+    _msk_ev_f(e, k3, x3);
+    _msk_debug(e);
+    return 0;
+}

@@ -337,3 +337,41 @@ every row).
 - **Surface:** `scripts/surface_parity.py` finds error's 9 public items, 0 missing; the ledger has 7 of 325 Rust tests
   ported and none due unported.
 - **Gates:** `scripts/gates.sh` exits 0 in 122 s; the four targets print one parity summary line, and `cyrius test` is warning-free on each.
+
+### 4.2 logging (M1 part 2, 2026-12-02)
+
+- **Rows:** 196, class A, all ok: `logging::init` over 139 `MASTISHK_LOG` forms and the variable unset, and
+  `logging::init_with_level` over 14 defaults with the variable unset, read (`debug`), refused (`mastishk=verbose`)
+  and empty. Each row is the level the port gives all 16 of mastishk's event targets. gen.py's model of the grammar is
+  rasayan 2.0.1's (from its `validate.py`) with mastishk's name; 98 rows are forms the port refuses, noted as such.
+- **Against Rust's own filter:** mastishk runs no Rust, so `scripts/oracle/logging_xcheck.py` reads rasayan 2.0.1's
+  frozen `logging.tsv`. Its 196 rows are the same forms with rasayan's name, each holding the level Rust's filter gave
+  every rasayan target: rasayan's generator compiled logging.rs's statement, which mastishk's matches, against
+  tracing-subscriber 0.3.23, which both pin. A form carries over with the crate's name and its prefixes renamed. Pair
+  by pair, both forms are read or both refused (0 mismatches), and:
+  - 98 forms the port reads give the level Rust gave, every one;
+  - 37 refused forms get Rust's level anyway (Rust refuses them too, and both use the default);
+  - 61 refused forms differ: misspelled or blank-padded levels and other targets (Rust: OFF), a prefix of the crate's
+    name (Rust: that level for every target), per-module directives (Rust: per module), span and field directives,
+    and a refused or non-UTF-8 variable over a refused default (port ERROR, Rust OFF). These are ADR 002 row 8's.
+
+  rasayan measured the same split, 135 identical and 61 different.
+- **Events:** `tests/logging.tcyr` (108 assertions) pins every helper's text in the shapes mastishk's 64 sites take
+  (one to four f64 fields, a `%` text, an integer, a bool, `?` enum names, no field), the gates at each level, and that
+  an event allocates nothing at any value (fields of −5e-324 and f64::MAX, whole; a 3,000-byte text, cut at
+  `_MSK_EV_CAP`).
+- **Fuzz:** `cyrius fuzz --poison --bounds`, 50,000 inputs: `MASTISHK_LOG`'s readers answer in range and never read
+  past the bytes; the text writers (`{:?}`, Display, the four error writers) write min(length, room) bytes into a
+  builder of random capacity and nothing past it (6,673 inputs read as levels, 4,707 Debug texts cut).
+- **Benchmarks** (`cyrius bench`, x86_64): an empty call 3 ns; `_msk_validate_dt` 7 ns; a trace site with its event
+  filtered out 5 ns, the same site built and emitted (two f64 fields, to a dropping hook) 1.38 µs; `msk_log_parse` of
+  `info,mastishk=debug` 155 ns; `_msk_debug_str("NREM3")` 122 ns; `msk_error_display_level` 1.15 µs (three f64
+  Display forms).
+- **Rust's `{:?}` of non-ASCII text:** each non-ASCII char costs one `unicode_category` lookup, 1.03 µs on the
+  stdlib's hex-text tables. 12 chars, 6 of them non-ASCII, took 7.96 µs with up to two lookups a char. One lookup a char
+  (`_msk_debug_raw`) takes 6.20 µs, which is the floor on those tables. The lookup's cost is in the upstream draft
+  (`docs/development/issues/2026-12-02-unicode-has-no-grapheme-extend.md`).
+- **A latent bug fixed:** `surface_parity.py` cut each Rust file at its first `#[cfg(test)]`, and pharmacology.rs has
+  an indented one at line 292. It would have checked 34 of pharmacology's 48 public items at M2b. It now cuts at the
+  top-level one, as `rustsrc.library_part` does, and so does gen.py's scan of event targets.
+- **Gates:** `scripts/gates.sh` exits 0 in 144 s, the cross-check among its steps; the four targets print one parity summary line, warning-free.

@@ -1,0 +1,328 @@
+# mastishk — src/logging.cyr: MASTISHK_LOG, init, and the event helpers
+# Stdlib auto-included via cyrius.cyml
+#
+# tests/golden/logging.tsv pins the port's level for every MASTISHK_LOG form, and logging_xcheck.py compares the forms
+# with Rust's own filter (port-parity §4.2). The forms the port must READ are pinned here one by one too, and so are
+# the ones it refuses, so a reader that read a refused form, or refused a read one, fails here by name. Rust's
+# logging.rs has no unit test of its own. The events' text and their gates are checked through sakshi's emit hook,
+# in the shapes mastishk's 64 events take.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/ucd.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+
+# msk_log_parse of a C string.
+fn lp(s) {
+    return msk_log_parse(s, strlen(s));
+}
+
+# The forms the port reads, each with the level Rust's filter gives every mastishk target.
+fn read_forms() {
+    test_group("logging: the forms the port reads");
+    assert_eq(lp("trace"), LOG_TRACE, "trace");
+    assert_eq(lp("DEBUG"), LOG_DEBUG, "DEBUG");
+    assert_eq(lp("Info"), LOG_INFO, "Info");
+    assert_eq(lp("warn"), LOG_WARN, "warn");
+    assert_eq(lp("ERROR"), LOG_ERROR, "ERROR");
+    assert_eq(lp("off"), MSK_LOG_OFF, "off");
+    assert_eq(lp("0"), MSK_LOG_OFF, "0 is off");
+    assert_eq(lp("1"), LOG_ERROR, "1 is error");
+    assert_eq(lp("3"), LOG_INFO, "3 is info");
+    assert_eq(lp("5"), LOG_TRACE, "5 is trace");
+    assert_eq(lp("05"), LOG_TRACE, "leading zeros");
+    assert_eq(lp("0000000000000000000005"), LOG_TRACE, "many leading zeros");
+    assert_eq(lp(""), MSK_LOG_OFF, "an empty value has no directive: off");
+    assert_eq(lp(","), MSK_LOG_OFF, "nor has a lone comma");
+    assert_eq(lp(",,"), MSK_LOG_OFF, "nor two");
+    assert_eq(lp("mastishk"), LOG_TRACE, "mastishk alone enables every level");
+    assert_eq(lp("mastishk="), LOG_TRACE, "so does mastishk=");
+    assert_eq(lp("mastishk=debug"), LOG_DEBUG, "mastishk=debug");
+    assert_eq(lp("mastishk=Warn"), LOG_WARN, "mastishk=Warn");
+    assert_eq(lp("mastishk=3"), LOG_INFO, "mastishk=3");
+    assert_eq(lp("mastishk=+3"), LOG_INFO, "mastishk=+3 (usize's +)");
+    assert_eq(lp("mastishk=03"), LOG_INFO, "mastishk=03");
+    assert_eq(lp("mastishk=0"), MSK_LOG_OFF, "mastishk=0");
+    assert_eq(lp("debug,info"), LOG_INFO, "the last level word wins");
+    assert_eq(lp("info,debug"), LOG_DEBUG, "in either order");
+    assert_eq(lp("mastishk=debug,warn"), LOG_DEBUG, "a mastishk item beats a level word after it");
+    assert_eq(lp("warn,mastishk=trace"), LOG_TRACE, "and before it");
+    assert_eq(lp("mastishk=debug,mastishk=warn"), LOG_WARN, "the last mastishk item wins");
+    assert_eq(lp("debug,mastishk=off"), MSK_LOG_OFF, "mastishk=off silences mastishk");
+    assert_eq(lp("mastishk=OFF,debug"), MSK_LOG_OFF, "whatever follows it");
+    assert_eq(lp("mastishk,warn"), LOG_TRACE, "mastishk alone in a list");
+    assert_eq(lp("mastishk=,info"), LOG_TRACE, "mastishk= in a list");
+    assert_eq(lp("debug,"), LOG_DEBUG, "a trailing empty item");
+    assert_eq(lp(",debug"), LOG_DEBUG, "a leading one");
+    assert_eq(lp("debug,,info"), LOG_INFO, "an inner one");
+    return 0;
+}
+
+# Forms the port refuses: Rust either refuses them too (the default applies on both sides) or reads a directive the
+# port doesn't carry (ADR 002 row 8).
+fn refused_forms() {
+    test_group("logging: the forms the port refuses");
+    assert_eq(lp(" debug"), 0 - 1, "a blank (Rust: the target ` debug`)");
+    assert_eq(lp("debug "), 0 - 1, "a trailing blank");
+    assert_eq(lp("verbose"), 0 - 1, "a misspelled level (Rust: a target)");
+    assert_eq(lp("6"), 0 - 1, "6");
+    assert_eq(lp("+3"), 0 - 1, "a bare + (Rust refuses it)");
+    assert_eq(lp("-1"), 0 - 1, "-1");
+    assert_eq(lp("99999999999999999999999"), 0 - 1, "a number past usize");
+    assert_eq(lp("mastishk=verbose"), 0 - 1, "mastishk=<not a level> (Rust refuses it)");
+    assert_eq(lp("mastishk=+"), 0 - 1, "mastishk=+");
+    assert_eq(lp("mastishk=6"), 0 - 1, "mastishk=6");
+    assert_eq(lp("mastishkx=debug"), 0 - 1, "another target");
+    assert_eq(lp("mastish=debug"), 0 - 1, "a prefix of mastishk (Rust: every mastishk target)");
+    assert_eq(lp("Mastishk=debug"), 0 - 1, "targets are case-sensitive");
+    assert_eq(lp("mastishk::hpa=debug"), 0 - 1, "a per-module target");
+    assert_eq(lp("mastishk[span]=debug"), 0 - 1, "a span directive");
+    assert_eq(lp("other=debug"), 0 - 1, "another crate");
+    assert_eq(lp("mastishk=debug,other=trace"), 0 - 1, "a list with one refused item");
+    assert_eq(lp("=debug"), 0 - 1, "=debug");
+    assert_eq(lp("d\xC3\xA9bug"), 0 - 1, "non-ASCII");
+    assert_eq(msk_log_parse("debug\xFF", 6), 0 - 1, "not UTF-8");
+    return 0;
+}
+
+# msk_log_level_of: the variable when the port reads it, else the default (ERROR for one with no item or refused).
+fn level_of() {
+    test_group("logging: the variable and the default");
+    assert_eq(msk_log_level_of(0, 0, "info"), LOG_INFO, "unset: the default");
+    assert_eq(msk_log_level_of("debug", 5, "info"), LOG_DEBUG, "set: the variable");
+    assert_eq(msk_log_level_of("", 0, "info"), MSK_LOG_OFF, "set and empty: off, whatever the default");
+    assert_eq(msk_log_level_of("verbose", 7, "warn"), LOG_WARN, "refused: the default");
+    assert_eq(msk_log_level_of(0, 0, ""), LOG_ERROR, "a default with no item: error (EnvFilter::new)");
+    assert_eq(msk_log_level_of(0, 0, ","), LOG_ERROR, "a comma-only default: error");
+    assert_eq(msk_log_level_of(0, 0, "nonsense"), LOG_ERROR, "a refused default: error");
+    assert_eq(msk_log_level_of(0, 0, "debug,info"), LOG_INFO, "a default list");
+    assert_eq(msk_log_level_of("mastishk=off", 12, "trace"), MSK_LOG_OFF, "mastishk=off over a default");
+    return 0;
+}
+
+# init applies the level it returns, and is safe to call twice.
+fn init() {
+    test_group("logging: init");
+    var env = getenv("MASTISHK_LOG");
+    var en = 0;
+    if (env != 0) { en = strlen(env); }
+    var want = msk_log_level_of(env, en, "info");
+    assert_eq(msk_log_init(), want, "msk_log_init applies MASTISHK_LOG or info");
+    assert_eq(msk_log_init(), want, "and again");
+    var wd = msk_log_level_of(env, en, "debug");
+    assert_eq(msk_log_init_with_level("debug"), wd, "msk_log_init_with_level");
+    assert_eq(log_level(), wd, "lib/log.cyr has the level");
+    if (wd < MSK_LOG_OFF) {
+        var sk = SK_ERROR;
+        if (wd == LOG_TRACE) { sk = SK_TRACE; }
+        if (wd == LOG_DEBUG) { sk = SK_DEBUG; }
+        if (wd == LOG_INFO) { sk = SK_INFO; }
+        if (wd == LOG_WARN) { sk = SK_WARN; }
+        assert_eq(sakshi_get_level(), sk, "and so has sakshi");
+    }
+    _msk_log_apply(MSK_LOG_OFF);
+    assert_eq(sakshi_get_level(), SK_FATAL - 1, "off puts sakshi below FATAL");
+    assert_eq(log_level(), MSK_LOG_OFF, "and lib/log.cyr past FATAL");
+    return 0;
+}
+
+# ── captured events ──
+var _ev_buf[2048];
+var _ev_len = 0;
+var _ev_count = 0;
+var _ev_level = 0 - 1;
+
+# sakshi's emit hook: keeps the last event's level and message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 2048) { n = 2048; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_level = level;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# gut_brain's tick event (Rust: `trace!(gut_5ht = self.gut_serotonin, vagal = self.vagal_tone, "gut-brain tick")`),
+# built only past its gate. Returns 1 if it was built.
+fn gut_brain_event(g: f64, v: f64) {
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f2("mastishk::gut_brain", "gut-brain tick", "gut_5ht", g, "vagal", v);
+        return 1;
+    }
+    return 0;
+}
+
+# The helpers' text, as Rust's fmt layer prints it after the level, in each shape mastishk's events take.
+fn events() {
+    test_group("logging: event helpers");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    assert_eq(_msk_trace_on(), 1, "TRACE on");
+    assert_eq(gut_brain_event(0.5, 0.25), 1, "built at TRACE");
+    assert_eq(_ev_is("mastishk::gut_brain: gut-brain tick gut_5ht=0.5 vagal=0.25"), 1, "two f64 fields");
+    assert_eq(_ev_level, SK_TRACE, "at sakshi's TRACE");
+    _msk_trace_f1("mastishk::inflammation", "inflammation tick", "cytokines", 0.125);
+    assert_eq(_ev_is("mastishk::inflammation: inflammation tick cytokines=0.125"), 1, "one field");
+    _msk_trace_f3("mastishk::eeg", "EEG tick", "delta", 0.25, "alpha_band", 0.5, "beta", 1.0);
+    assert_eq(_ev_is("mastishk::eeg: EEG tick delta=0.25 alpha_band=0.5 beta=1"), 1, "three fields, 1 as `1`");
+    _msk_trace_f4("mastishk::hpa", "ticking HPA axis", "dt", 1.0, "cortisol", 0.4, "crh", 0.3, "allostatic_load", 0.0);
+    assert_eq(_ev_is("mastishk::hpa: ticking HPA axis dt=1 cortisol=0.4 crh=0.3 allostatic_load=0"), 1, "four fields");
+    _msk_debug_f1("mastishk::inflammation", "infection/injury signal", "intensity", 0.75);
+    assert_eq(_ev_is("mastishk::inflammation: infection/injury signal intensity=0.75"), 1, "a debug field");
+    assert_eq(_ev_level, SK_DEBUG, "at DEBUG");
+    _msk_debug_f2("mastishk::neurotransmitter", "transmitter stimulated", "delta", 0.25, "level", 0.75);
+    assert_eq(_ev_is("mastishk::neurotransmitter: transmitter stimulated delta=0.25 level=0.75"), 1, "two");
+    var m: f64 = -0.5;
+    _msk_debug_f3("mastishk::hpa", "stressor applied", "intensity", 0.5, "effective", m, "crh", 0.0);
+    assert_eq(_ev_is("mastishk::hpa: stressor applied intensity=0.5 effective=-0.5 crh=0"), 1, "three, a negative");
+    # circuit's `debug!(name = %pop.name, idx, excitatory = pop.excitatory, "population added")`.
+    var h[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&h, &b, _MSK_EV_CAP, "mastishk::circuit", "population added");
+    _msk_ev_s(e, "name", "PFC", 3);
+    _msk_ev_i(e, "idx", 2);
+    _msk_ev_b(e, "excitatory", 1);
+    _msk_debug(e);
+    var ctext = "mastishk::circuit: population added name=PFC idx=2 excitatory=true";
+    assert_eq(_ev_is(ctext), 1, "a text, an int, a bool");
+    # sleep's `trace!(from = ?self.stage, to = ?next, cycle = self.cycles_completed, "sleep stage transition")`.
+    var h2[24];
+    var b2[_MSK_EV_CAP];
+    var e2 = _msk_ev(&h2, &b2, _MSK_EV_CAP, "mastishk::sleep", "sleep stage transition");
+    _msk_ev_s(e2, "from", "NREM2", 5);
+    _msk_ev_s(e2, "to", "NREM3", 5);
+    _msk_ev_i(e2, "cycle", 1);
+    _msk_ev_b(e2, "rem", 0);
+    _msk_trace(e2);
+    assert_eq(_ev_is("mastishk::sleep: sleep stage transition from=NREM2 to=NREM3 cycle=1 rem=false"), 1,
+        "Debug names, an int, false");
+    # sleep's `debug!("sleep onset")`: no field.
+    var h3[24];
+    var b3[_MSK_EV_CAP];
+    _msk_debug(_msk_ev(&h3, &b3, _MSK_EV_CAP, "mastishk::sleep", "sleep onset"));
+    assert_eq(_ev_is("mastishk::sleep: sleep onset"), 1, "no field");
+    # A `%` text is Display of the String from_utf8_lossy makes of its bytes.
+    var h4[24];
+    var b4[_MSK_EV_CAP];
+    var e4 = _msk_ev(&h4, &b4, _MSK_EV_CAP, "mastishk::pharmacology", "drug administered");
+    _msk_ev_s(e4, "drug", "a\xFFb", 3);
+    _msk_ev_f(e4, "dose", 10.0);
+    _msk_debug(e4);
+    assert_eq(_ev_is("mastishk::pharmacology: drug administered drug=a\xEF\xBF\xBDb dose=10"), 1, "U+FFFD for 0xFF");
+    # The gates follow the level, and a filtered event builds nothing.
+    _msk_log_apply(LOG_INFO);
+    assert_eq(_msk_trace_on(), 0, "TRACE off at INFO");
+    assert_eq(_msk_debug_on(), 0, "DEBUG off at INFO");
+    var before = _ev_count;
+    assert_eq(gut_brain_event(0.5, 0.25), 0, "not built at INFO");
+    assert_eq(_ev_count, before, "nothing emitted");
+    _msk_log_apply(LOG_DEBUG);
+    assert_eq(_msk_debug_on(), 1, "DEBUG on at DEBUG");
+    assert_eq(_msk_trace_on(), 0, "TRACE still off");
+    _msk_log_apply(MSK_LOG_OFF);
+    assert_eq(_msk_debug_on(), 0, "off: DEBUG off");
+    _msk_debug(e4);
+    assert_eq(_ev_count, before, "and an event emitted anyway is dropped");
+    sakshi_clear_emit_hook();
+    _msk_log_apply(LOG_INFO);
+    return 0;
+}
+
+# The f64 with bits `b` (an untyped word into an f64 local keeps its bits).
+fn fb(b): f64 {
+    var x: f64 = b;
+    return x;
+}
+
+# The Display text of x, its length into *n.
+fn display_of(x: f64, n) {
+    var sb = str_builder_new();
+    _msk_fmt_f64_display(sb, x);
+    store64(n, load64(sb + 8));
+    return load64(sb);
+}
+
+# An event allocates nothing at any value: each field's Display form (up to 327 bytes, −5e-324's) fits an _MSK_EV_CAP
+# buffer whole, a caller's text past the buffer is cut at its end, and the failure texts do the same.
+fn extremes() {
+    test_group("logging: events at extreme values allocate nothing");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var tiny: f64 = fb(0x8000000000000001);   # −5e-324: 327 bytes in Display form
+    var huge: f64 = fb(0x7FEFFFFFFFFFFFFF);   # f64::MAX: 309 digits
+    var nt = 0;
+    var nh = 0;
+    var pt = display_of(tiny, &nt);
+    display_of(huge, &nh);
+    assert_eq(nt, 327, "−5e-324 is 327 bytes in Display form");
+    assert_eq(nh, 309, "f64::MAX is 309");
+    var used = alloc_used();
+    _msk_trace_f4("mastishk::hpa", "ticking HPA axis", "dt", tiny, "cortisol", huge, "crh", tiny,
+        "allostatic_load", huge);
+    assert_eq(alloc_used(), used, "four extreme fields: no heap byte");
+    # `mastishk::hpa: ticking HPA axis`, then ` key=value` four times
+    var want = 31 + 4 + nt + 10 + nh + 5 + nt + 17 + nh;
+    assert_eq(_ev_len, want, "the whole text, every digit");
+    assert_eq(memeq(&_ev_buf + 35, pt, nt), 1, "the first field's digits");
+    # A caller's text longer than the buffer (a drug's name) is cut at its end.
+    var long = alloc(3000);
+    memset(long, 109, 3000);
+    used = alloc_used();
+    var h2[24];
+    var b2[_MSK_EV_CAP];
+    var e2 = _msk_ev(&h2, &b2, _MSK_EV_CAP, "mastishk::pharmacology", "drug administered");
+    _msk_ev_s(e2, "drug", long, 3000);
+    _msk_ev_f(e2, "dose", huge);
+    _msk_debug(e2);
+    assert_eq(alloc_used(), used, "a 3,000-byte text: no heap byte");
+    assert_eq(_ev_len, _MSK_EV_CAP, "cut at the buffer's end");
+    # The failure texts: an extreme value, and a long reason.
+    used = alloc_used();
+    var code = _msk_fail_f(MSK_ERR_NEGATIVE_TIME_DELTA, tiny);
+    assert_eq(code, MSK_ERR_NEGATIVE_TIME_DELTA, "the code back");
+    assert_eq(_ev_len, 21 + nt, "`negative time delta: <v>` whole");
+    var code2 = _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, long, 3000);
+    assert_eq(code2, MSK_ERR_INVALID_CIRCUIT, "the code back");
+    assert_eq(alloc_used(), used, "the failure texts: no heap byte");
+    assert_eq(_ev_len, _MSK_EV_CAP, "a 3,000-byte reason cut at the buffer's end");
+    # A small buffer still holds what fits and nothing past it.
+    var h3[24];
+    var b3[32];
+    var e3 = _msk_ev(&h3, &b3, 32, "mastishk::gut_brain", "gut-brain tick");
+    _msk_ev_f(e3, "gut_5ht", huge);
+    _msk_trace(e3);
+    assert_eq(_ev_len, 32, "a 32-byte buffer: 32 bytes");
+    assert_eq(alloc_used(), used, "and no heap byte");
+    sakshi_clear_emit_hook();
+    _msk_log_apply(LOG_INFO);
+    return 0;
+}
+
+# Runs the logging suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    read_forms();
+    refused_forms();
+    level_of();
+    init();
+    events();
+    extremes();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

@@ -5,18 +5,143 @@
 # For sub-1us ops use batch_size >= 1000 to amortize clock_gettime overhead
 # (~240 ns per start/stop pair on x86_64 Linux). See lib/bench.cyr header for
 # the full overhead-vs-batching guidance.
+#
+# Each Rust criterion bench gets a twin here as its module lands (port plan §9). error.rs and logging.rs have none;
+# the M1 benches measure what every tick will pay: the dt check, an event's gate with the event filtered out, and the
+# event built and emitted (to a hook that drops it), plus MASTISHK_LOG's reader and the text writers.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/ucd.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
 
-# Runs the benches. Each Rust criterion bench gets a twin here as its module lands (port plan §9).
+# sakshi's emit hook for the built-event benches: drops the event.
+fn bench_drop(ts, level, category, msg, msg_len, extra) {
+    return 0;
+}
+
+# A tick-shaped event site: the gut-brain tick's trace, built only past its gate.
+fn bench_site(g: f64, v: f64): i64 {
+    if (_msk_trace_on() == 1) { _msk_trace_f2("mastishk::gut_brain", "gut-brain tick", "gut_5ht", g, "vagal", v); }
+    return 0;
+}
+
+var _bench_hdr[24];
+var _bench_buf[512];
+# "café 中\u{301}\u{ff9e}\u{a0}x😀": 12 characters in 22 bytes, printable, grapheme-extended and unprintable ones.
+var _bench_uni = "caf\xC3\xA9 \xE4\xB8\xAD\xCC\x81\xEF\xBE\x9E\xC2\xA0x\xF0\x9F\x98\x80";
+
+# Runs the benches.
 fn main(): i64 {
     alloc_init();
+    var n = 1000000;
     var b = bench_new("noop");
     bench_batch_start(b);
     var i = 0;
-    while (i < 1000000) { bench_noop(); i = i + 1; }
-    bench_batch_stop(b, 1000000);
+    while (i < n) {
+        bench_noop();
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    var dt: f64 = 0.016;
+    b = bench_new("error: _msk_validate_dt(0.016)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var t, v = _msk_validate_dt(dt);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    var g: f64 = 0.5;
+    var vt: f64 = 0.25;
+    _msk_log_apply(LOG_INFO);
+    b = bench_new("logging: a trace site, filtered out (INFO)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        bench_site(g, vt);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    sakshi_set_emit_hook(&bench_drop);
+    _msk_log_apply(LOG_TRACE);
+    var m = 100000;
+    b = bench_new("logging: a trace site, two f64 fields, built and emitted");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        bench_site(g, vt);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    sakshi_clear_emit_hook();
+    _msk_log_apply(LOG_INFO);
+
+    b = bench_new("logging: msk_log_parse(\"info,mastishk=debug\")");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var lp = msk_log_parse("info,mastishk=debug", 19);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    b = bench_new("error: _msk_debug_str(\"NREM3\")");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        _msk_debug_str(_msk_sb_on(&_bench_hdr, &_bench_buf, 512), "NREM3", 5);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    b = bench_new("error: _msk_debug_str, 12 chars of Unicode");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        _msk_debug_str(_msk_sb_on(&_bench_hdr, &_bench_buf, 512), _bench_uni, 22);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    b = bench_new("stdlib: unicode_category(U+4E2D), the lookup each non-ASCII char costs");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var gc = unicode_category(20013);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    var lv: f64 = 1.5;
+    var lo: f64 = 0.0;
+    var hi: f64 = 1.0;
+    b = bench_new("error: msk_error_display_level (serotonin = 1.5)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        msk_error_display_level(_msk_sb_on(&_bench_hdr, &_bench_buf, 512), "serotonin", 9, lv, lo, hi);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
     bench_report(b);
     return 0;
 }

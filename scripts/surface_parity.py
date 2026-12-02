@@ -30,10 +30,9 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
-PORTED = ["error"]
+PORTED = ["error", "logging"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "logging": "M1",
     "neurotransmitter": "M2a", "receptor": "M2a", "pharmacology": "M2b",
     "hpa": "M3", "chronobiology": "M3", "sleep": "M3", "inflammation": "M3", "gut_brain": "M3", "autonomic": "M3",
     "regions": "M4", "dmn": "M4", "eeg": "M4", "circuit": "M4",
@@ -74,8 +73,9 @@ def upper_snake(name):
 
 def rust_source(module):
     src = (root / f"rust-old/src/{module}.rs").read_text()
-    cut = src.find("#[cfg(test)]")
-    return src if cut < 0 else src[:cut]
+    # The top-level `#[cfg(test)]` (column 0): pharmacology.rs has an indented one on a helper at line 292.
+    cut = src.find("\n#[cfg(test)]")
+    return src if cut < 0 else src[: cut + 1]
 
 
 def rust_items(module):

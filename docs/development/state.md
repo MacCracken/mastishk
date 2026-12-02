@@ -21,8 +21,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M0 part 3b: probes P6, P7, P8, P9 and P11, the upstream drafts | done 2026-12-02 |
 | **M0** | **done 2026-12-02** |
 | M1 part 1: error, its rows and tests, surface parity, the Rust-test ledger | done 2026-12-02 |
-| M1 part 2: logging, `MASTISHK_LOG` | next |
-| M1 part 3: `src/json.cyr` | — |
+| M1 part 2: logging, `MASTISHK_LOG`, fuzz, the M1 benches | done 2026-12-02 |
+| M1 part 3: `src/json.cyr` | next |
 | M2–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -144,6 +144,24 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   (`docs/development/rust-test-ledger.md`) run in the gates.
 - **Gates:** `scripts/gates.sh` exits 0 in 122 s. All 6,532 rows are ok on ELF, `--bounds`, PE and aarch64, with one parity summary across them. Surface parity and the Rust-test ledger run in the gates and pass. `cyrius audit` caught an undocumented `main` in `tests/error.tcyr` on the first run, fixed
 
+**M1 part 2, 2026-12-02:**
+- **`src/logging.cyr`:**
+  - `msk_log_init` and `msk_log_init_with_level` read `MASTISHK_LOG` (rasayan's grammar, mastishk's name; ADR 002
+    row 8);
+  - the event helpers for 1.3.0's 39 `trace!` and 25 `debug!` sites. A site tests its level first, 5 ns filtered
+    out, and builds its event on the stack.
+- **Rows:** logging has 196, all ok. `logging_xcheck.py` compares the forms with Rust's own filter through rasayan
+  2.0.1's frozen measurement: 98 read and identical, 37 refused with Rust's level anyway, 61 refused where Rust's
+  differs (port-parity §4.2).
+- **Tests:** `tests/logging.tcyr`, 108 assertions; logging.rs has no Rust test.
+- **Fuzz:** `tests/mastishk.fcyr` runs 50,000 inputs through `MASTISHK_LOG` and the text writers.
+- **Benches:** `tests/mastishk.bcyr` covers the dt check, event sites, the env reader and the text writers.
+- **Performance:** `_msk_debug_str` makes one category lookup a char (7.96 → 6.20 µs for 12 chars). The stdlib's
+  `unicode_category` costs 1.03 µs a lookup; that is in the upstream draft.
+- **Fixed:** `surface_parity.py` would have missed 14 of pharmacology's 48 public items, because it cut at an inner
+  `#[cfg(test)]`.
+- **Gates:** `scripts/gates.sh` exits 0 in 144 s. All 6,728 rows are ok on ELF, `--bounds`, PE and aarch64, with one parity summary across them. The logging cross-check, fuzz, benches, surface parity (error 9 of 9, logging 2 of 2) and the ledger all pass
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -156,12 +174,13 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/constants.cyr` and `src/ucd.cyr` are generated;
   - `src/crmath*.cyr` is vendored from kimiya, and `src/fmtf.cyr` from impetus;
   - `src/mathx.cyr` holds the helpers;
-  - `src/error.cyr` is the first ported spec module.
+  - `src/error.cyr` and `src/logging.cyr` are the ported spec modules.
 
 ## Tests
 
-- **Parity corpus:** 6,532 golden rows (constants 53, math 5,823, error 656), all ok on three targets.
-- **Suites:** `tests/error.tcyr` 76 assertions; the smoke suite 2.
+- **Parity corpus:** 6,728 golden rows (constants 53, math 5,823, error 656, logging 196), all ok on three targets.
+- **Suites:** `tests/error.tcyr` 76 assertions, `tests/logging.tcyr` 108; the smoke suite 2.
+- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers). **Benches:** 9 in `tests/mastishk.bcyr`.
 - **Rust test ledger:** 7 of 325 (289 unit, 36 integration): error.rs's 3 and tests/integration.rs's 4
   error-Display tests. None is due unported.
 
@@ -179,10 +198,8 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M1, Foundation (port plan §7), parts 2 and 3:
-- part 2: the logging helpers on sakshi (`_msk_trace` / `_msk_debug` / `_msk_warn`), `MASTISHK_LOG`, and logging.rs's
-  surface and tests;
-- part 3: `src/json.cyr`'s writers and readers on `fmtf.cyr` and bayan. Its writers must not abort, and fmtf's
+M1, Foundation (port plan §7), part 3:
+- `src/json.cyr`'s writers and readers on `fmtf.cyr` and bayan. Its writers must not abort, and fmtf's
   `str_builder_putc` aborts the process when a grow is refused, so the writers' growth policy is part 3's first
   decision.
 
