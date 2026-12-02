@@ -315,3 +315,50 @@ def positional_literal(x):
     if bits(float(lit)) != bits(x):
         raise ValueError(f"{lit} does not round-trip")
     return lit
+
+
+def display_digits(x):
+    """shortest(), with an exact tie rounded up (in magnitude), as core's Display rounds it."""
+    from fractions import Fraction
+    d, k = shortest(x)
+    q = k - len(d) + 1  # the unit of the last digit is 10^q
+    X = abs(Fraction(x))
+    c = Fraction(int(d)) * Fraction(10) ** q
+    half = Fraction(1, 2) * Fraction(10) ** q
+    if X - c == -half or X - c == half:
+        other = 2 * X - c
+        if other > c and float(other) == abs(x):
+            up = int(d) + 1
+            s = str(up)
+            if len(s) > len(d):
+                return s.rstrip("0"), k + 1
+            return s.rstrip("0"), k
+    return d, k
+
+
+def json_f64(x):
+    """serde_json 1.0.154's text of an f64 (zmij: the shortest digits, ties to even, as Python's repr): positional
+    while the decimal exponent is in −5..=15, with `.0` on an integer; otherwise `d.ddde±x`; `null` for NaN and ±∞."""
+    if math.isnan(x) or math.isinf(x):
+        return "null"
+    sign = "-" if math.copysign(1.0, x) < 0 else ""
+    if x == 0:
+        return sign + "0.0"
+    d, k = shortest(x)
+    if -5 <= k <= 15:
+        return sign + positional(d, k, True)
+    mant = d[0] + ("." + d[1:] if len(d) > 1 else "")
+    return f"{sign}{mant}e{'+' if k > 0 else '-'}{abs(k)}"
+
+
+def display_f64(x):
+    """Rust's `{}` of an f64: always positional, no `.0`; NaN, inf, -inf; an exact tie rounds up."""
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "inf" if x > 0 else "-inf"
+    sign = "-" if math.copysign(1.0, x) < 0 else ""
+    if x == 0:
+        return sign + "0"
+    d, k = display_digits(x)
+    return sign + positional(d, k, False)

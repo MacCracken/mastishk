@@ -62,12 +62,54 @@ inputs f64.
   - Rust's results are not reproduced bit for bit; class F makes the size of each difference visible instead.
 - **Neutral**
   - bhava stays on Rust 1.3.x until it ports, and keeps the stall. Whether to ship a Rust 1.3.1 that widens only the
-    slow accumulators is the maintainer's call (D14).
+    slow accumulators is the maintainer's call (D14). Probe P6 below gives its scope: the 17 statements that stall or
+    bias at 60 fps, the PK clock and the circadian clock among them.
 
-## Probe P6 (M0 part 3): every slow accumulator and decay
+## Probe P6 (M0 part 3b, 2026-12-02): every dt-driven process
 
-Each slow accumulator and decay in the library is measured at `dt` 1/60, 1/30, 0.1 and 1 s. The table is appended
-here when the probe runs. Any discrete flip class F finds is also explained here.
+`scripts/probes/p6_f32_stall.py` models every dt-driven update statement of the spec twice, in the source's operation
+order: as 1.3.0's f32 (every operation rounded to binary32, `expf` / `logf` correctly rounded binary32) and exactly
+(binary64, MPFR). It does this at `dt` 1/60, 1/30, 0.1 and 1 s.
+- **Coverage:** 123 statements, measured as 166 processes (receptor availability over 11 parameter sets and three
+  occupancy regimes, the 12 transmitter levels). It proves its own list complete: every `exp` site, every line of dt
+  arithmetic and every smoothing-factor use (179 lines) is claimed by a process or one of 15 stated exclusions.
+- **Self-check:** it reproduces the table above exactly before measuring anything else. It runs in the probe gate.
+- **What counts:** a stall is a state that freezes, or a dead band over at least 1% of its range.
+
+| Per update statement | 60 fps | 30 fps | 10 Hz | 1 Hz |
+|---|---|---|---|---|
+| stall | 9 | 7 | 6 | 1 |
+| bias ≥ 1%, no stall | 8 | 9 | 6 | 5 |
+| within 0.1% | 97 | 101 | 106 | 113 |
+
+Everything with a time constant up to about half an hour stays within 0.42% at every `dt`. The slow processes fail:
+
+| Process | τ | 60 fps | Wrong from |
+|---|---|---|---|
+| receptor availability (all 19 subtypes, every regime) | 2–14 d | **stalls**: 45–100% of its range frozen; at 1 Hz, dead bands of 0.01–0.08 and biases of −28% to +66% | every rate |
+| allostatic accumulation | 1.0 in 10 d | **stops at 0.5** (1.0 at 30 fps, 2.0 at 10 Hz), so `is_chronic` can never become true at 60 fps; +3% at 1 Hz | every rate |
+| allostatic recovery | 30 d | **stops above 0.125**; +24% at 1 Hz | every rate |
+| sensitization | 4 d | **frozen over its whole range**; +55% at 30 fps | every rate |
+| the PK clock (`time_since_admin`) | — | **stops at 2¹⁹ s (6.07 d)**, at 12.1 d at 30 fps and 24.3 d at 10 Hz. Drugs that outlast it are never cleared: fluoxetine's plasma level freezes at 0.449 | 0.1 s |
+| adenosine, Process S rise | 18.2 h | **stops 0.12 short** of its target | 0.1 s |
+| sleep debt, awake | 1 h per 8 h | **stops at 16 h**; +65% at 30 fps | every rate |
+| sleep debt, asleep | 1 h per 4 h | +65% | every rate |
+| the circadian clock (`phase_hours`) | 24 h | **18% slow from 16 to 24 h: a simulated day lasts 25.4 h** | 0.1 s |
+| microglial activation | 12 h | −23% | 0.1 s |
+| gut-driven microglia | 40 h | +29%, stops short | 0.1 s |
+
+"Every rate" means the process is wrong at 1 s too. Sub-stepping caps a brain step at 1 s, so these are wrong at every
+brain tick rate, not only at frame rates.
+
+Two round trips drift in f32 rather than stalling: pharmacology's `clearance_rate *= mult`, undone by `/= mult` on
+the next tick, and the 5-HT synthesis modulation. Each drifts by up to about 2e-4 relative over 20,000 ticks. They are
+a class-F watch item.
+
+The full matrix is the probe's output (`python3 -I -B scripts/probes/p6_f32_stall.py`; `--all` adds every row). The
+port (f64) has none of these: at 2⁻⁵³ resolution, the per-tick increments of the slowest processes are ~10⁸ times
+larger than half an ulp of their state.
+
+No discrete flip is listed yet. Class F rows arrive with each module, and every flip they find is explained here.
 
 ## Alternatives considered
 

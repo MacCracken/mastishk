@@ -34,7 +34,8 @@ jobs:
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
-        run: cyrius deps --locked
+        # --features biochemistry: rasayan 2.0.1 (port plan D5) is locked and vendored too.
+        run: cyrius deps --locked --features biochemistry
 
       - name: Reference corpus
         # The golden corpus is generated, never committed (port plan D2): regenerate it, prove it matches the

@@ -16,6 +16,8 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   2.0.1 behind `biochemistry`), a scaffold entry point with test, bench and fuzz stubs, and Cyrius CI and release
   workflows. `CLAUDE.md` now carries the Cyrius rules.
 
+- **`[deps]`** gains `sakshi`, `log` and `bayan` (M0 part 3b). Dependencies resolve with
+  `cyrius deps --features biochemistry`, which locks and vendors rasayan 2.0.1.
 ### Added
 - **docs/adr/** — ADR 001 (the port, with decisions D1–D14), 002 (API divergences), 003 (correct rounding),
   004 (JSON and Debug) and 005 (f64 everywhere).
@@ -42,6 +44,15 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   - P10: f64 hygiene.
 
   P1, P3 and P4 are checked against Python references on three targets.
+- **Probes P6–P9 and P11** (M0 part 3b):
+  - P6: the f32 stall table of every dt-driven statement, in ADR 005;
+  - P7: sakshi's cost;
+  - P8: JSON;
+  - P9: rasayan 2.0.1 as the optional dependency;
+  - P11: correct rounding's cost.
+- **`src/fmtf.cyr`** — serde_json's and Rust's Display f64 text, vendored from impetus by `scripts/vendor_fmtf.py`.
+- **`docs/development/issues/`** — three upstream addenda, drafted for the maintainer.
+
 
 ## [1.3.0] - 2026-12-01
 

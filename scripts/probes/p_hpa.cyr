@@ -1,0 +1,133 @@
+# p_hpa.cyr — a transcription of mastishk 1.3.0's `HpaState::tick` (rust-old/src/hpa.rs) in f64 (D1), for the cost
+# probes (P7, P11): four exp calls and about 30 flops. A timing stand-in only: the module, with its rows, is ported at
+# M3. Validation, the dt = 0 return and the trace event are left out. Needs src/crmath*.cyr and src/mathx.cyr.
+
+struct PhKin {
+    crh_clearance_tau_s: f64;
+    crh_feedback_tau_s: f64;
+    acth_tau_s: f64;
+    cortisol_half_life_s: f64;
+    adrenal_gain: f64;
+    adrenal_half_saturation: f64;
+    pituitary_feedback: f64;
+    allostatic_days_to_chronic: f64;
+    allostatic_recovery_days: f64;
+    sensitization_tau_days: f64;
+}
+
+struct PhHpa {
+    crh: f64;
+    acth: f64;
+    cortisol: f64;
+    cortisol_baseline: f64;
+    allostatic_load: f64;
+    feedback_gain: f64;
+    sensitization: f64;
+    kinetics: PhKin;
+}
+
+# hpa.rs `rate`: 1/τ, or +∞ for τ <= 0.
+#must_use
+fn ph_rate(tau: f64): f64 {
+    if (tau > 0.0) {
+        var r: f64 = 1.0 / tau;
+        return r;
+    }
+    var inf: f64 = 0x7FF0000000000000;
+    return inf;
+}
+
+# hpa.rs `decay`: e^(−dt/τ), 1 for dt <= 0, 0 for τ <= 0 or NaN.
+#must_use
+fn ph_decay(dt: f64, tau: f64): f64 {
+    if (dt <= 0.0) { return 1.0; }
+    if (tau > 0.0) {
+        var a: f64 = 0.0 - dt;
+        var q: f64 = a / tau;
+        var e: f64 = _msk_km_cr_exp(q);
+        return e;
+    }
+    return 0.0;
+}
+
+# hpa.rs `per_second`.
+#must_use
+fn ph_per_second(d: f64): f64 {
+    if (_msk_is_finite(d) == 1 && d > 0.0) {
+        var r: f64 = 1.0 / d;
+        return r;
+    }
+    return 0.0;
+}
+
+# HpaState::tick's arithmetic (validation, the dt = 0 return and the trace event left out), in f64.
+fn ph_hpa_tick(h: *PhHpa, dt: f64): i64 {
+    var drive: f64 = h.cortisol * h.feedback_gain;
+    var feedback_rate: f64 = 0.0;
+    if (drive > 0.0) {
+        var fr: f64 = ph_rate(h.kinetics.crh_feedback_tau_s);
+        feedback_rate = drive * fr;
+    }
+    var cr: f64 = ph_rate(h.kinetics.crh_clearance_tau_s);
+    var crh_rate: f64 = cr + feedback_rate;
+    var ncr: f64 = -crh_rate;
+    var ex: f64 = ncr * dt;
+    var e1: f64 = _msk_km_cr_exp(ex);
+    var c1: f64 = h.crh * e1;
+    var crh: f64 = _msk_clamp(c1, 0.0, 1.0);
+    h.crh = crh;
+    var dc: f64 = h.cortisol - h.cortisol_baseline;
+    var excess: f64 = _msk_max(dc, 0.0);
+    var c167: f64 = h.crh * 1.67;
+    var at0: f64 = _msk_min(c167, 1.0);
+    var pf: f64 = h.kinetics.pituitary_feedback * excess;
+    var den: f64 = 1.0 + pf;
+    var acth_target: f64 = at0 / den;
+    var acth_keep: f64 = ph_decay(dt, h.kinetics.acth_tau_s);
+    var a1: f64 = h.acth - acth_target;
+    var a2: f64 = a1 * acth_keep;
+    var a3: f64 = acth_target + a2;
+    var acth: f64 = _msk_clamp(a3, 0.0, 1.0);
+    h.acth = acth;
+    var half_sat: f64 = _msk_max(h.kinetics.adrenal_half_saturation, 0.00000011920928955078125);
+    var sden: f64 = h.acth + half_sat;
+    var secretion: f64 = h.acth / sden;
+    var g: f64 = h.kinetics.adrenal_gain * secretion;
+    var cort_target: f64 = h.cortisol_baseline + g;
+    var ctau: f64 = h.kinetics.cortisol_half_life_s / 0.6931471805599453;
+    var cort_keep: f64 = ph_decay(dt, ctau);
+    var k1: f64 = h.cortisol - cort_target;
+    var k2: f64 = k1 * cort_keep;
+    var k3: f64 = cort_target + k2;
+    var cort: f64 = _msk_clamp(k3, 0.0, 1.0);
+    h.cortisol = cort;
+    var hi: f64 = h.cortisol_baseline + 0.1;
+    if (h.cortisol > hi) {
+        var d1: f64 = 0.5 * h.kinetics.allostatic_days_to_chronic;
+        var d2: f64 = d1 * 86400.0;
+        var rate_a: f64 = ph_per_second(d2);
+        var ex2: f64 = h.cortisol - h.cortisol_baseline;
+        var inc0: f64 = ex2 * rate_a;
+        var inc: f64 = inc0 * dt;
+        h.allostatic_load = h.allostatic_load + inc;
+    }
+    var lo: f64 = h.cortisol_baseline + 0.05;
+    if (h.cortisol < lo) {
+        var r1: f64 = h.kinetics.allostatic_recovery_days * 86400.0;
+        var rate_r: f64 = ph_per_second(r1);
+        var dec: f64 = rate_r * dt;
+        var al: f64 = h.allostatic_load - dec;
+        var al2: f64 = _msk_max(al, 0.0);
+        h.allostatic_load = al2;
+    }
+    var st0: f64 = h.allostatic_load / 3.0;
+    var sens_target: f64 = _msk_min(st0, 1.0);
+    var stau: f64 = h.kinetics.sensitization_tau_days * 86400.0;
+    var sens_keep: f64 = ph_decay(dt, stau);
+    var s1: f64 = h.sensitization - sens_target;
+    var s2: f64 = s1 * sens_keep;
+    var s3: f64 = sens_target + s2;
+    var sens: f64 = _msk_clamp(s3, 0.0, 1.0);
+    h.sensitization = sens;
+    return 0;
+}

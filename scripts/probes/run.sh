@@ -13,7 +13,14 @@
 # - p3 (the spike heap) must give its reference's trace (scripts/probes/p3_spike_heap.py) on four traces and a
 #   10^6-operation one on ELF, and one trace on aarch64 and PE.
 # - p2 (BrainState's shape) checks its own claims and exits 1 if one fails (ELF and aarch64).
-# - --gate leaves out the pure measurements (p0, p10's run, p2's timings print but are not gated).
+# - p8 (JSON) must find fmtf's serde_json and Display forms identical to scripts/probes/p8_json.py's on every double, and
+#   bayan's reads of every 1.x f32 text exact, as a number and through a document's value tree (ELF, aarch64, PE).
+# - p9 (rasayan 2.0.1, `cyrius deps --features biochemistry`) must build warning-free beside mastishk's modules and give
+#   the same bits on ELF, aarch64 and PE; scripts/probes/p9_names.py finds no shared top-level name.
+# - p7 (sakshi's cost) and p11 (correct rounding's cost) are measurements: they build in --gate and run outside it.
+# - p6 (the f32 stall table, Python only) must find its process list complete against rust-old/src and reproduce port
+#   plan §3.2; its table is ADR 005's.
+# - --gate leaves out the pure measurements (p0, p7, p10's run, p11; p2's timings print but are not gated).
 # Everything is written under build/probes/ (gitignored), never /tmp.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -28,10 +35,21 @@ FAILED=()
 python3 -I -B scripts/probes/p2_layout.py "$OUT/p2_layout.cyr" || FAILED+=("p2_layout.py")
 python3 -I -B scripts/probes/p1_substeps.py > "$OUT/p1.ref" || FAILED+=("reference p1")
 python3 -I -B scripts/probes/p4_solve.py > "$OUT/p4.ref" || FAILED+=("reference p4")
+python3 -I -B scripts/probes/p8_json.py "$OUT/p8" || FAILED+=("inputs p8")
+# p6 (Python only): 1.3.0's f32 against the exact rates for every dt-driven statement. It proves its process list
+# complete against rust-old/src and reproduces port plan §3.2 first, and exits 1 if either fails.
+if python3 -I -B scripts/probes/p6_f32_stall.py > "$OUT/p6.out" 2>&1; then
+    echo "probe p6: $(sed -n 3p "$OUT/p6.out" | cut -c1-110)…"
+else
+    tail -5 "$OUT/p6.out"
+    FAILED+=("probe p6")
+fi
+python3 -I -B scripts/probes/p9_names.py || FAILED+=("p9: a name of rasayan's bundle collides with mastishk's")
 echo "references: p1 $(wc -l < "$OUT/p1.ref") lines, p4 $(wc -l < "$OUT/p4.ref") lines"
 
 # Every probe builds; only p10 warns, and exactly as often as it has diagnosed traps.
-for p in p0_math p1_substeps p2_layout p3_spike_heap p4_solve p10_f64_hygiene; do
+for p in p0_math p1_substeps p2_layout p3_spike_heap p4_solve p7_log_cost p8_json p9_rasayan p10_f64_hygiene \
+    p11_cost; do
     if ! cyrius build "scripts/probes/$p.cyr" "$OUT/$p" > "$OUT/$p.build" 2>&1; then
         FAILED+=("build $p")
         grep -vE '^note' "$OUT/$p.build" | head -5
@@ -66,10 +84,10 @@ against() {
 }
 
 # Cross-builds for the two other targets.
-for p in p1_substeps p3_spike_heap p4_solve p2_layout; do
+for p in p1_substeps p3_spike_heap p4_solve p2_layout p8_json p9_rasayan; do
     cyrius build --aarch64 "scripts/probes/$p.cyr" "$OUT/$p-a64" > "$OUT/$p-a64.build" 2>&1 || FAILED+=("build $p --aarch64")
 done
-for p in p1_substeps p3_spike_heap p4_solve; do
+for p in p1_substeps p3_spike_heap p4_solve p8_json p9_rasayan; do
     cyrius build --win "scripts/probes/$p.cyr" "$OUT/$p.exe" > "$OUT/$p-pe.build" 2>&1 || FAILED+=("build $p --win")
 done
 
@@ -106,12 +124,38 @@ for t in elf aarch64; do
     fi
 done
 
+# p8: its own checks, on three targets (it reads build/probes/p8/).
+for t in elf aarch64 pe; do
+    case "$t" in
+        elf) "./$OUT/p8_json" > "$OUT/p8-$t.out" 2>&1 ;;
+        aarch64) qemu-aarch64 "./$OUT/p8_json-a64" > "$OUT/p8-$t.out" 2>&1 ;;
+        pe) env WINEDEBUG=-all wine "./$OUT/p8_json.exe" > "$OUT/p8-$t.out" 2>&1 ;;
+    esac
+    rc=$?
+    if [ "$rc" -eq 0 ] && grep -q '^p8: differences 0' "$OUT/p8-$t.out"; then
+        echo "probe p8-$t: $(grep -E '^p8: (doubles|1.x f32 texts)' "$OUT/p8-$t.out" | tr '\n' ' ')0 differences"
+    else
+        grep '^p8:' "$OUT/p8-$t.out" | sed "s/^/  [$t] /"
+        FAILED+=("probe p8 on $t")
+    fi
+done
+
+# p9: the same bits on three targets.
+"./$OUT/p9_rasayan" > "$OUT/p9.ref" 2>&1 || FAILED+=("probe p9 on elf")
+echo "probe p9-elf: $(wc -l < "$OUT/p9.ref") lines (the eight bridges twice, and a mastishk primitive)"
+against "p9-aarch64" "$OUT/p9.ref" qemu-aarch64 "./$OUT/p9_rasayan-a64"
+against "p9-pe" "$OUT/p9.ref" env WINEDEBUG=-all wine "./$OUT/p9_rasayan.exe"
+
 # The measurements, outside --gate.
 if [ "$GATE" -eq 0 ]; then
     echo "=== p0 (the math check)"
     "./$OUT/p0_math" | tail -12
     echo "=== p10 (the f64 traps)"
     "./$OUT/p10_f64_hygiene" | tail -6
+    echo "=== p7 (sakshi's cost around the HPA tick)"
+    "./$OUT/p7_log_cost" | grep -E ' avg|ring'
+    echo "=== p11 (correct rounding's cost)"
+    "./$OUT/p11_cost" | grep -E ' avg'
 fi
 
 if [ "${#FAILED[@]}" -gt 0 ]; then

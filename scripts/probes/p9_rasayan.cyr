@@ -1,0 +1,59 @@
+# Probe 9 (port plan §5 step 9, D5): rasayan 2.0.1 as mastishk's optional `[deps.rasayan]`. `cyrius deps --features
+# biochemistry` resolves it at its tag (commit-pinned in cyrius.lock) and vendors dist/rasayan.cyr as lib/rasayan.cyr.
+# This probe compiles mastishk's [lib] modules and rasayan's bundle into one program, as [lib.biochemistry] will (M7),
+# and calls the eight bridges src/biochemistry.cyr will call, on fixed inputs. run.sh requires the build to be
+# warning-free and the output identical on x86_64 ELF, aarch64 and PE; scripts/probes/p9_names.py checks that no
+# top-level name of rasayan's bundle collides with one of mastishk's (Cyrius keeps the last of two silently).
+#
+#   cyrius deps --features biochemistry
+#   cyrius build scripts/probes/p9_rasayan.cyr build/probes/p9 && ./build/probes/p9
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "lib/rasayan.cyr"
+include "scripts/probes/p_common.cyr"
+
+# One line: `<label> <result>`.
+fn p9_line(label, x: f64): i64 {
+    pc_s(label);
+    pc_c(32);
+    pc_f(x);
+    pc_c(10);
+    return 0;
+}
+
+# The eight bridges (rust-old/src/biochemistry.rs's calls), at a resting and a stressed set of inputs, plus one
+# mastishk primitive in the same program.
+fn main(): i64 {
+    alloc_init();
+    if (pc_init(65536) != 0) { return 3; }
+    var k = 0;
+    while (k < 2) {
+        var trp: f64 = 0.5;
+        var act: f64 = 1.0;
+        var clear: f64 = 0.1;
+        if (k == 1) {
+            trp = 0.2;
+            act = 0.6;
+            clear = 0.02;
+        }
+        p9_line("serotonin_synthesis_rate", ry_serotonin_synthesis_rate(trp, act));
+        p9_line("dopamine_level", ry_dopamine_level(trp, act, clear));
+        p9_line("norepinephrine_level", ry_norepinephrine_level(trp, act, clear));
+        p9_line("gaba_glutamate_ratio", ry_gaba_glutamate_ratio(trp, act));
+        p9_line("acetylcholine_level", ry_acetylcholine_level(trp, act, clear));
+        p9_line("endorphin_level", ry_endorphin_level(act, clear));
+        p9_line("cortisol_from_hpa", ry_cortisol_from_hpa(trp, act, clear));
+        p9_line("melatonin_from_serotonin", ry_melatonin_from_serotonin(trp, act, clear));
+        k = k + 1;
+    }
+    var e: f64 = -0.016;
+    p9_line("mastishk exp(-0.016)", _msk_km_cr_exp(e));
+    pc_flush();
+    return 0;
+}
+
+var p9_rc = main();
+sys_exit_group(p9_rc);

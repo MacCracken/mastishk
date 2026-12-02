@@ -18,8 +18,10 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M0 part 1: steps 0–3 (freeze checks, scaffold, repairs, ADRs, manifest) | done 2026-12-02 |
 | M0 part 2: steps 4–7 (math check, reference tooling, data generation, parity harness) | done 2026-12-02 |
 | M0 part 3a: `scripts/gates.sh`, `cr_verify.py`, probes P1–P4 and P10 | done 2026-12-02 |
-| M0 part 3b: probes P6, P7, P8, P9 and P11, the upstream drafts | next |
-| M1–M8 | — |
+| M0 part 3b: probes P6, P7, P8, P9 and P11, the upstream drafts | done 2026-12-02 |
+| **M0** | **done 2026-12-02** |
+| M1 Foundation | next |
+| M2–M8 | — |
 
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
@@ -97,6 +99,33 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
     Struct assignment is 72× faster than `memcpy`;
   - **P10**: rasayan's 8 diagnostics, and `%` on f64 has none.
 
+**M0 part 3b, 2026-12-02:**
+- **P6** (Python only), the f32 stall table, in ADR 005:
+  - 123 dt-driven statements, as 166 processes, with the list proved complete against the spec;
+  - at 60 fps, 9 statements stall and 8 bias by at least 1%; 6 are wrong even at 1 s, and so at every tick rate;
+  - new findings: the PK clock stops at 6.07 d at 60 fps, so a long-lived drug is never cleared; the circadian clock
+    runs 18% slow from 16 to 24 h; receptor availability freezes over most of its range.
+- **P7:** a raw sakshi span costs +170–210 ns on a ~360 ns tick even when filtered out; a gated span costs +3–13 ns.
+  D10 holds.
+- **P8:**
+  - `src/fmtf.cyr` is vendored from impetus (`scripts/vendor_fmtf.py`), identical to ushma's copy;
+  - it writes serde_json's f64 text and Rust's Display text byte for byte on 22,241 doubles;
+  - bayan reads 12,444 1.x f32 texts to the nearest f64, as numbers and through a document's tree;
+  - the result is identical on three targets.
+- **P9:**
+  - `cyrius deps --features biochemistry` locks rasayan 2.0.1 (`f04fea2`) and vendors `lib/rasayan.cyr`;
+  - no name collides (1,442 against 167);
+  - the eight bridges give identical bits on three targets;
+  - the project now resolves with the feature everywhere: CLAUDE.md, CI and the gates.
+- **P11:** correctly rounded `exp` costs 51 ns and `pow` 146 ns. The transcribed HPA tick runs at about 340 ns against
+  Rust's 29.2 ns, so the plan's estimate is revised to 3–12×. The bit-identical exp cache and hand-inlined helpers are
+  the remedies, measured at their milestones.
+- **`[deps]`** gained `sakshi`, `log` and `bayan`.
+- **P5** moved to M5 and M6.
+- **Upstream:** three addenda are drafted in `docs/development/issues/` (field-store-of-call, `memcpy`, sakshi's
+  ungated spans), for the maintainer to file.
+- **Gates:** `scripts/gates.sh` exits 0 in 220 s, with all eleven probes in its gate.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -116,9 +145,10 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 
 ## Dependencies
 
-- **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math.
+- **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math, sakshi, log, bayan.
 - **test stdlib**: assert, bench, overflow.
-- **optional**: rasayan 2.0.1 (`biochemistry`).
+- **optional**: rasayan 2.0.1 (`biochemistry`), commit-pinned at `f04fea2`; resolve with
+  `cyrius deps --features biochemistry`.
 
 ## Consumers
 
@@ -126,13 +156,10 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M0 part 3b:
-- **P6**, the f32 stall table for every slow process (ADR 005);
-- **P7**, sakshi's event and span cost;
-- **P8**, JSON: serde_json's f64 text with the vendored `fmtf.cyr`, and 1.x documents read;
-- **P9**, rasayan 2.0.1 as `[deps.rasayan]`;
-- **P11**, the correctly rounded primitives' cost and an HPA-shaped tick estimate;
-- the upstream drafts.
+M1, Foundation (port plan §7):
+- `src/error.cyr`, with the `MSK_ERR_*` codes and `validate_dt`;
+- the logging helpers on sakshi, with `MASTISHK_LOG`;
+- `src/json.cyr`'s writers and readers on `fmtf.cyr` and bayan;
+- the `msk_` surface-parity and Rust-test-ledger scripts.
 
-**P5**, the 10⁶-tick soaks, moves to M5 and M6, where the spiking network and BrainState exist, as rasayan's probe 5
-moved to M5.
+**P5**, the 10⁶-tick soaks, runs at M5b and M6.

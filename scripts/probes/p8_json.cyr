@@ -1,0 +1,192 @@
+# Probe 8 (port plan §5 step 9, D6, ADR 004): JSON text for 2.0, and 1.x documents read. The inputs and expected
+# values come from scripts/probes/p8_json.py (into build/probes/p8/):
+# - floats.tsv: src/fmtf.cyr's serde_json form and Display form against serde_json 1.0.154's and Rust's text, byte for
+#   byte (2.0's writers);
+# - f32text.tsv: bayan_f64_parse of each 1.x f32 text (positional and exponent forms) against the nearest f64 of the
+#   text (ADR 002 row 11);
+# - doc.json: one array of those texts through bayan's value tree (bayan_json_v_parse_buf), each element's float
+#   against the same bits.
+# Prints a summary line per check, and exits 1 when any differs.
+#
+#   python3 -I -B scripts/probes/p8_json.py build/probes/p8
+#   cyrius build scripts/probes/p8_json.cyr build/probes/p8_json && ./build/probes/p8_json
+
+include "src/fmtf.cyr"
+
+var P8_BUF = 0;
+var P8_LEN = 0;
+var P8_AT = 0;
+
+# Reads a whole input file; 0 if it can't be read.
+fn p8_open(path): i64 {
+    var lenw[8];
+    var b = file_read_whole(path, &lenw);
+    if (b == 0) { return 0; }
+    P8_BUF = b;
+    P8_LEN = load64(&lenw);
+    P8_AT = 0;
+    return 1;
+}
+
+# The next tab- or newline-ended field's offset, its length in *lenp; -1 at the end.
+fn p8_field(lenp): i64 {
+    if (P8_AT >= P8_LEN) { return 0 - 1; }
+    var s = P8_AT;
+    while (P8_AT < P8_LEN) {
+        var c = load8(P8_BUF + P8_AT);
+        if (c == 9 || c == 10) { break; }
+        P8_AT = P8_AT + 1;
+    }
+    store64(lenp, P8_AT - s);
+    P8_AT = P8_AT + 1;
+    return s;
+}
+
+# A hex digit's value.
+#must_use
+fn p8_hexd(c): i64 {
+    if (c >= 97) { return c - 87; }
+    return c - 48;
+}
+
+# 16 hex digits at p as a word.
+#must_use
+fn p8_hex(p): i64 {
+    var b = 0;
+    var k = 0;
+    while (k < 16) {
+        b = (b << 4) | p8_hexd(load8(p + k));
+        k = k + 1;
+    }
+    return b;
+}
+
+# Prints `label n`.
+fn p8_say(label, n): i64 {
+    print(label, strlen(label));
+    fmt_int(n);
+    println("");
+    return 0;
+}
+
+# fmtf's two forms against floats.tsv; returns the number of differences.
+fn p8_floats(): i64 {
+    if (p8_open("build/probes/p8/floats.tsv") == 0) {
+        println("p8: no build/probes/p8/floats.tsv");
+        return 1;
+    }
+    var n = 0;
+    var json_ne = 0;
+    var disp_ne = 0;
+    var bl[8];
+    var jl[8];
+    var dl[8];
+    var sb = str_builder_new();
+    while (1 == 1) {
+        var bp = p8_field(&bl);
+        if (bp < 0) { break; }
+        var jp = p8_field(&jl);
+        var dp = p8_field(&dl);
+        if (jp < 0 || dp < 0) { break; }
+        n = n + 1;
+        var x: f64 = p8_hex(P8_BUF + bp);
+        var jn = load64(&jl);
+        var dn = load64(&dl);
+        store64(sb + 8, 0);
+        _msk_fmt_f64_json(sb, x);
+        if (load64(sb + 8) != jn || memeq(load64(sb), P8_BUF + jp, jn) == 0) {
+            json_ne = json_ne + 1;
+            if (json_ne <= 5) {
+                print("  fmtf json ", 12);
+                print(load64(sb), load64(sb + 8));
+                print(" want ", 6);
+                print(P8_BUF + jp, jn);
+                println("");
+            }
+        }
+        store64(sb + 8, 0);
+        _msk_fmt_f64_display(sb, x);
+        if (load64(sb + 8) != dn || memeq(load64(sb), P8_BUF + dp, dn) == 0) {
+            disp_ne = disp_ne + 1;
+            if (disp_ne <= 5) {
+                print("  fmtf display ", 15);
+                print(load64(sb), load64(sb + 8));
+                print(" want ", 6);
+                print(P8_BUF + dp, dn);
+                println("");
+            }
+        }
+    }
+    p8_say("p8: doubles ", n);
+    p8_say("p8: fmtf serde_json form differs ", json_ne);
+    p8_say("p8: fmtf Display form differs ", disp_ne);
+    return json_ne + disp_ne;
+}
+
+# bayan_f64_parse of each 1.x f32 text; then the whole array through bayan's tree. Returns the differences.
+fn p8_reads(): i64 {
+    if (p8_open("build/probes/p8/f32text.tsv") == 0) {
+        println("p8: no build/probes/p8/f32text.tsv");
+        return 1;
+    }
+    var n = 0;
+    var ne = 0;
+    var tl[8];
+    var bl[8];
+    var want = alloc(8 * 20000);
+    while (1 == 1) {
+        var tp = p8_field(&tl);
+        if (tp < 0) { break; }
+        var bp = p8_field(&bl);
+        if (bp < 0) { break; }
+        var b = p8_hex(P8_BUF + bp);
+        if (n < 20000) { store64(want + 8 * n, b); }
+        n = n + 1;
+        if (bayan_f64_parse(P8_BUF + tp, load64(&tl)) != b) {
+            ne = ne + 1;
+            if (ne <= 5) {
+                print("  bayan_f64_parse misreads ", 27);
+                print(P8_BUF + tp, load64(&tl));
+                println("");
+            }
+        }
+    }
+    p8_say("p8: 1.x f32 texts ", n);
+    p8_say("p8: bayan_f64_parse misreads ", ne);
+    if (p8_open("build/probes/p8/doc.json") == 0) {
+        println("p8: no build/probes/p8/doc.json");
+        return ne + 1;
+    }
+    var v = bayan_json_v_parse_buf(P8_BUF, P8_LEN);
+    if (v == 0) {
+        println("p8: bayan refused doc.json");
+        return ne + 1;
+    }
+    var m = bayan_json_v_arr_len(v);
+    var tne = 0;
+    var i = 0;
+    while (i < m && i < 20000) {
+        var e = bayan_json_v_arr_get(v, i);
+        if (bayan_json_v_float(e) != load64(want + 8 * i)) { tne = tne + 1; }
+        i = i + 1;
+    }
+    p8_say("p8: doc.json elements ", m);
+    p8_say("p8: value-tree floats differ ", tne);
+    if (m != n) {
+        println("p8: doc.json's length differs from f32text.tsv");
+        tne = tne + 1;
+    }
+    return ne + tne;
+}
+
+# Both checks.
+fn main(): i64 {
+    alloc_init();
+    var bad = p8_floats() + p8_reads();
+    p8_say("p8: differences ", bad);
+    if (bad != 0) { return 1; }
+    return 0;
+}
+
+var p8_rc = main();
+sys_exit_group(p8_rc);

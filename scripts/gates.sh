@@ -128,7 +128,8 @@ echo "--- fmt/lint/doc failures $fails ($(elapsed "$s" "$e") s)"
 TIMES+=("$(elapsed "$s" "$e") s  fmt/lint/doc per file")
 [ "$fails" -eq 0 ] || FAILED+=("fmt/lint/doc ($fails)")
 PAT='.' run cyrius vet src/main.cyr
-PAT='.' TAILN=2 run cyrius deps --locked
+# --features biochemistry: rasayan 2.0.1 (D5) is locked and vendored too, for probe 9 and [lib.biochemistry].
+PAT='.' TAILN=2 run cyrius deps --locked --features biochemistry
 # Read by its own exit status: never piped (a pipe would report the last command's status).
 PAT='ok:|FAIL|error|passed|failed' TAILN=8 run cyrius audit
 

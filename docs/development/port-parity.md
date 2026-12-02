@@ -223,3 +223,88 @@ This is rasayan's probe 12, plus trap 12. The build gives exactly rasayan's **8 
 literal is still a compile error. **Trap 12, `%` on two f64 values, has no diagnostic**: `7.5 % 2.0` is
 `0x1e000000000000`. CLAUDE.md's f64 rules cover it ("never `%` on f64; use `_msk_fmod`"). The cyrius issue draft for
 it is a separate task.
+
+### Probe 7: sakshi's cost (`p7_log_cost.cyr`)
+
+rasayan's probe 8 run around mastishk's hottest small tick instead of Michaelis–Menten. That tick is a transcription
+of `HpaState::tick` in `scripts/probes/p_hpa.cyr`: four exp calls and about 30 flops. It ran 10⁶ ticks per variant,
+three runs, under a host load average of 4–6:
+
+| Variant | ns per tick | Over the plain tick |
+|---|---|---|
+| plain (copy + tick, dt 0.016) | 353–379 | — |
+| raw `sakshi_span_enter` / `_exit`, TRACE off | 520–585 | +170 to +210 |
+| span behind a level test, TRACE off | 366–382 | +3 to +13 |
+| raw `sakshi_trace` event, TRACE off | 360–379 | 0 to +7 |
+| level-gated event helper, TRACE off | 357–375 | 0 to +7 |
+| any variant, TRACE on (ring buffer) | 470–680 | +150 to +320 |
+
+D10 stands as decided: every span and event goes through a level-gated helper. A raw span costs half a tick even when
+filtered out. The sakshi addendum (`docs/development/issues/`) records these numbers.
+
+### Probe 8: JSON (`p8_json.py`, `p8_json.cyr`)
+
+`src/fmtf.cyr` is vendored from impetus by `scripts/vendor_fmtf.py` (rasayan's script, `_msk_` names). Its
+`--check-ushma` proves the copy identical to ushma's below the header. `sakshi`, `log` and `bayan` joined `[deps]` in
+this part. On x86_64 ELF, aarch64 and PE, **0 differences** in each check:
+- **2.0's writers:** fmtf's serde_json form and Display form match the Python models of serde_json 1.0.154 (zmij:
+  shortest digits, ties to even) and of Rust's Display (an exact tie rounds up), byte for byte. The models are
+  rasayan's, in `scripts/oracle/rustsrc.py`. The 22,241 doubles cover special values, mastishk's ranges, every f32
+  value of the sweep widened, and draws over every binade.
+- **1.x documents:** `bayan_f64_parse` reads 12,444 f32 texts, positional and exponent forms of 6,222 f32 values'
+  shortest digits, to the nearest f64 of the text (ADR 002 row 11). The f32 values include the range ends and
+  subnormals. The same texts, as one JSON array through bayan's value tree, read the same bits.
+
+### Probe 9: rasayan 2.0.1 as `[deps.rasayan]` (`p9_rasayan.cyr`, `p9_names.py`)
+
+`cyrius deps --features biochemistry` resolves rasayan at tag 2.0.1. It is commit-pinned in `cyrius.lock` at
+`f04fea2`, and vendored as `lib/rasayan.cyr` (846 KB, `dist/rasayan.cyr`). A plain build doesn't see it, which is
+D5's point; once resolved, a plain `cyrius deps` notes the file outside its footprint. So the project resolves with the
+feature: CLAUDE.md, CI and `scripts/gates.sh` all use `cyrius deps --locked --features biochemistry`.
+- **No name collides:** rasayan's bundle defines 1,442 top-level names and mastishk's `src/` 167; they share none.
+- **They compile together:** mastishk's modules and rasayan's bundle build into one program with no warnings. The
+  eight bridges `src/biochemistry.cyr` will call, at a resting and a stressed input set, plus a mastishk primitive,
+  give **identical bits on ELF, aarch64 and PE**.
+- The probe binary is 1.58 MB. rasayan's bundle is most of it, so [lib.biochemistry] consumers will want DCE
+  (`[build] dce`).
+
+### Probe 11: what correct rounding costs (`p11_cost.cyr`)
+
+These are ns per call over 2·10⁶ calls on mastishk's argument ranges, x86_64, with two runs agreeing within 2 ns.
+The loop overhead is 6 ns.
+
+| Function | Correctly rounded (vendored) | Builtin | Target-independent polyfill |
+|---|---|---|---|
+| exp | 51 | 24 (x87) | 60 |
+| ln | 61 | 26 (x87) | — |
+| pow | 146 | — | — |
+| cos | 96 | 46 | — |
+
+The correctly rounded `exp` is faster than the stdlib's own same-bits-everywhere polyfill. Only the target-dependent
+x87 builtin beats it.
+
+**`HpaState::tick`, transcribed** (`scripts/probes/p_hpa.cyr`, a copy plus a tick at dt 0.016, as Rust's bench):
+**about 340 ns against Rust 1.3.0's 29.2 ns, about 11.7×.** That is above the plan's first estimate of 3–9× (§3.4,
+revised). The four `exp` calls are about 180 ns of it; the rest is about 30 flops and some ten calls to the non-inlined
+`_msk_min` / `_msk_max` / `_msk_clamp` helpers (cyrius `issues/2026-11-11-inline-refuses-small-numeric-helpers`).
+
+Two bit-identical savings are in scope for 2.0 (§3.4):
+- caching each exp(−dt/τ) for a repeated `dt`, which leaves no exp in a steady-dt tick;
+- inlining the helpers by hand on hot paths.
+
+The module and its rows come at M3.
+
+### Probe 6: the f32 stall table (`p6_f32_stall.py`)
+
+1.3.0's f32 arithmetic against the exact rates for every dt-driven statement of the spec, at `dt` 1/60, 1/30, 0.1 and
+1 s. The probe is Python only: binary32 rounding of every operation, and MPFR at 24 bits for `expf` / `logf`.
+- **Coverage:** 123 statements, measured as 166 processes. The list is proved complete: 179 candidate source lines
+  (`exp` sites, dt arithmetic, smoothing-factor uses), each claimed by a process or one of 15 stated exclusions.
+- **Self-check:** it reproduces port plan §3.2's figures exactly before anything else.
+- **Results:** at 60 fps, 9 statements stall and 8 more bias by at least 1%; at 1 Hz, 1 stalls and 5 bias.
+  Everything with a time constant up to about half an hour stays within 0.42%. The slow processes fail: receptor
+  availability, allostatic load, sensitization, the PK clock, Process S, sleep debt, the circadian clock and
+  microglia.
+
+The table, the key failures and their consequences are in ADR 005. The full matrix is the probe's output (`--all` for
+every row).

@@ -17,10 +17,10 @@ output = "build/mastishk"
 #              correctly rounded primitives in src/crmath.cyr instead (port plan D1, §8.1)
 #   freelist — owned buffers with `_drop` / `_clone` (D8)
 #   result, tagged — the value-form Result and Option (D7)
-#   bayan    — the JSON value tree under the hand codecs (D6)
-#   sakshi, log — logging (D10)
+#   bayan    — the JSON value tree under the hand codecs (D6); listed since M0 part 3b (probe P8)
+#   sakshi, log — logging (D10); listed since M0 part 3b (probe P7). sakshi first: log.cyr includes it
 [deps]
-stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "math"]
+stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "math", "sakshi", "log", "bayan"]
 
 # rasayan 2.0.1 (Cyrius) for [lib.biochemistry] (port plan D5): the eight ry_* bridges mastishk's biochemistry module
 # calls. Only `cyrius deps --features biochemistry` resolves it, so a [lib] build never compiles rasayan.

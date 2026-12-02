@@ -1,0 +1,95 @@
+# Probe 7 (port plan §5 step 9, D10): what sakshi instrumentation costs around mastishk's hottest small tick, the HPA
+# axis (scripts/probes/p_hpa.cyr; Rust 1.3.0: 29.2 ns, a clone and a tick). Rust emits a `tracing::trace!` event on
+# every tick (64 sites in all); with the level filtered out that is a load and a compare. sakshi's span calls never
+# test the level; its log calls test it inside. rasayan 2.0.1's probe 8 measured the same variants around a ~2 ns
+# function; this is that probe around mastishk's tick, 10^6 calls each:
+# - the plain tick;
+# - inside a raw sakshi span (enter + exit), TRACE filtered out and on;
+# - inside a level-gated span helper (the gate first), off and on;
+# - after a raw `sakshi_trace` event, off;
+# - after a level-gated event helper, off and on.
+# Output goes to sakshi's ring buffer, its cheapest target.
+#
+#   cyrius build scripts/probes/p7_log_cost.cyr build/probes/p7 && ./build/probes/p7
+
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "scripts/probes/p_hpa.cyr"
+include "lib/bench.cyr"
+
+var P7_SINK = 0;
+
+# A level-gated span enter: sakshi_span_enter only when TRACE is on (D10's helper shape).
+fn p7_span_enter(name, len): i64 {
+    if (sakshi_get_level() >= SK_TRACE) { sakshi_span_enter(name, len); }
+    return 0;
+}
+
+# The matching exit.
+fn p7_span_exit(): i64 {
+    if (sakshi_get_level() >= SK_TRACE) { sakshi_span_exit(); }
+    return 0;
+}
+
+# A level-gated trace event: nothing past the gate when TRACE is off.
+fn p7_trace(msg, len): i64 {
+    if (sakshi_get_level() >= SK_TRACE) { sakshi_trace(msg, len); }
+    return 0;
+}
+
+# One tick of variant `which` on a copy of base.
+fn p7_one(base: *PhHpa, which): i64 {
+    var h: PhHpa = *base;
+    var dt: f64 = 0.016;
+    if (which == 1) { sakshi_span_enter("hpa tick", 8); }
+    if (which == 2) { p7_span_enter("hpa tick", 8); }
+    if (which == 3) { sakshi_trace("ticking HPA axis", 16); }
+    if (which == 4) { p7_trace("ticking HPA axis", 16); }
+    ph_hpa_tick(&h, dt);
+    if (which == 1) { sakshi_span_exit(); }
+    if (which == 2) { p7_span_exit(); }
+    var c: f64 = h.cortisol;
+    P7_SINK = P7_SINK + load64(&c);
+    return 0;
+}
+
+# Times variant `which` over n ticks under label.
+fn p7_time(label, base: *PhHpa, which, n): i64 {
+    var b = bench_new(label);
+    bench_batch_start(b);
+    var i = 0;
+    while (i < n) {
+        p7_one(base, which);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+    return 0;
+}
+
+# Every variant, TRACE filtered out first, then on (ring buffer).
+fn main(): i64 {
+    alloc_init();
+    sakshi_output_buffer();
+    var base: PhHpa = PhHpa { 0.8, 0.1, 0.2, 0.2, 0.0, 0.5, 0.0, 900.0, 900.0, 866.0, 3960.0, 2.5, 0.4, 8.0, 10.0,
+        30.0, 4.0 };
+    var n = 1000000;
+    sakshi_set_level(SK_INFO);
+    p7_time("p7/plain HPA tick (copy + tick, dt 0.016)", &base, 0, n);
+    p7_time("p7/raw span, TRACE off", &base, 1, n);
+    p7_time("p7/gated span helper, TRACE off", &base, 2, n);
+    p7_time("p7/raw sakshi_trace event, TRACE off", &base, 3, n);
+    p7_time("p7/gated event helper, TRACE off", &base, 4, n);
+    sakshi_set_level(SK_TRACE);
+    p7_time("p7/raw span, TRACE on (ring buffer)", &base, 1, n);
+    p7_time("p7/gated span helper, TRACE on (ring buffer)", &base, 2, n);
+    p7_time("p7/gated event helper, TRACE on (ring buffer)", &base, 4, n);
+    print("ring events written: ", 21);
+    fmt_int(sakshi_ring_event_count());
+    println("");
+    return 0;
+}
+
+var p7_rc = main();
+sys_exit_group(p7_rc);

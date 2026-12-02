@@ -33,8 +33,7 @@ bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), j
 ## Quick Start
 
 ```sh
-cyrius deps                                   # resolve dependencies (vendors lib/)
-cyrius deps --features biochemistry           # also resolve the optional rasayan dependency
+cyrius deps --features biochemistry           # resolve dependencies (vendors lib/), the optional rasayan 2.0.1 too
 cyrius build src/main.cyr build/mastishk      # compile
 python3 -I -B scripts/oracle/gen.py --write . # write the golden corpus (never committed) before cyrius test
 cyrius test                                   # run tests/*.tcyr (tests/parity.tcyr replays the golden corpus)

@@ -1,0 +1,27 @@
+# Issues — mastishk
+
+mastishk's issues folder, as every project in the ecosystem keeps one. It holds what mastishk raises in other
+repositories, drafted here in the target repository's own format, for the maintainer to file. mastishk's own issues
+are added here in the same format.
+
+## Drafted from the M0 probes (2026-12-02), not yet filed
+
+Each draft names, in its first line, the file it is appended to. All three add mastishk's measurements to issues
+that are already open. None is new, and no open issue already carries a mastishk section.
+
+| Draft | Target | What it adds |
+|---|---|---|
+| [field-store-of-call](2026-11-09-field-store-of-struct-call-copies-a-field-argument.addendum.md) | cyrius `docs/development/issues/2026-11-09-field-store-of-struct-call-copies-a-field-argument.md` | still reproduces at 6.7.18 in a tick's shape (probe 2); the array-field stand-in lands on it too |
+| [memcpy byte loops](2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.addendum.md) | cyrius `docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md` | a 2.7 KB state: `memcpy` 4.47 µs, struct assignment 62 ns (probe 2) |
+| [span level check](2026-11-11-span-enter-has-no-level-check.addendum.md) | sakshi `docs/development/issues/2026-11-11-span-enter-has-no-level-check.md` | a raw filtered span costs +170–210 ns on a ~360 ns tick; gated, +3–13 ns (probe 7) |
+
+Already in cyrius, or in flight:
+- the four language and stdlib proposals of 2026-12-02 (`cyrius/docs/development/proposals/`);
+- the two silent miscompiles: a payload pattern in `match`, and `%` on f64 (probe 10, trap 12). Those are a separate
+  task, which writes them as cyrius issues.
+
+Checked and not drafted:
+- a local array's initializer list being refused;
+- a global struct needing an initializer.
+
+The guide documents both: array initializers are module-scope only, and the handle rule governs global structs.

@@ -236,8 +236,15 @@ Rust's per-tick increment there is below half a binary32 ulp of the state, so th
 whole ulp. 1.2.0's `test_outputs_independent_of_tick_rate` did not catch it: it compares 30 simulated minutes at
 `dt` 0.1 s against 1, 60 and 600 s with a 0.05 tolerance. It never steps below 0.1 s, and it never runs long enough
 for the day-scale processes. f64 has 2⁻⁵³ resolution near 1, which removes the effect for every `dt` down to the spiking network's
-0.5 ms. **M0 probe P6** repeats this for every slow accumulator and decay in the library, and that table goes into
-ADR 005.
+0.5 ms. **M0 probe P6** (done at part 3b) measured every dt-driven statement in the library: 123 statements, as 166
+processes.
+- At 60 fps, 9 statements stall and 8 more bias by at least 1%.
+- Six are wrong even at 1 s, and so at every brain tick rate: receptor availability, allostatic accumulation and
+  recovery, sensitization, and sleep debt awake and asleep.
+- The worst new finding is the PK clock, which stops at 6.07 days at 60 fps, so a long-lived drug is never cleared.
+- The circadian clock runs 18% slow from 16 to 24 h, so a simulated day lasts 25.4 h.
+
+The table is in ADR 005.
 
 ### 3.3 Expected gains, Cyrius over Rust
 
@@ -255,8 +262,17 @@ ADR 005.
   glibc's `expf`. `regions` alone has 34 `exp` sites, `brain` and `coupling` 9 each.
 - **The siblings' ticks ran 3–9× Rust.** rasayan's median twin was 6.2×, and its 15 tick twins ran 3.4× (JAK-STAT)
   to 8.9× (nuclear receptor). Two open toolchain issues add to it: small numeric helpers that `#inline` refuses, and
-  byte-loop struct copies. Expect `brain_state_tick` (534 ns in Rust) at several µs. Probe P11 measures it on the M0
-  skeleton.
+  byte-loop struct copies.
+- **Measured at M0 part 3b (P11, port-parity §3):** the correctly rounded `exp` costs 51 ns per call and `pow` 146.
+  `HpaState::tick`, transcribed, runs at about 340 ns against Rust's 29.2 ns, **about 11.7×**: small,
+  transcendental-dense ticks land above the siblings' range. Revised expectation: **3–12×**, with
+  `brain_state_tick` (534 ns in Rust) at several µs. Struct copies are cheap (P2: a 2.7 KB `BrainState` assignment is
+  62 ns), so the cost is the exps and the helper calls.
+- **The bit-identical remedies** (allowed in 2.0, since no row changes):
+  - cache exp(−dt/τ) per (`dt`, τ), so a steady-dt tick runs no exp;
+  - inline the `_msk_min` / `_msk_max` / `_msk_clamp` helpers by hand on hot paths.
+
+  Both are measured at their modules' milestones.
 - **One bit-identical speedup is allowed in 2.0:** caching `exp(−dt/τ)` per (`dt`, τ). It gives the same value, so no
   row changes.
 
@@ -553,7 +569,7 @@ them all, and its trajectory harness becomes every later scenario's.
 - **The Rust column** is the 1.3.0 record (17 benches, 2026-12-01, this host). It is not re-run.
 - **Cyrius twins** do the same work as each criterion bench, measured pinned at each milestone, with both columns in
   `docs/benchmarks-rust-v-cyrius.md`.
-- **Expect 2–7× Rust** on the ticks (§3.4), most of it correctly rounded `exp`.
+- **Expect 3–12× Rust** on the ticks (§3.4, revised by P11), most of it correctly rounded `exp` and helper calls.
 - **A slow row is a finding to file with its numbers, not a gate.** Bit-identical speedups (the decay-factor cache in
   §3.4, struct-copy avoidance) are in scope for 2.0. Anything that changes a value is not.
 
@@ -633,7 +649,17 @@ code disagree.
 
 | Milestone | Status | Golden rows | Rust tests ported | Bench twins | Notes |
 |---|---|---|---|---|---|
-| M0 Prep + scaffold + tooling + probes | D1–D14 accepted 2026-12-02 (ADR 001). **Part 1 done 2026-12-02** (steps 0–3): `cyrius port` scaffold; the Rust workflows, scripts and Rust-only docs moved into `rust-old/`; the clobbered docs restored; `CLAUDE.md` merged with the Cyrius rules; ADRs 002–005; `cyrius.cyml` (`${file:VERSION}`, `bench`, optional rasayan 2.0.1); `cyrius audit` clean. **Part 2 done 2026-12-02** (steps 4–7), in three bites. 2a: probe 0, whose shared 108 lines match rasayan's byte for byte, plus `as u64` and the silent f64 `%`; the Python tooling (`golden.py`, `mpfr_ref.py` with binary32 for class F, `rustsrc.py`, `gen.py`, `digests.txt`). 2b: `src/constants.cyr` and `tests/parity_const.cyr` generated; step 6 amended (Defaults per module). 2c: kimiya's `exp`/`ln`/`pow`/`cos` vendored (`scripts/vendor_crmath.py`); `src/mathx.cyr` (Rust-semantics helpers, hisab's exact `fmod`); rasayan's harness; `[lib]`; CI writes the corpus. **Part 3a done 2026-12-02**: `scripts/gates.sh`, whose first run took 126 s with every step at exit 0; `cr_verify.py`, 5.16M arguments, 0 mismatches on three targets; P1 and P4 identical to their references on three targets; P3 identical on all traces; P2's claims hold, BrainState is 2,736 B, and struct assignment is 72× faster than `memcpy`; P10. Part 3b (P6–P9, P11, drafts) next; P5 moves to M5 and M6 | 5,876 (constants 53; math 5,823: A 2,551, B 592, C 2,680) | — | — | all 5,876 ok on ELF, `--bounds`, PE and aarch64; the builtins' shadow lines show the target dependence (port-parity §2a); step 0's crates.io publish and reverse-dependency check are the maintainer's (`state.md`) |
+| M0 Prep + scaffold + tooling + probes | D1–D14 accepted 2026-12-02 (ADR 001). **Part 1 done 2026-12-02** (steps 0–3): `cyrius port` scaffold; the Rust workflows, scripts and Rust-only docs moved into `rust-old/`; the clobbered docs restored; `CLAUDE.md` merged with the Cyrius rules; ADRs 002–005; `cyrius.cyml` (`${file:VERSION}`, `bench`, optional rasayan 2.0.1); `cyrius audit` clean. **Part 2 done 2026-12-02** (steps 4–7), in three bites. 2a: probe 0, whose shared 108 lines match rasayan's byte for byte, plus `as u64` and the silent f64 `%`; the Python tooling (`golden.py`, `mpfr_ref.py` with binary32 for class F, `rustsrc.py`, `gen.py`, `digests.txt`). 2b: `src/constants.cyr` and `tests/parity_const.cyr` generated; step 6 amended (Defaults per module). 2c: kimiya's `exp`/`ln`/`pow`/`cos` vendored (`scripts/vendor_crmath.py`); `src/mathx.cyr` (Rust-semantics helpers, hisab's exact `fmod`); rasayan's harness; `[lib]`; CI writes the corpus. **Part 3a done 2026-12-02**: `scripts/gates.sh`, whose first run took 126 s with every step at exit 0; `cr_verify.py`, 5.16M arguments, 0 mismatches on three targets; P1 and P4 identical to their references on three targets; P3 identical on all traces; P2's claims hold, BrainState is 2,736 B, and struct assignment is 72× faster than `memcpy`; P10. **Part 3b done 2026-12-02**:
+- P6: the f32 stall table, 123 statements in ADR 005; the PK clock stops at 6 d at 60 fps;
+- P7: gated spans cost +3–13 ns, raw spans +170–210 ns;
+- P8: fmtf vendored, 0 differences on 22,241 doubles and 12,444 1.x texts, three targets;
+- P9: rasayan 2.0.1 locked and vendored, no collisions, bridges identical on three targets;
+- P11: the HPA tick is about 11.7×, and §3.4 is revised to 3–12×;
+- three upstream addenda drafted;
+- `sakshi`, `log` and `bayan` in `[deps]`;
+- `gates.sh` exits 0 in 220 s.
+
+**M0 done.** P5 moves to M5 and M6 | 5,876 (constants 53; math 5,823: A 2,551, B 592, C 2,680) | — | — | all 5,876 ok on ELF, `--bounds`, PE and aarch64; the builtins' shadow lines show the target dependence (port-parity §2a); step 0's crates.io publish and reverse-dependency check are the maintainer's (`state.md`) |
 | M1 Foundation | — | — | 3 of 3 (error) | — | |
 | M2a Neurotransmitters and receptors | — | — | 0 of 31 | 0 of 2 | |
 | M2b Pharmacology | — | — | 0 of 31 | 0 of 2 | |

@@ -1,0 +1,119 @@
+# Probe 11 (port plan §3.4, §5 step 9): what correct rounding costs. Times the four vendored correctly rounded
+# primitives against the stdlib's counterparts on mastishk's argument ranges, then a transcription of
+# `HpaState::tick` (rust-old/src/hpa.rs: four exp calls, about 30 flops, D1's f64) against Rust 1.3.0's recorded
+# `hpa_tick` (29.2 ns at dt 0.016, a clone and a tick, on this host: rust-old/bench-history.csv). The transcription is
+# a timing estimate only: the module itself is ported, with its rows, at M3.
+#
+#   cyrius build scripts/probes/p11_cost.cyr build/probes/p11 && ./build/probes/p11
+
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "scripts/probes/p_common.cyr"
+include "scripts/probes/p_hpa.cyr"
+include "lib/bench.cyr"
+
+var P11_SINK = 0;
+
+# Runs fn_id over the 1,024 arguments at args (two arrays for pow) n times; returns nothing useful (the sum is kept).
+fn p11_loop(which, args, args2, n): i64 {
+    var acc: f64 = 0.0;
+    var k = 0;
+    while (k < n) {
+        var x: f64 = load64(args + 8 * (k & 1023));
+        var r: f64 = 0.0;
+        if (which == 0) { r = _msk_km_cr_exp(x); }
+        if (which == 1) { r = f64_exp(x); }
+        if (which == 2) { r = _f64_exp_polyfill(x); }
+        if (which == 3) { r = _msk_km_cr_ln(x); }
+        if (which == 4) { r = f64_ln(x); }
+        if (which == 5) {
+            var y: f64 = load64(args2 + 8 * (k & 1023));
+            r = _msk_km_cr_pow(x, y);
+        }
+        if (which == 6) { r = _msk_km_cr_cos(x); }
+        if (which == 7) { r = f64_cos(x); }
+        if (which == 8) { r = x; }
+        acc = acc + r;
+        k = k + 1;
+    }
+    P11_SINK = P11_SINK + load64(&acc);
+    return 0;
+}
+
+# Bench w's label.
+#must_use
+fn p11_name(w): i64 {
+    if (w == 0) { return "exp: _msk_km_cr_exp (correctly rounded)"; }
+    if (w == 1) { return "exp: f64_exp builtin"; }
+    if (w == 2) { return "exp: _f64_exp_polyfill"; }
+    if (w == 3) { return "ln: _msk_km_cr_ln (correctly rounded)"; }
+    if (w == 4) { return "ln: f64_ln builtin"; }
+    if (w == 5) { return "pow: _msk_km_cr_pow (correctly rounded)"; }
+    if (w == 6) { return "cos: _msk_km_cr_cos (correctly rounded)"; }
+    if (w == 7) { return "cos: f64_cos builtin"; }
+    return "loop overhead (identity)";
+}
+
+# The benches.
+fn main(): i64 {
+    alloc_init();
+    var ex = alloc(8 * 1024);
+    var lx = alloc(8 * 1024);
+    var px = alloc(8 * 1024);
+    var py = alloc(8 * 1024);
+    var cx = alloc(8 * 1024);
+    pc_seed(0x70117011);
+    var i = 0;
+    while (i < 1024) {
+        var u: f64 = pc_unit();
+        var e: f64 = 0.0 - u * 2.0;
+        store64(ex + 8 * i, load64(&e));
+        var l: f64 = 1.0 + u * 1000.0;
+        store64(lx + 8 * i, load64(&l));
+        var b: f64 = 0.001 + u * 100.0;
+        store64(px + 8 * i, load64(&b));
+        var v: f64 = pc_unit();
+        var n: f64 = 0.5 + v * 3.5;
+        store64(py + 8 * i, load64(&n));
+        var c: f64 = u * 3.141592653589793;
+        store64(cx + 8 * i, load64(&c));
+        i = i + 1;
+    }
+    var n = 2000000;
+    var w = 0;
+    while (w < 9) {
+        var args = ex;
+        if (w == 3 || w == 4) { args = lx; }
+        if (w == 5) { args = px; }
+        if (w == 6 || w == 7) { args = cx; }
+        var bb = bench_new(p11_name(w));
+        bench_batch_start(bb);
+        p11_loop(w, args, py, n);
+        bench_batch_stop(bb, n);
+        bench_report(bb);
+        w = w + 1;
+    }
+    # HpaState::tick at dt 0.016 on a copy of the stressed state, as Rust's bench (clone + tick).
+    var kin: PhKin = PhKin { 900.0, 900.0, 866.0, 3960.0, 2.5, 0.4, 8.0, 10.0, 30.0, 4.0 };
+    var base: PhHpa = PhHpa { 0.8, 0.1, 0.2, 0.2, 0.0, 0.5, 0.0, 900.0, 900.0, 866.0, 3960.0, 2.5, 0.4, 8.0, 10.0,
+        30.0, 4.0 };
+    base.kinetics = kin;
+    var hb = bench_new("HpaState::tick transcription (copy + tick, dt 0.016; Rust 1.3.0: 29.2 ns)");
+    bench_batch_start(hb);
+    var k = 0;
+    var dt: f64 = 0.016;
+    while (k < n) {
+        var h: PhHpa = base;
+        ph_hpa_tick(&h, dt);
+        var hc: f64 = h.cortisol;
+        P11_SINK = P11_SINK + load64(&hc);
+        k = k + 1;
+    }
+    bench_batch_stop(hb, n);
+    bench_report(hb);
+    return 0;
+}
+
+var p11_rc = main();
+sys_exit_group(p11_rc);
