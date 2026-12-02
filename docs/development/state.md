@@ -23,7 +23,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M1 part 1: error, its rows and tests, surface parity, the Rust-test ledger | done 2026-12-02 |
 | M1 part 2: logging, `MASTISHK_LOG`, fuzz, the M1 benches | done 2026-12-02 |
 | M1 part 3a: `src/json.cyr`, its rows, `json_xcheck.py` | done 2026-12-02 |
-| M1 part 3b: Debug's primitives (`{:?}` of an f64, the `{:#?}` layout) | next |
+| M1 part 3b: Debug's primitives, rustc's str escape set | done 2026-12-02 |
+| **M1** | **done 2026-12-02** |
+| M2a Neurotransmitters and receptors | next |
 | M2–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -138,8 +140,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
     buffer, never grows it, and returns the whole length (ADR 002 row 2);
   - Rust's `{:?}` of a str (`_msk_debug_str`), which M2b's and M4's Debug writers reuse. A text is read as
     `from_utf8_lossy` reads it (ADR 002 row 16).
-- **`src/ucd.cyr`** is generated from a committed extract of Unicode 17.0.0's DerivedCoreProperties.txt. It holds the
-  Grapheme_Extend ranges the stdlib lacks: `UPSTREAM(L3)`, with an issue drafted for cyrius.
+- **`src/ucd.cyr`** held the Grapheme_Extend ranges the stdlib lacks (`UPSTREAM(L3)`). Part 3b replaced it with rustc's
+  own escape set (`src/str_debug_data.cyr`), after pravash's recording showed the rule wrong on 6 code points.
 - **Rows:** error has 656, all ok. **Rust tests:** error.rs's 3 and tests/integration.rs's 4 error-Display tests.
 - **Bookkeeping:** `scripts/surface_parity.py` (error: 9 of 9) and `scripts/rust_test_ledger.py`
   (`docs/development/rust-test-ledger.md`) run in the gates.
@@ -157,8 +159,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **Tests:** `tests/logging.tcyr`, 108 assertions; logging.rs has no Rust test.
 - **Fuzz:** `tests/mastishk.fcyr` runs 50,000 inputs through `MASTISHK_LOG` and the text writers.
 - **Benches:** `tests/mastishk.bcyr` covers the dt check, event sites, the env reader and the text writers.
-- **Performance:** `_msk_debug_str` makes one category lookup a char (7.96 → 6.20 µs for 12 chars). The stdlib's
-  `unicode_category` costs 1.03 µs a lookup; that is in the upstream draft.
+- **Performance:** `_msk_debug_str` made one category lookup a char (7.96 → 6.20 µs for 12 chars); part 3b's table
+  took it to 0.59 µs.
 - **Fixed:** `surface_parity.py` would have missed 14 of pharmacology's 48 public items, because it cut at an inner
   `#[cfg(test)]`.
 - **Gates:** `scripts/gates.sh` exits 0 in 144 s. All 6,728 rows are ok on ELF, `--bounds`, PE and aarch64, with one parity summary across them. The logging cross-check, fuzz, benches, surface parity (error 9 of 9, logging 2 of 2) and the ledger all pass
@@ -174,6 +176,20 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   file (an f64's text 3.35 µs, a TransmitterState written 2.15 µs and read 3.18 µs).
 - **Gates:** `scripts/gates.sh` exits 0 in 143 s. 27,141 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, with one parity summary across them; both cross-checks, fuzz, benches, surface parity and the ledger pass
 
+**M1 part 3b, 2026-12-02:**
+- **`src/debug.cyr`:** Rust's `{:?}` of an f64 and the `{:?}` / `{:#?}` layout of core's DebugStruct, DebugTuple and
+  DebugList, with an Option, an f64 list and an all-f64 struct helper. The writers take the allocator and reserve
+  first, as the JSON writers do.
+- **Checked against rustc:** `debug_xcheck.py` runs the models over pravash's recordings of rustc (6,871 doubles, 44
+  struct rows in both forms): 0 differences.
+- **Fixed:** the same recordings showed part 1's string escape rule wrong on 6 code points, so `src/str_debug_data.cyr`
+  now vendors rustc's own escape set from pravash. It replaces `src/ucd.cyr`, its extract and ledger row L3, and the
+  issue draft is withdrawn. `{:?}` of 12 non-ASCII-heavy chars: 6.20 → 0.59 µs.
+- **Rows:** debug has 9,544, all ok (error now 660). **Tests:** `tests/debug.tcyr`, 32 assertions.
+- **Gates:** every check of `scripts/gates.sh` passes (185 s): 36,689 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64 with one parity summary; the three cross-checks, both vendor checks, fuzz, benches, surface parity and the ledger
+
+**M1 done 2026-12-02.**
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -183,17 +199,19 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 
 - **Rust spec:** 10,850 lines at `rust-old/`, of which 4,628 are library code; frozen and read as text.
 - **Cyrius port:** the foundation, plus `error`.
-  - `src/constants.cyr` and `src/ucd.cyr` are generated;
-  - `src/crmath*.cyr` is vendored from kimiya, and `src/fmtf.cyr` from impetus;
+  - `src/constants.cyr` is generated;
+  - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
   - `src/mathx.cyr` holds the helpers;
-  - `src/error.cyr` and `src/logging.cyr` are the ported spec modules, and `src/json.cyr` holds the codecs' helpers.
+  - `src/error.cyr` and `src/logging.cyr` are the ported spec modules; `src/json.cyr` and `src/debug.cyr` hold the
+    codecs' and Debug writers' helpers.
 
 ## Tests
 
-- **Parity corpus:** 27,157 golden rows (constants 53, math 5,823, error 656, logging 196, json 20,429): 27,141 ok
-  and 16 accepted (ADR 004) on three targets.
-- **Suites:** `tests/error.tcyr` 76 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80; the smoke suite 2.
-- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers). **Benches:** 12 in
+- **Parity corpus:** 36,705 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544): 36,689 ok and 16 accepted (ADR 004) on three targets.
+- **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
+  32; the smoke suite 2.
+- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers). **Benches:** 13 in
   `tests/mastishk.bcyr`.
 - **Rust test ledger:** 7 of 325 (289 unit, 36 integration): error.rs's 3 and tests/integration.rs's 4
   error-Display tests. None is due unported.
@@ -201,7 +219,7 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 ## Dependencies
 
 - **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math, result, sakshi, log, bayan.
-  bayan brings `lib/unicode`, whose `unicode_category` error.cyr reads; the bundle's sidecar lists `unicode`.
+  The bundle's sidecar lists the leaves it needs: str, sakshi, log, result, io and bayan.
 - **test stdlib**: assert, bench, overflow.
 - **optional**: rasayan 2.0.1 (`biochemistry`), commit-pinned at `f04fea2`; resolve with
   `cyrius deps --features biochemistry`.
@@ -212,13 +230,8 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M1, Foundation (port plan §7), part 3b: Debug's primitives (ADR 004 point 4).
-- Rust's `{:?}` of an f64: shortest digits, `.0` on an integer, exponent form outside 1e-4 ≤ |x| < 1e16, written on
-  fmtf's digit core.
-- The `{:?}` / `{:#?}` layout every `msk_<type>_debug(sb, alternate)` writes: a struct's fields, a Vec, an Option, a
-  unit and a tuple variant, nested at four spaces per level.
-- The rows: Rust's Debug text of doubles and of nested shapes, from a Python model.
-
-Then M2a (neurotransmitters and receptors), the first spec modules with codecs.
+M2a, Neurotransmitters and receptors (port plan §7): `neurotransmitter.rs` and `receptor.rs`, the first spec modules,
+each with its Defaults, its serde codecs on src/json.cyr, its Debug writers on src/debug.cyr, its golden rows and its
+Rust tests (33 due at M2a).
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

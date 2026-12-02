@@ -49,6 +49,7 @@ jobs:
           python3 -I -B scripts/oracle/gen.py --write .
           python3 -I -B scripts/oracle/mpfr_ref.py --check .
           python3 -I -B scripts/vendor_crmath.py . --check
+          python3 -I -B scripts/vendor_str_debug.py . --check
           cyrius distlib --check
 
       - name: Build

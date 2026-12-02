@@ -56,6 +56,7 @@ PAT='differ|not current|gen --check|Traceback' run python3 -I -B scripts/oracle/
 PAT='wrote|Traceback' run python3 -I -B scripts/oracle/gen.py --write .
 PAT='FAILED|mpfr_ref --check|Traceback' run python3 -I -B scripts/oracle/mpfr_ref.py --check .
 PAT='ok|stale|unverified' run python3 -I -B scripts/vendor_crmath.py . --check
+PAT='ok|stale|unverified' run python3 -I -B scripts/vendor_str_debug.py . --check
 PAT='MISMATCH|DIFFER|cr_verify:|special values|args' TAILN=10 run python3 -I -B scripts/oracle/cr_verify.py --quick --targets elf,aarch64,pe
 # MASTISHK_LOG's forms against Rust's own filter, and the JSON model against serde_json itself, through rasayan 2.0.1's
 # frozen measurements (port-parity §4.2, §4.3).
@@ -64,6 +65,12 @@ if [ -f ../rasayan/tests/golden/logging.tsv ]; then
     PAT='DIFFERS|NO MODEL|json_xcheck|Traceback' run python3 -I -B scripts/oracle/json_xcheck.py . ../rasayan
 else
     skip "scripts/oracle/logging_xcheck.py and json_xcheck.py (need a rasayan checkout beside this one: ../rasayan)"
+fi
+# The Debug models against rustc's own output, through pravash 2.0.0's frozen recordings (port-parity §4.4).
+if [ -f ../pravash/tests/golden/debug.tsv ]; then
+    PAT='f64::debug|::debug|debug_xcheck|Traceback' run python3 -I -B scripts/oracle/debug_xcheck.py . ../pravash
+else
+    skip "scripts/oracle/debug_xcheck.py (needs a pravash checkout beside this one: ../pravash)"
 fi
 
 # ── 2. Build and bundle ──────────────────────────────────────────────────────────────────────────────────────────

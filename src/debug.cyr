@@ -1,0 +1,230 @@
+# debug.cyr — Rust's derived `Debug` text, `{:?}` and `{:#?}` (D11, ADR 004 point 4): the primitives every
+# `msk_<type>_debug(a, sb, alt, depth, p)` writes with, from M2a.
+#
+# ── the contract ──
+# As src/json.cyr's writers: each takes the builder's allocator `a`, reserves its own worst case through the
+# non-aborting `_sb_grow_a` first, then writes, so it never reaches lib/str.cyr's `_sb_die`. Each returns 0, or -1 when
+# the room was refused, having written nothing; a type's writer ORs the results and returns
+# Err(MSK_ERR_OUT_OF_MEMORY) for a nonzero total. `alt` is 1 for `{:#?}`, and `depth` the nesting level of the value
+# being written (0 at the top).
+#
+# ── the layout ──
+# Rust's derive writes through core::fmt's builders, and these helpers follow them step by step:
+# - a struct (`DebugStruct`): `Name { a: 1.0, b: 2.0 }`; alternate, `Name {` then each field on its own line,
+#   `    a: 1.0,`, then `}`; with no field, `Name`;
+# - a tuple struct or variant, `Some(..)` among them (`DebugTuple`): `Name(1.0, 2.0)`; alternate, `Name(`, each field
+#   on its own line followed by `,`, then `)`;
+# - a Vec, an array or a BinaryHeap (`DebugList`): `[1.0, 2.0]`; alternate, `[`, each entry on its own line followed by
+#   `,`, then `]`; empty, `[]` in both.
+# Rust indents a nested value through its PadAdapter, four spaces at the start of every line the value writes. A value
+# at depth d writes its own lines' indentation, 4·(d + 1) spaces before a field or entry and 4·d before its closing
+# bracket, which is the same text. Strings and floats never write a newline (a string's is escaped), so only these
+# helpers do.
+#
+# ── the scalars ──
+# An f64 as Rust's `{:?}` writes it (_msk_fmt_f64_debug); an integer in decimal, unsigned for a usize; `true` /
+# `false`; a String as `{:?}` writes it (_msk_debug_str, src/error.cyr); a unit variant as its name; None as `None`.
+# Under D1 every f32 of 1.3.0 is an f64, written as an f64 (ADR 005).
+
+# The most bytes _msk_fmt_f64_debug writes for one f64 (24: `-2.2250738585072014e-308`; 23 for the longest
+# positional form, `-0.00012345678901234567`), rounded up.
+const _MSK_DBG_F64_MAX = 32;
+
+# Appends x as Rust's `{:?}` (and `{:#?}`) writes an f64: `NaN`, `inf`, `-inf`; else the shortest digits that read
+# back to x (an exact tie rounds up, as Display's), in exponent form `d.ddde<k>` when x is not 0 and |x| < 1e-4, or
+# when |x| ≥ 1e16, and positionally otherwise, with `.0` on an integer (`1.0`, `-0.0`, `0.0001`). Mirrors core's
+# `float_to_general_debug`. Grows the builder through its puts: a caller reserves _MSK_DBG_F64_MAX first.
+fn _msk_fmt_f64_debug(sb, x: f64) {
+    var bits = _msk_bits(x);
+    if (x != x) {
+        str_builder_add_cstr(sb, "NaN");
+        return 0;
+    }
+    if (bits < 0) { str_builder_putc(sb, 45); }
+    var mag = bits & 0x7FFFFFFFFFFFFFFF;
+    if (mag == 0x7FF0000000000000) {
+        str_builder_add_cstr(sb, "inf");
+        return 0;
+    }
+    if (mag == 0) {
+        str_builder_add_cstr(sb, "0.0");
+        return 0;
+    }
+    var digits[24];
+    var n, k = _msk_shortest(mag, &digits, 0);
+    var ax: f64 = mag;
+    if (ax < 0.0001 || ax >= 10000000000000000.0) {
+        str_builder_putc(sb, load8(&digits));
+        if (n > 1) {
+            str_builder_putc(sb, 46);
+            _msk_sb_digits(sb, &digits, 1, n);
+        }
+        str_builder_putc(sb, 101);
+        var ex = k - 1;
+        if (ex < 0) {
+            str_builder_putc(sb, 45);
+            ex = 0 - ex;
+        }
+        str_builder_add_int(sb, ex);
+        return 0;
+    }
+    _msk_sb_positional(sb, &digits, n, k, 1);
+    return 0;
+}
+
+# ── scalars ──
+
+# Appends x as `{:?}` writes an f64. 0, or -1.
+fn _msk_dbg_f64(a, sb, x: f64): i64 {
+    if (_msk_jw_reserve(a, sb, _MSK_DBG_F64_MAX) != 0) { return 0 - 1; }
+    _msk_fmt_f64_debug(sb, x);
+    return 0;
+}
+
+# Appends the C string `s` as it is (a name, a unit variant, punctuation). 0, or -1.
+fn _msk_dbg_text(a, sb, s): i64 {
+    var n = strlen(s);
+    if (_msk_jw_reserve(a, sb, n) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, s);
+    return 0;
+}
+
+# Appends the `n` bytes at `p` as `{:?}` writes a String (quoted and escaped; _msk_debug_str). At most 6 bytes per
+# byte (`\u{1f}` for a control byte) plus the quotes. 0, or -1.
+fn _msk_dbg_str(a, sb, p, n): i64 {
+    if (n < 0 || _msk_jw_reserve(a, sb, 6 * n + 2) != 0) { return 0 - 1; }
+    _msk_debug_str(sb, p, n);
+    return 0;
+}
+
+# Appends `4 · depth` spaces. 0, or -1.
+fn _msk_dbg_indent(a, sb, depth): i64 {
+    if (depth < 0 || _msk_jw_reserve(a, sb, 4 * depth) != 0) { return 0 - 1; }
+    var k = 0;
+    while (k < 4 * depth) {
+        str_builder_putc(sb, 32);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# ── structs (DebugStruct) ──
+
+# Before a struct's field `name` (C string) at `depth` (the struct's): ` { name: ` for the first field and
+# `, name: ` after, or, alternate, ` {` and a newline for the first, then 4·(depth + 1) spaces and `name: `. The
+# struct's name is written first (_msk_dbg_text). 0, or -1.
+fn _msk_dbg_field(a, sb, alt, depth, name, first): i64 {
+    var e = 0;
+    if (alt == 1) {
+        if (first == 1) { e = _msk_dbg_text(a, sb, " {\n"); }
+        e = e | _msk_dbg_indent(a, sb, depth + 1);
+    } elif (first == 1) {
+        e = _msk_dbg_text(a, sb, " { ");
+    } else {
+        e = _msk_dbg_text(a, sb, ", ");
+    }
+    e = e | _msk_dbg_text(a, sb, name);
+    return e | _msk_dbg_text(a, sb, ": ");
+}
+
+# After a field's or an entry's value: alternate, `,` and a newline; otherwise nothing. 0, or -1.
+fn _msk_dbg_next(a, sb, alt): i64 {
+    if (alt == 1) { return _msk_dbg_text(a, sb, ",\n"); }
+    return 0;
+}
+
+# A struct's end after its `n` fields: nothing for none (Rust writes the bare name), ` }`, or, alternate, 4·depth
+# spaces and `}`. 0, or -1.
+fn _msk_dbg_struct_end(a, sb, alt, depth, n): i64 {
+    if (n == 0) { return 0; }
+    if (alt == 1) { return _msk_dbg_indent(a, sb, depth) | _msk_dbg_text(a, sb, "}"); }
+    return _msk_dbg_text(a, sb, " }");
+}
+
+# ── tuple structs, tuple variants and Some (DebugTuple) ──
+
+# Before a tuple's field at `depth` (the tuple's): `(` for the first and `, ` after, or, alternate, `(` and a newline
+# for the first, then 4·(depth + 1) spaces. The tuple's name (`Some`, `Izhikevich`) is written first. 0, or -1.
+fn _msk_dbg_tfield(a, sb, alt, depth, first): i64 {
+    if (alt == 1) {
+        var e = 0;
+        if (first == 1) { e = _msk_dbg_text(a, sb, "(\n"); }
+        return e | _msk_dbg_indent(a, sb, depth + 1);
+    }
+    if (first == 1) { return _msk_dbg_text(a, sb, "("); }
+    return _msk_dbg_text(a, sb, ", ");
+}
+
+# A tuple's end after its `n` fields: nothing for none, `)`, or, alternate, 4·depth spaces and `)`. 0, or -1.
+fn _msk_dbg_tuple_end(a, sb, alt, depth, n): i64 {
+    if (n == 0) { return 0; }
+    if (alt == 1) { return _msk_dbg_indent(a, sb, depth) | _msk_dbg_text(a, sb, ")"); }
+    return _msk_dbg_text(a, sb, ")");
+}
+
+# ── Vecs and arrays (DebugList) ──
+
+# Before a list's entry at `depth` (the list's; the list opened with `[`, _msk_dbg_text): `, ` before every entry
+# but the first, or, alternate, a newline before the first, then 4·(depth + 1) spaces. 0, or -1.
+fn _msk_dbg_item(a, sb, alt, depth, first): i64 {
+    if (alt == 1) {
+        var e = 0;
+        if (first == 1) { e = _msk_dbg_text(a, sb, "\n"); }
+        return e | _msk_dbg_indent(a, sb, depth + 1);
+    }
+    if (first == 1) { return 0; }
+    return _msk_dbg_text(a, sb, ", ");
+}
+
+# A list's end after its `n` entries: `]`, or, alternate with entries, 4·depth spaces and `]`. 0, or -1.
+fn _msk_dbg_list_end(a, sb, alt, depth, n): i64 {
+    if (alt == 1 && n > 0) { return _msk_dbg_indent(a, sb, depth) | _msk_dbg_text(a, sb, "]"); }
+    return _msk_dbg_text(a, sb, "]");
+}
+
+# ── composites most types are made of ──
+
+# Appends an Option<f64> at `depth`: `None`, or `Some(x)` (alternate: `Some(`, x on its own line, `)`). 0, or -1.
+fn _msk_dbg_opt_f64(a, sb, alt, depth, has, x: f64): i64 {
+    if (has == 0) { return _msk_dbg_text(a, sb, "None"); }
+    var e = _msk_dbg_text(a, sb, "Some");
+    e = e | _msk_dbg_tfield(a, sb, alt, depth, 1);
+    e = e | _msk_dbg_f64(a, sb, x);
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_tuple_end(a, sb, alt, depth, 1);
+}
+
+# Appends the `n` f64s at `w` at `depth` as `{:?}` writes a `Vec<f32>` or `[f32; N]` (D1). 0, or -1.
+fn _msk_dbg_f64_list(a, sb, alt, depth, w, n): i64 {
+    var e = _msk_dbg_text(a, sb, "[");
+    var k = 0;
+    while (k < n) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_item(a, sb, alt, depth, first);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_dbg_f64(a, sb, x);
+        e = e | _msk_dbg_next(a, sb, alt);
+        k = k + 1;
+    }
+    return e | _msk_dbg_list_end(a, sb, alt, depth, n);
+}
+
+# Appends a struct named `name` (C string) of `n` f64 fields at `w`, named by the NUL-separated list `names` (Rust's
+# declaration order), at `depth`, as the derive writes it: the Debug counterpart of _msk_jw_f64_fields. 0, or -1.
+fn _msk_dbg_f64_fields(a, sb, alt, depth, name, w, n, names): i64 {
+    var e = _msk_dbg_text(a, sb, name);
+    var fname = names;
+    var k = 0;
+    while (k < n) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_field(a, sb, alt, depth, fname, first);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_dbg_f64(a, sb, x);
+        e = e | _msk_dbg_next(a, sb, alt);
+        fname = fname + strlen(fname) + 1;
+        k = k + 1;
+    }
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, n);
+}

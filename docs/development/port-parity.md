@@ -324,6 +324,8 @@ every row).
     ASCII controls and DEL, Mn, Me, Mc and Lm Grapheme_Extend, Zs, Zl, Zp, Cc, Cf, Co (up to plane 16), Cn,
     noncharacters, printable non-ASCII in planes 0 and 1, and seven ill-formed UTF-8 inputs (a lone continuation, an
     overlong lead, 3- and 4-byte truncations, a surrogate, past U+10FFFF, 0xFF), plus 120 seeded mixes of them.
+- **Superseded at part 3b (§4.4):** the escape rule below was rebuilt from the general category and Grapheme_Extend,
+  and rustc's recorded escape set showed it wrong on 6 code points. The two bullets that follow are the part-1 record.
 - **Two models:** the Python model of `{:?}` (`rustsrc.debug_str`) is written from Rust's `impl Debug for str` and
   `char::escape_debug_ext`. It reads Grapheme_Extend from the committed Unicode 17.0.0 extract and the category from
   Python's `unicodedata`. The Cyrius side reads the category from the stdlib's tables and Grapheme_Extend from
@@ -369,8 +371,7 @@ every row).
   Display forms).
 - **Rust's `{:?}` of non-ASCII text:** each non-ASCII char costs one `unicode_category` lookup, 1.03 µs on the
   stdlib's hex-text tables. 12 chars, 6 of them non-ASCII, took 7.96 µs with up to two lookups a char. One lookup a char
-  (`_msk_debug_raw`) takes 6.20 µs, which is the floor on those tables. The lookup's cost is in the upstream draft
-  (`docs/development/issues/2026-12-02-unicode-has-no-grapheme-extend.md`).
+  (`_msk_debug_raw`) takes 6.20 µs, the floor on those tables. Part 3b's rustc table (§4.4) took it to 0.59 µs.
 - **A latent bug fixed:** `surface_parity.py` cut each Rust file at its first `#[cfg(test)]`, and pharmacology.rs has
   an indented one at line 292. It would have checked 34 of pharmacology's 48 public items at M2b. It now cuts at the
   top-level one, as `rustsrc.library_part` does, and so does gen.py's scan of event targets.
@@ -409,3 +410,39 @@ every row).
 - **Benchmarks** (x86_64): `_msk_jw_f64(1/60)` 3.35 µs (17 digits by impetus's exact printer); a TransmitterState
   of short values written 2.15 µs, its document parsed and read 3.18 µs.
 - **Gates:** `scripts/gates.sh` exits 0 in 143 s, `json_xcheck.py` among its steps; the four targets print one parity summary line (27,141 ok, 16 accepted), warning-free.
+
+### 4.4 debug, and rustc's str escape set (M1 part 3b, 2026-12-02)
+
+- **Rows:** 9,544, class A, all ok:
+  - `f64::debug`: Rust's `{:?}` of the 9,498 json doubles (60 exact ties among them, rounded up as Display rounds);
+  - seven shapes, each row giving `{:?}` then `{:#?}`: TransmitterState (15 rows), `Option<f64>` (9), `Vec<f64>` with
+    0 to 12 entries (6), `Option<TransmitterState>` (4), `Vec<TransmitterState>` (4), `Vec<Option<f64>>` (4) and
+    `Option<Vec<f64>>` (4). Together they nest a struct in a tuple in a list, two levels below the top.
+- **Against rustc itself:** mastishk runs no Rust. pravash 2.0.0 recorded rustc's Debug output with its Rust generator
+  and froze it. `debug_xcheck.py` runs the models over those recordings and finds 0 differences:
+  - `rustsrc.debug_f64` over 6,871 doubles;
+  - `rustsrc.debug_render` over 35 all-f64 struct rows and 9 FluidParticle rows, in both forms. FluidParticle nests
+    a tuple struct (`DVec3(..)`), an integer and an array.
+
+  The Python renderer nests through a PadAdapter, as core does. The Cyrius helpers write each level's indentation
+  from its depth, so the two are independent.
+- **rustc's escape set, and part 1's rule:** pravash also recorded which code points rustc 1.99.1's `<str as Debug>`
+  writes as `\u{…}`: 910 ranges at Unicode 17.0.0, read from rustc char by char. Part 1 had rebuilt that set from the
+  general category (Zs, Zl, Zp, Cc, Cf, Cs, Co, Cn) and Grapheme_Extend (Unicode 17.0.0). Over all 1,112,064 non-surrogate
+  code points, the rule differs from rustc on 6:
+  - rustc escapes the four Hangul fillers, U+115F, U+1160, U+3164 and U+FFA0 (Lo, printable by category);
+  - rustc writes U+FF9E and U+FF9F, the halfwidth katakana sound marks, as they are (Lm, Grapheme_Extend in Unicode
+    17.0.0).
+
+  So the rule is not rustc's. `src/str_debug_data.cyr` now vendors rustc's own set from pravash's tag 2.0.1
+  (`scripts/vendor_str_debug.py`, `--check` in CI and the gates). It replaces `src/ucd.cyr`, the Grapheme_Extend
+  extract and ledger row L3. The six code points are among the `error::str::debug` rows (now 170), and every row
+  passes.
+- **Cost:** a non-ASCII char is one binary search of the 910 ranges, and printable ASCII takes core's own fast path,
+  no lookup (`tests/error.tcyr` checks the table escapes none of U+0020–U+007E). `_msk_debug_str` of 12 chars with 6
+  non-ASCII: 7.96 µs (part 1) → 6.20 µs (part 2) → 0.59 µs; `"NREM3"`: 122 → 93 ns.
+- **Tests:** `tests/debug.tcyr` has 32 assertions: each f64 form's edges (1e-4, 1e16, −0.0, NaN, ±inf, the smallest
+  subnormal, a tie), empty structs, tuples and lists, a three-level shape pinned whole in both forms, refused growth,
+  and the reserve bound.
+- **Benchmarks** (x86_64): `{:?}` of 1/60, 3.50 µs (17 digits); a TransmitterState in `{:#?}`, 2.93 µs.
+- **Gates:** every check of `scripts/gates.sh` passes (185 s), `debug_xcheck.py` and `vendor_str_debug.py --check` among them; the four targets print one parity summary line (36,689 ok, 16 accepted), warning-free.

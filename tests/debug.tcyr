@@ -1,0 +1,176 @@
+# mastishk — src/debug.cyr: Rust's derived Debug, `{:?}` and `{:#?}` (M1 part 3b)
+# Stdlib auto-included via cyrius.cyml
+#
+# tests/golden/debug.tsv compares `{:?}` of 9,498 doubles and the derived Debug of each shape with the Python model,
+# which debug_xcheck.py checks against rustc's own output (pravash's recordings). Here: the writers never abort (a
+# refused grow returns -1 and writes nothing), the reserve bounds the longest f64 texts, the forms no row reaches (an
+# empty struct and tuple, three levels of nesting, the scalar helpers), and the texts pinned whole.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+
+# 1 if builder `sb` holds exactly the C string `want`.
+fn holds(sb, want) {
+    var n = strlen(want);
+    if (load64(sb + 8) != n) { return 0; }
+    return memeq(load64(sb), want, n);
+}
+
+# The f64 with bit pattern `b`.
+fn f_of(b): f64 {
+    var x: f64 = b;
+    return x;
+}
+
+# x's `{:?}` text in a fresh builder.
+fn dbg_of(x: f64) {
+    var sb = str_builder_new();
+    _msk_dbg_f64(default_alloc(), sb, x);
+    return sb;
+}
+
+# The forms of `{:?}` of an f64: the specials, `.0` on an integer, the exponent form's two edges.
+fn floats() {
+    test_group("debug: {:?} of an f64");
+    assert_eq(holds(dbg_of(0.0), "0.0"), 1, "0.0");
+    assert_eq(holds(dbg_of(f_of(0x8000000000000000)), "-0.0"), 1, "-0.0");
+    assert_eq(holds(dbg_of(1.0), "1.0"), 1, "1.0");
+    assert_eq(holds(dbg_of(0.0001), "0.0001"), 1, "1e-4 is positional");
+    assert_eq(holds(dbg_of(f_of(0x3F1A36E2EB1C432C)), "9.999999999999999e-5"), 1, "just below 1e-4: exponent form");
+    assert_eq(holds(dbg_of(9999999999999998.0), "9999999999999998.0"), 1, "just below 1e16: positional");
+    assert_eq(holds(dbg_of(10000000000000000.0), "1e16"), 1, "1e16: exponent form, no `.0`, no `+`");
+    assert_eq(holds(dbg_of(0.000000015), "1.5e-8"), 1, "1.5e-8");
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    var inf: f64 = 1.0 / z;
+    var ninf: f64 = -inf;
+    assert_eq(holds(dbg_of(nan), "NaN"), 1, "NaN");
+    assert_eq(holds(dbg_of(inf), "inf"), 1, "inf");
+    assert_eq(holds(dbg_of(ninf), "-inf"), 1, "-inf");
+    assert_eq(holds(dbg_of(f_of(0x0000000000000001)), "5e-324"), 1, "the smallest subnormal");
+    assert_eq(holds(dbg_of(f_of(0x8010000000000000)), "-2.2250738585072014e-308"), 1, "-MIN_POSITIVE, 24 bytes");
+    assert_eq(holds(dbg_of(1125899906842624.25), "1125899906842624.3"), 1, "an exact tie rounds up, as Display");
+    return 0;
+}
+
+# Each shape's text whole, in both forms, three levels deep.
+fn layout() {
+    test_group("debug: the layout, {:?} and {:#?}");
+    var a = default_alloc();
+    var sb = str_builder_new();
+    # An empty struct and an empty tuple are their bare names, in both forms.
+    assert_eq(_msk_dbg_text(a, sb, "Unit") | _msk_dbg_struct_end(a, sb, 1, 0, 0), 0, "writes");
+    assert_eq(holds(sb, "Unit"), 1, "an empty struct, {:#?}: its name");
+    store64(sb + 8, 0);
+    _msk_dbg_text(a, sb, "Empty");
+    _msk_dbg_tuple_end(a, sb, 0, 0, 0);
+    assert_eq(holds(sb, "Empty"), 1, "an empty tuple: its name");
+    store64(sb + 8, 0);
+    _msk_dbg_text(a, sb, "[");
+    _msk_dbg_list_end(a, sb, 1, 0, 0);
+    assert_eq(holds(sb, "[]"), 1, "an empty list, {:#?}: []");
+    # Outer { inner: Some([1.0, 2.5]), name: "PFC", n: 3, ok: true, stage: Wake } at three levels.
+    var alt = 0;
+    while (alt < 2) {
+        store64(sb + 8, 0);
+        var w[16];
+        store64(&w, 0x3FF0000000000000);
+        store64(&w + 8, 0x4004000000000000);
+        var e = _msk_dbg_text(a, sb, "Outer");
+        e = e | _msk_dbg_field(a, sb, alt, 0, "inner", 1);
+        e = e | _msk_dbg_text(a, sb, "Some");
+        e = e | _msk_dbg_tfield(a, sb, alt, 1, 1);
+        e = e | _msk_dbg_f64_list(a, sb, alt, 2, &w, 2);
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_tuple_end(a, sb, alt, 1, 1);
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_field(a, sb, alt, 0, "name", 0);
+        e = e | _msk_dbg_str(a, sb, "PFC", 3);
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_field(a, sb, alt, 0, "n", 0);
+        e = e | _msk_jw_u64(a, sb, 3);
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_field(a, sb, alt, 0, "ok", 0);
+        e = e | _msk_jw_bool(a, sb, 1);
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_field(a, sb, alt, 0, "stage", 0);
+        e = e | _msk_dbg_text(a, sb, "Wake");
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_struct_end(a, sb, alt, 0, 5);
+        assert_eq(e, 0, "every write succeeds");
+        if (alt == 0) {
+            var plain = "Outer { inner: Some([1.0, 2.5]), name: \"PFC\", n: 3, ok: true, stage: Wake }";
+            assert_eq(holds(sb, plain), 1, "{:?}");
+        } else {
+            var pretty = str_builder_new();
+            str_builder_add_cstr(pretty, "Outer {\n    inner: Some(\n        [\n            1.0,\n            2.5,\n");
+            str_builder_add_cstr(pretty, "        ],\n    ),\n    name: \"PFC\",\n    n: 3,\n    ok: true,\n");
+            str_builder_add_cstr(pretty, "    stage: Wake,\n}");
+            var same = 0;
+            if (load64(sb + 8) == load64(pretty + 8)) { same = memeq(load64(sb), load64(pretty), load64(sb + 8)); }
+            assert_eq(same, 1, "{:#?}: four spaces a level");
+        }
+        alt = alt + 1;
+    }
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: each writer that needs
+# more room returns -1 and writes nothing.
+fn refused_growth() {
+    test_group("debug: a refused grow returns -1, never exits");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    assert_eq(_msk_dbg_text(a, sb, "Some"), 0, "four bytes fit");
+    var x: f64 = 0.5;
+    assert_eq(_msk_dbg_f64(a, sb, x), 0 - 1, "an f64 needs 32: refused");
+    assert_eq(_msk_dbg_str(a, sb, "PFC", 3), 0 - 1, "a string needs 20: refused");
+    assert_eq(_msk_dbg_indent(a, sb, 2), 0 - 1, "8 spaces: refused");
+    var w[32];
+    assert_eq(_msk_dbg_f64_fields(a, sb, 1, 0, "TransmitterState", &w, 4, "a\0b\0c\0d\0"), 0 - 1, "a struct: refused");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    assert_eq(memeq(&buf, "Some", 4), 1, "and the first write intact");
+    return 0;
+}
+
+# The reserve covers the longest `{:?}` texts with no grow: the builder's buffer never moves.
+fn reserve_bounds() {
+    test_group("debug: the reserve covers the longest f64 texts");
+    var sb = str_builder_new();
+    var a = default_alloc();
+    assert_eq(_msk_jw_reserve(a, sb, 3 * _MSK_DBG_F64_MAX), 0, "room for three f64s");
+    var before = load64(sb);
+    _msk_dbg_f64(a, sb, f_of(0x8010000000000000));
+    _msk_dbg_f64(a, sb, f_of(0xBF202E85BE180B74));
+    _msk_dbg_f64(a, sb, f_of(0xC3361F49F6EF7C2C));
+    assert(load64(sb + 8) <= 3 * _MSK_DBG_F64_MAX, "within the bound");
+    assert_eq(load64(sb), before, "the buffer never moved");
+    return 0;
+}
+
+# Runs the debug suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    floats();
+    layout();
+    refused_growth();
+    reserve_bounds();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

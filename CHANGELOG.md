@@ -62,9 +62,9 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   - Rust's `{:?}` of a str, which the transition's text needs and the Debug writers of M2b and M4 will reuse. It reads a
     text as `String::from_utf8_lossy` does (ADR 002 row 16);
   - a refusal's Display text goes out as one level-gated sakshi DEBUG event, built on the stack.
-- **`src/ucd.cyr`** — generated: Unicode 17.0.0's Grapheme_Extend ranges outside Mn and Me (49 ranges, 160 code
-  points), from a committed extract of DerivedCoreProperties.txt (`scripts/oracle/ucd/`). The stdlib's `lib/unicode`
-  has no Grapheme_Extend; this is `UPSTREAM(L3)`, with an issue drafted for cyrius.
+- **`src/str_debug_data.cyr`** — vendored: the 910 ranges of code points rustc 1.99.1's `<str as Debug>` escapes
+  (Unicode 17.0.0). pravash's Rust generator recorded them char by char, and `scripts/vendor_str_debug.py` copies them
+  from pravash's tag 2.0.1 (`--check` in CI and the gates).
 - **The error rows** — 656 golden rows, class A, all ok: `validate_dt`, each variant's message, every variant's Display
   text and a str's Debug text. Each is modelled in Python from the spec's text (`gen.display_variant`,
   `rustsrc.debug_str`).
@@ -89,6 +89,17 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **debug** (M1 part 3b) — `src/debug.cyr`, the primitives of Rust's derived Debug (D11, ADR 004):
+  - `{:?}` of an f64 (core's `float_to_general_debug`), on fmtf's digit core;
+  - the `{:?}` / `{:#?}` layout of core's DebugStruct, DebugTuple and DebugList, four spaces a nesting level;
+  - an Option, an f64 list and an all-f64 struct, from which most types' writers are made.
+
+  The writers take the builder's allocator and reserve first, as the JSON writers do, so they never abort.
+- **The debug rows** — 9,544 golden rows, class A, all ok: `{:?}` of 9,498 doubles, and seven shapes in both forms.
+  `scripts/oracle/debug_xcheck.py` runs the models over pravash's recordings of rustc itself (6,871 doubles; 44 struct
+  rows in both forms, nested tuple structs and arrays among them) and finds 0 differences.
+- **`tests/debug.tcyr`** (32 assertions) — each f64 form's edges, empty and three-deep shapes, refused growth and the
+  reserve bound.
 - **json** (M1 part 3a) — `src/json.cyr`, the shared helpers behind every type's codec (ADR 004):
   - writers of serde_json 1.0.154's text: an f64, a string, an integer, a bool, null, Option<f64>, an array and an
     all-f64 struct. Each takes the builder's allocator and reserves its worst case first, so it never aborts; a
@@ -104,13 +115,17 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   reuse and each helper's edges. The JSON readers join the fuzz harness, and their benches join the bench file.
 
 ### Fixed
+- **Rust's `{:?}` of a str escapes what rustc escapes.** Part 1 rebuilt rustc's escape set from the general category
+  and Grapheme_Extend, and pravash's recording of rustc showed that rule wrong on 6 code points: rustc escapes the four
+  Hangul fillers and writes U+FF9E and U+FF9F as they are. The set is now rustc's own (`src/str_debug_data.cyr`), which
+  replaces `src/ucd.cyr` and its Grapheme_Extend extract (ADR 002 row 16).
 - **`scripts/surface_parity.py`** cut each Rust file at its first `#[cfg(test)]`, and pharmacology.rs has an indented
   one at line 292. It would have checked only 34 of pharmacology's 48 public items when M2b ports it. It now cuts at
   the top-level one.
 ### Performance
-- **Rust's `{:?}` of a str** (`_msk_debug_str`) looks a non-ASCII char's category up once, not up to twice: 12 chars
-  with 6 non-ASCII, 7.96 µs → 6.20 µs (x86_64). One lookup costs 1.03 µs on the stdlib's tables, so this is their
-  floor; the cost is in the upstream draft.
+- **Rust's `{:?}` of a str** (`_msk_debug_str`): 12 chars with 6 non-ASCII, 7.96 µs → 0.59 µs (x86_64); `"NREM3"`,
+  122 → 93 ns. A non-ASCII char is one search of rustc's 910-range table instead of up to two stdlib category lookups
+  (1.03 µs each, decoding hex text), and printable ASCII takes core's own fast path, no lookup.
 
 ## [1.3.0] - 2026-12-01
 

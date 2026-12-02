@@ -15,11 +15,11 @@ that are already open. None is new, and no open issue already carries a mastishk
 | [memcpy byte loops](2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.addendum.md) | cyrius `docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md` | a 2.7 KB state: `memcpy` 4.47 µs, struct assignment 62 ns (probe 2) |
 | [span level check](2026-11-11-span-enter-has-no-level-check.addendum.md) | sakshi `docs/development/issues/2026-11-11-span-enter-has-no-level-check.md` | a raw filtered span costs +170–210 ns on a ~360 ns tick; gated, +3–13 ns (probe 7) |
 
-## Drafted at M1 part 1 (2026-12-02), not yet filed
+## Withdrawn at M1 part 3b (2026-12-02)
 
-| Draft | Target | What it asks |
-|---|---|---|
-| [unicode Grapheme_Extend](2026-12-02-unicode-has-no-grapheme-extend.md) | cyrius `docs/development/issues/` (new) | a Grapheme_Extend property in `lib/unicode`, which Rust's `{:?}` of a str needs; mastishk's stand-in is `src/ucd.cyr` (`UPSTREAM(L3)`) |
+A draft asking cyrius for a Grapheme_Extend property in `lib/unicode` (for Rust's `{:?}` of a str) was withdrawn
+unfiled. pravash's recording of rustc showed that rustc's escape set is not the category-and-Grapheme_Extend rule, and
+mastishk now vendors rustc's own set (`src/str_debug_data.cyr`), so it no longer needs the property.
 
 Already in cyrius, or in flight:
 - the four language and stdlib proposals of 2026-12-02 (`cyrius/docs/development/proposals/`);

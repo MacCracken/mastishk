@@ -45,9 +45,9 @@ stdlib = ["assert", "bench", "overflow"]
 # holds the generated constants, the vendored correctly rounded primitives (src/crmath_data.cyr before src/crmath.cyr,
 # which reads its tables; scripts/vendor_crmath.py) and the Rust-semantics helpers. Each module joins at its
 # milestone, its generated data file ahead of it. The planned order (port plan §4.1):
-#   constants → crmath_data → crmath → mathx → fmtf → ucd → error → logging → json → neurotransmitter → receptor →
-#   pharmacology_data → pharmacology → hpa → chronobiology → sleep → inflammation → gut_brain → autonomic →
-#   regions → dmn → eeg → circuit → spike_heap → spiking → coupling → brain → bridge
+#   constants → crmath_data → crmath → mathx → fmtf → str_debug_data → error → logging → json → debug →
+#   neurotransmitter → receptor → pharmacology_data → pharmacology → hpa → chronobiology → sleep → inflammation →
+#   gut_brain → autonomic → regions → dmn → eeg → circuit → spike_heap → spiking → coupling → brain → bridge
 # [lib.biochemistry] (dist/mastishk-biochemistry.cyr) is [lib] plus src/biochemistry.cyr (M7); its consumer declares
 # rasayan, as mastishk does behind `[features] biochemistry`.
 [lib]
@@ -57,8 +57,9 @@ modules = [
     "src/crmath.cyr",
     "src/mathx.cyr",
     "src/fmtf.cyr",
-    "src/ucd.cyr",
+    "src/str_debug_data.cyr",
     "src/error.cyr",
     "src/logging.cyr",
     "src/json.cyr",
+    "src/debug.cyr",
 ]

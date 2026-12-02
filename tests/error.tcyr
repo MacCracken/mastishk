@@ -11,7 +11,7 @@ include "src/crmath_data.cyr"
 include "src/crmath.cyr"
 include "src/mathx.cyr"
 include "src/fmtf.cyr"
-include "src/ucd.cyr"
+include "src/str_debug_data.cyr"
 include "src/error.cyr"
 
 # ── the captured events ──
@@ -209,15 +209,27 @@ fn debug_str() {
     # a, U+0301 (Mn: escaped), tab, DEL, then ED A0 80: three ill-formed subparts, three U+FFFD (printable)
     assert_eq(_tx_is(sb, "\"a\\u{301}\\t\\u{7f}\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\""), 1,
         "Mn, tab, DEL and a surrogate's three subparts");
-    assert_eq(_msk_is_grapheme_extended(3006), 1, "U+0BBE (Mc, Other_Grapheme_Extend) is grapheme-extended");
-    assert_eq(_msk_is_grapheme_extended(2307), 0, "U+0903 (Mc) is not");
-    assert_eq(_msk_is_grapheme_extended(65438), 1, "U+FF9E (Lm) is");
-    assert_eq(_msk_is_grapheme_extended(767), 0, "U+02FF: below the first");
-    assert_eq(_msk_is_grapheme_extended(917631), 1, "U+E007F: the table's last code point");
-    assert_eq(_msk_is_grapheme_extended(917632), 0, "U+E0080: past it");
-    assert_eq(_msk_is_printable(160), 0, "U+00A0 (Zs) is not printable");
-    assert_eq(_msk_is_printable(32), 1, "U+0020 is");
-    assert_eq(_msk_is_printable(128512), 1, "U+1F600 (So) is");
+    # rustc's escape set (src/str_debug_data.cyr), at each kind of edge.
+    assert_eq(_msk_debug_escapes(3006), 1, "U+0BBE (Mc, Grapheme_Extend): escaped");
+    assert_eq(_msk_debug_escapes(2307), 0, "U+0903 (Mc): written");
+    assert_eq(_msk_debug_escapes(65438), 0, "U+FF9E (Lm, Grapheme_Extend in Unicode 17): rustc writes it");
+    assert_eq(_msk_debug_escapes(12644), 1, "U+3164 HANGUL FILLER (Lo): rustc escapes it");
+    assert_eq(_msk_debug_escapes(767), 0, "U+02FF: written");
+    assert_eq(_msk_debug_escapes(768), 1, "U+0300 (Mn): escaped");
+    assert_eq(_msk_debug_escapes(160), 1, "U+00A0 (Zs): escaped");
+    assert_eq(_msk_debug_escapes(32), 0, "U+0020: written");
+    assert_eq(_msk_debug_escapes(1), 1, "U+0001: escaped (the table's first range)");
+    assert_eq(_msk_debug_escapes(0), 0, "U+0000: not in the table (`\\0` by name)");
+    assert_eq(_msk_debug_escapes(128512), 0, "U+1F600 (So): written");
+    assert_eq(_msk_debug_escapes(1114111), 1, "U+10FFFF: escaped (the table's last range)");
+    # The fast path writes printable ASCII unlooked-up: the table escapes none of it.
+    var cp = 32;
+    var asc = 0;
+    while (cp <= 126) {
+        asc = asc + _msk_debug_escapes(cp);
+        cp = cp + 1;
+    }
+    assert_eq(asc, 0, "U+0020 to U+007E: none escaped, as the fast path assumes");
     return 0;
 }
 

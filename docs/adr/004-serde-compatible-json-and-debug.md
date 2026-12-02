@@ -33,7 +33,8 @@ defects. The stdlib has no shortest-digit printer and no `Debug` derive.
    in index order. That array is the same as 1.x's because the heap transcribes std's algorithm (D9).
 3. **1.x documents load.** Their f32 decimal text is read as the nearest f64 of that text (ADR 002 row 11). A 1.x
    document's `clock_ms` wins over `time_ms` (ADR 002 row 5).
-4. **`Debug` is carried** (D11) as `msk_<type>_debug(sb, alternate)`, on `fmtf.cyr`'s Debug form, in each module's
+4. **`Debug` is carried** (D11) as `msk_<type>_debug(sb, alternate)` (as built: `(a, sb, alt, depth, p)`, M1 part
+   3b), on `fmtf.cyr`'s digit core, in each module's
    milestone beside its codecs.
 5. **Golden comparison:**
    - JSON text is class A against serde_json's text of the reference values, as the Python model writes it;
@@ -80,7 +81,24 @@ length.
 - **Cost** (x86_64): one 17-digit f64's text 3.35 µs (impetus's exact printer; recorded, not changed here); a
   four-field TransmitterState written 2.15 µs and read back 3.18 µs.
 
-Part 3b carries Debug's primitives (Rust's `{:?}` of an f64, the `{:#?}` layout).
+## As built (M1 part 3b, 2026-12-02)
+
+`src/debug.cyr` holds Debug's primitives. A type's writer is `msk_<type>_debug(a, sb, alt, depth, p)`: it takes the
+builder's allocator, as the JSON writers do, so it can reserve first and never abort. Point 4's `(sb, alternate)`
+gains the allocator and the nesting depth.
+
+- **An f64:** `_msk_fmt_f64_debug` is core's `float_to_general_debug`, on fmtf's digit core. It writes the shortest
+  digits with an exact tie rounded up, as Display does: exponent form `d.ddde<k>` when x is not 0 and |x| < 1e-4 or
+  |x| ≥ 1e16, positional with `.0` otherwise, and `NaN`, `inf`, `-inf`, `-0.0`.
+- **The layout:** `_msk_dbg_field` / `_msk_dbg_struct_end` (DebugStruct), `_msk_dbg_tfield` / `_msk_dbg_tuple_end`
+  (DebugTuple, `Some` included) and `_msk_dbg_item` / `_msk_dbg_list_end` (DebugList) write what core's builders
+  write. Each level indents its own lines from its depth, which gives the same text as core's PadAdapter.
+  `_msk_dbg_opt_f64`, `_msk_dbg_f64_list` and `_msk_dbg_f64_fields` are the composites most types are made of.
+- **A String:** `_msk_debug_str` escapes what rustc escapes: `src/str_debug_data.cyr`, rustc 1.99.1's own set as
+  pravash recorded it (ADR 002 row 16).
+- **Checked against rustc:** `tests/golden/debug.tsv` (9,544 rows) comes from gen.py's models, and
+  `scripts/oracle/debug_xcheck.py` runs those models over pravash's recordings of rustc: 6,871 doubles and 44 struct
+  rows in both forms. It finds 0 differences.
 
 ## Consequences
 

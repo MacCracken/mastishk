@@ -23,6 +23,8 @@
 # - `json` rows (M1 part 3a): src/json.cyr's writers (serde_json's text, byte for byte) and readers (serde's decision,
 #   the value correctly rounded), and Rust's Display of an f64, class A; a reader row hitting one of bayan's filed gaps
 #   is accepted under ADR 004;
+# - `debug` rows (M1 part 3b): src/debug.cyr's `{:?}` of an f64 and the derived Debug of each shape, `{:?}` and
+#   `{:#?}`, class A;
 # - `math` rows: classes A and B on the builtins (abs, ceil), unary minus and src/mathx.cyr's Rust-semantics helpers;
 #   class C (exp, ln, cos, powf) on src/crmath.cyr's correctly rounded primitives (vendored from kimiya 2.0.1), at
 #   0 ulp (ADR 003). The stdlib's counterparts run as ungated shadow lines (port-parity.md §0, §2).
@@ -33,10 +35,11 @@ include "src/crmath_data.cyr"
 include "src/crmath.cyr"
 include "src/mathx.cyr"
 include "src/fmtf.cyr"
-include "src/ucd.cyr"
+include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
+include "src/debug.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -419,6 +422,127 @@ fn _par_json(fp, fl): i64 {
     return 1;
 }
 
+# ── debug rows ──────────────────────────────────────────────────────────────────────
+# src/debug.cyr (M1 part 3b): Rust's `{:?}` of an f64, and the derived Debug of each shape, `{:?}` then `{:#?}`, built
+# from the helpers as a type's writer builds it, into a builder reset per form.
+
+var _par_dsb = 0;
+
+# The names of TransmitterState's fields, in Rust's declaration order.
+var _par_ts_names = "level\0baseline\0synthesis_rate\0clearance_rate\0";
+
+# Writes the shape `fp` from the row's inputs at `alt`, at depth 0: 0, -1 on a refused grow, or -2 for no shape.
+fn _par_debug_shape(a, sb, fp, fl, alt): i64 {
+    var w[128];
+    var n = _par_in_n;
+    var j = 0;
+    var e = 0;
+    if (_par_eq(fp, fl, "Debug<TransmitterState>") == 1 && n == 4) {
+        while (j < 4) {
+            store64(&w + 8 * j, _par_in(j));
+            j = j + 1;
+        }
+        return _msk_dbg_f64_fields(a, sb, alt, 0, "TransmitterState", &w, 4, _par_ts_names);
+    }
+    if (_par_eq(fp, fl, "Debug<Option<f64>>") == 1 && n == 1) {
+        if (load64(_par_in_k) == 110) { return _msk_dbg_opt_f64(a, sb, alt, 0, 0, 0.0); }
+        var x: f64 = _par_in(0);
+        return _msk_dbg_opt_f64(a, sb, alt, 0, 1, x);
+    }
+    if (_par_eq(fp, fl, "Debug<Vec<f64>>") == 1 && n <= 16) {
+        while (j < n) {
+            store64(&w + 8 * j, _par_in(j));
+            j = j + 1;
+        }
+        return _msk_dbg_f64_list(a, sb, alt, 0, &w, n);
+    }
+    if (_par_eq(fp, fl, "Debug<Option<TransmitterState>>") == 1) {
+        if (n == 1 && load64(_par_in_k) == 110) { return _msk_dbg_text(a, sb, "None"); }
+        if (n != 4) { return 0 - 2; }
+        while (j < 4) {
+            store64(&w + 8 * j, _par_in(j));
+            j = j + 1;
+        }
+        e = _msk_dbg_text(a, sb, "Some");
+        e = e | _msk_dbg_tfield(a, sb, alt, 0, 1);
+        e = e | _msk_dbg_f64_fields(a, sb, alt, 1, "TransmitterState", &w, 4, _par_ts_names);
+        e = e | _msk_dbg_next(a, sb, alt);
+        return e | _msk_dbg_tuple_end(a, sb, alt, 0, 1);
+    }
+    if (_par_eq(fp, fl, "Debug<Vec<TransmitterState>>") == 1 && n % 4 == 0 && n <= 16) {
+        while (j < n) {
+            store64(&w + 8 * j, _par_in(j));
+            j = j + 1;
+        }
+        e = _msk_dbg_text(a, sb, "[");
+        var k = 0;
+        while (4 * k < n) {
+            var first = 0;
+            if (k == 0) { first = 1; }
+            e = e | _msk_dbg_item(a, sb, alt, 0, first);
+            e = e | _msk_dbg_f64_fields(a, sb, alt, 1, "TransmitterState", &w + 32 * k, 4, _par_ts_names);
+            e = e | _msk_dbg_next(a, sb, alt);
+            k = k + 1;
+        }
+        return e | _msk_dbg_list_end(a, sb, alt, 0, n / 4);
+    }
+    if (_par_eq(fp, fl, "Debug<Vec<Option<f64>>>") == 1) {
+        e = _msk_dbg_text(a, sb, "[");
+        while (j < n) {
+            var first2 = 0;
+            if (j == 0) { first2 = 1; }
+            e = e | _msk_dbg_item(a, sb, alt, 0, first2);
+            if (load64(_par_in_k + 8 * j) == 110) {
+                e = e | _msk_dbg_opt_f64(a, sb, alt, 1, 0, 0.0);
+            } else {
+                var y: f64 = _par_in(j);
+                e = e | _msk_dbg_opt_f64(a, sb, alt, 1, 1, y);
+            }
+            e = e | _msk_dbg_next(a, sb, alt);
+            j = j + 1;
+        }
+        return e | _msk_dbg_list_end(a, sb, alt, 0, n);
+    }
+    if (_par_eq(fp, fl, "Debug<Option<Vec<f64>>>") == 1 && n >= 1 && n <= 16) {
+        if (_par_in(0) == 0) { return _msk_dbg_text(a, sb, "None"); }
+        while (j + 1 < n) {
+            store64(&w + 8 * j, _par_in(j + 1));
+            j = j + 1;
+        }
+        e = _msk_dbg_text(a, sb, "Some");
+        e = e | _msk_dbg_tfield(a, sb, alt, 0, 1);
+        e = e | _msk_dbg_f64_list(a, sb, alt, 1, &w, n - 1);
+        e = e | _msk_dbg_next(a, sb, alt);
+        return e | _msk_dbg_tuple_end(a, sb, alt, 0, 1);
+    }
+    return 0 - 2;
+}
+
+# The debug rows: `f64::debug` (one text), or a shape's `{:?}` and `{:#?}` texts.
+fn _par_debug(fp, fl): i64 {
+    if (_par_dsb == 0) { _par_dsb = str_builder_new(); }
+    var sb = _par_dsb;
+    var a = default_alloc();
+    store64(sb + 8, 0);
+    if (_par_eq(fp, fl, "f64::debug") == 1) {
+        if (load64(_par_in_k) != 102) { return 0 - 1; }
+        var x: f64 = _par_in(0);
+        if (_msk_dbg_f64(a, sb, x) != 0) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var alt = 0;
+    while (alt < 2) {
+        store64(sb + 8, 0);
+        var rc = _par_debug_shape(a, sb, fp, fl, alt);
+        if (rc == 0 - 2) { return 0; }
+        if (rc != 0) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        alt = alt + 1;
+    }
+    return 1;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -429,6 +553,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "error") == 1) { return _par_error(fp, fl); }
     if (_par_eq(mp, ml, "logging") == 1) { return _par_logging(fp, fl); }
     if (_par_eq(mp, ml, "json") == 1) { return _par_json(fp, fl); }
+    if (_par_eq(mp, ml, "debug") == 1) { return _par_debug(fp, fl); }
     return 0;
 }
 

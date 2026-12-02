@@ -51,10 +51,10 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
 | `tests/golden/error.tsv` | 656 | error.rs (M1 part 1), class A: `validate_dt` (228); each variant's message from its `#[error]` text (6); thiserror's Display of every variant (256), read from the spec's format strings (`gen.display_variant`); Rust's `{:?}` of a str (166, `rustsrc.debug_str`), every escape branch and ill-formed UTF-8 read as `from_utf8_lossy` reads it |
 | `tests/golden/logging.tsv` | 196 | logging.rs (M1 part 2), class A: the level `init` and `init_with_level` give mastishk's 16 event targets for each `MASTISHK_LOG` form and default (ADR 002 row 8's grammar; a refused form takes the default, noted). `logging_xcheck.py` compares the forms with Rust's own filter through rasayan 2.0.1's measurement |
 | `tests/golden/json.tsv` | 20,429 | M1 part 3a, class A: serde_json 1.0.154's text of 9,498 doubles (60 exact ties among them) and Rust's Display of each; a String, u32, usize, bool, Option<f64>, `Vec<f64>`, `[f64; 12]` and TransmitterState written; 1,238 documents read as those kinds, the value correctly rounded. The reader model is rasayan's, and `json_xcheck.py` runs it over rasayan's 19,943 rows of serde_json's own output |
-| `tests/golden/modules.txt` | 5 | The module list the harness reads |
+| `tests/golden/debug.tsv` | 9,544 | M1 part 3b, class A: Rust's `{:?}` of the json doubles, and the derived Debug of each shape mastishk's types are made of (a TransmitterState, `Option<f64>`, `Vec<f64>`, an Option and a Vec of TransmitterStates, `Vec<Option<f64>>`, `Option<Vec<f64>>`), `{:?}` and `{:#?}` per row. `debug_xcheck.py` runs both models over pravash's recordings of rustc |
+| `tests/golden/modules.txt` | 6 | The module list the harness reads |
 | `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
 | `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
-| `src/ucd.cyr` | 49 ranges | Unicode 17.0.0's Grapheme_Extend ranges outside Mn and Me, from `ucd/GraphemeExtend-17.0.0.txt` (`ucd/README.md`), for `_msk_is_grapheme_extended`: `UPSTREAM(L3)` |
 
 Rust 1.100's semantics for `min`, `max`, `clamp`, `ceil` and the casts are rasayan's recorded ones (its probe 0 and
 port-parity §0). mastishk's probe 0 reproduces rasayan's on this toolchain byte for byte (`docs/development/
