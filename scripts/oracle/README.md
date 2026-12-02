@@ -42,15 +42,17 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
   - T: trajectory;
   - F: functional, measured, never gated.
 
-## What's generated (M0 part 2)
+## What's generated (M0 part 2, then M1)
 
 | Output | Rows / lines | What it is |
 |---|---|---|
 | `tests/golden/constants.tsv` | 53 | Every scalar const of the spec's library code (49 f64, 4 integers; one tuple as two values), class A. Under D1 an f32 const is the nearest f64 of its decimal text, and an expression is evaluated in binary64. The one non-scalar item, `TransmitterTarget::ALL`, is excused to pharmacology's enum rows (M2b); `gen.py` proves the coverage |
 | `tests/golden/math.tsv` | 5,823 | Each std method the library calls (port plan §8.1): `abs`, `neg`, `is_finite`, `is_nan`, `min`, `max`, `clamp`, `ceil`, `as_u64` (A); `powi(2)`, `rem_euclid(24)` (B); `exp`, `ln`, `cos`, `powf` (C, MPFR). It covers special values, mastishk's ranges and seeded draws (xorshift64*) |
-| `tests/golden/modules.txt` | 2 | The module list the harness reads |
+| `tests/golden/error.tsv` | 656 | error.rs (M1 part 1), class A: `validate_dt` (228); each variant's message from its `#[error]` text (6); thiserror's Display of every variant (256), read from the spec's format strings (`gen.display_variant`); Rust's `{:?}` of a str (166, `rustsrc.debug_str`), every escape branch and ill-formed UTF-8 read as `from_utf8_lossy` reads it |
+| `tests/golden/modules.txt` | 3 | The module list the harness reads |
 | `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
 | `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
+| `src/ucd.cyr` | 49 ranges | Unicode 17.0.0's Grapheme_Extend ranges outside Mn and Me, from `ucd/GraphemeExtend-17.0.0.txt` (`ucd/README.md`), for `_msk_is_grapheme_extended`: `UPSTREAM(L3)` |
 
 Rust 1.100's semantics for `min`, `max`, `clamp`, `ceil` and the casts are rasayan's recorded ones (its probe 0 and
 port-parity §0). mastishk's probe 0 reproduces rasayan's on this toolchain byte for byte (`docs/development/

@@ -308,3 +308,32 @@ The module and its rows come at M3.
 
 The table, the key failures and their consequences are in ADR 005. The full matrix is the probe's output (`--all` for
 every row).
+
+## 4. Modules
+
+### 4.1 error (M1 part 1, 2026-12-02)
+
+- **Rows:** 656, class A, all ok on x86_64 ELF, `--bounds`, PE and aarch64:
+  - `error::validate_dt`, 228 rows: the specials, mastishk's step sizes and 200 seeded draws. NaN and ±inf give
+    `NonFiniteTimeDelta` before the sign test, and −0 passes;
+  - `error::MastishkError::message`, 6 rows: each variant's `#[error]` text up to its first payload, read from the spec;
+  - `display_f` (120), `display_text` (22), `display_level` (85) and `display_transition` (29): thiserror's whole
+    Display text of each variant. Python renders each from the spec's own format string (`gen.display_variant`), and
+    the four writers must give the same bytes and return the length they wrote;
+  - `error::str::debug`, 166 rows: Rust's `{:?}` of a str over every branch. That covers the six named escapes,
+    ASCII controls and DEL, Mn, Me, Mc and Lm Grapheme_Extend, Zs, Zl, Zp, Cc, Cf, Co (up to plane 16), Cn,
+    noncharacters, printable non-ASCII in planes 0 and 1, and seven ill-formed UTF-8 inputs (a lone continuation, an
+    overlong lead, 3- and 4-byte truncations, a surrogate, past U+10FFFF, 0xFF), plus 120 seeded mixes of them.
+- **Two models:** the Python model of `{:?}` (`rustsrc.debug_str`) is written from Rust's `impl Debug for str` and
+  `char::escape_debug_ext`. It reads Grapheme_Extend from the committed Unicode 17.0.0 extract and the category from
+  Python's `unicodedata`. The Cyrius side reads the category from the stdlib's tables and Grapheme_Extend from
+  `src/ucd.cyr`. The rows use only code points assigned by Unicode 6.0, so Python's Unicode version (16.0 here) cannot
+  move a row, and `gen.py` fails if one is unassigned.
+- **Grapheme_Extend outside Mn and Me:** 160 code points in 49 ranges at Unicode 17.0.0 (61 Mc, 2 Lm, 97 Cf). perl's
+  `\p{Grapheme_Extend}` (Unicode 17.0.0) gives the same 160. A writer that used Mn | Me alone would write the 63 Mc and
+  Lm code points raw where Rust escapes them.
+- **Rust tests:** error.rs's 3 and tests/integration.rs's 4 error-Display tests pass as written, with each text also
+  pinned whole (`tests/error.tcyr`, 76 assertions).
+- **Surface:** `scripts/surface_parity.py` finds error's 9 public items, 0 missing; the ledger has 7 of 325 Rust tests
+  ported and none due unported.
+- **Gates:** `scripts/gates.sh` exits 0 in 122 s; the four targets print one parity summary line, and `cyrius test` is warning-free on each.

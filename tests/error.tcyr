@@ -1,0 +1,292 @@
+# mastishk — src/error.cyr: Rust 1.3.0's error tests, ported, and the Cyrius surface
+# Stdlib auto-included via cyrius.cyml
+#
+# The three Rust tests of `error.rs` (`mod tests`) and the four error-Display tests of tests/integration.rs run here as
+# they are written (D1: on f64); tests/golden/error.tsv holds their cases among its rows. Beside them: every code's
+# name and message (ADR 002 row 2), the writers' contract on a buffer too small, Rust's `{:?}` of a str, and each
+# refusal's DEBUG event, captured through sakshi's emit hook and compared with Rust's Display text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/ucd.cyr"
+include "src/error.cyr"
+
+# ── the captured events ──
+var _ev_buf[1024];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 1024) { n = 1024; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# 1 when _msk_validate_dt accepts dt.
+fn accepts(dt: f64) {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 0) { return 1; }
+    return 0;
+}
+
+# The code _msk_validate_dt refuses dt with, or -1 when it accepts it.
+fn refusal(dt: f64) {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return v; }
+    return 0 - 1;
+}
+
+# Rust's `test_validate_dt_accepts_zero_and_positive`: 0, 1 and f32::MAX (the f64 port takes f32::MAX's value).
+# rust src/error.rs: test_validate_dt_accepts_zero_and_positive
+fn accepts_zero_and_positive() {
+    test_group("error: test_validate_dt_accepts_zero_and_positive");
+    assert_eq(accepts(0.0), 1, "validate_dt(0.0) is Ok");
+    assert_eq(accepts(1.0), 1, "validate_dt(1.0) is Ok");
+    var f32max: f64 = 340282346638528859811704183484516925440.0;
+    assert_eq(accepts(f32max), 1, "validate_dt(f32::MAX) is Ok");
+    var nz: f64 = -0.0;
+    assert_eq(accepts(nz), 1, "validate_dt(-0.0) is Ok: -0 is not < 0");
+    return 0;
+}
+
+# Rust's `test_validate_dt_rejects_negative`.
+# rust src/error.rs: test_validate_dt_rejects_negative
+fn rejects_negative() {
+    test_group("error: test_validate_dt_rejects_negative");
+    var m: f64 = -1.0;
+    assert_eq(refusal(m), MSK_ERR_NEGATIVE_TIME_DELTA, "validate_dt(-1.0) is NegativeTimeDelta");
+    return 0;
+}
+
+# Rust's `test_validate_dt_rejects_non_finite`: NaN, +inf and -inf, each NonFiniteTimeDelta (checked before the sign).
+# rust src/error.rs: test_validate_dt_rejects_non_finite
+fn rejects_non_finite() {
+    test_group("error: test_validate_dt_rejects_non_finite");
+    var z: f64 = 0.0;
+    var one: f64 = 1.0;
+    var nan: f64 = z / z;
+    var inf: f64 = one / z;
+    var ninf: f64 = -inf;
+    assert_eq(refusal(nan), MSK_ERR_NON_FINITE_TIME_DELTA, "validate_dt(NaN) is NonFiniteTimeDelta");
+    assert_eq(refusal(inf), MSK_ERR_NON_FINITE_TIME_DELTA, "validate_dt(inf) is NonFiniteTimeDelta");
+    assert_eq(refusal(ninf), MSK_ERR_NON_FINITE_TIME_DELTA, "validate_dt(-inf) is NonFiniteTimeDelta, not Negative");
+    return 0;
+}
+
+# ── tests/integration.rs: each error's Display ──
+
+var _tx_hdr[24];
+var _tx_buf[512];
+
+# An empty builder over a 512-byte buffer, which every text below fits.
+fn _tx() {
+    return _msk_sb_on(&_tx_hdr, &_tx_buf, 512);
+}
+
+# 1 when the text in builder sb contains the C string `needle` (Rust's `str::contains`).
+fn _tx_has(sb, needle) {
+    var n = strlen(needle);
+    var len = load64(sb + 8);
+    var k = 0;
+    while (k + n <= len) {
+        if (memeq(load64(sb) + k, needle, n) == 1) { return 1; }
+        k = k + 1;
+    }
+    return 0;
+}
+
+# 1 when the text in builder sb is the C string `want`.
+fn _tx_is(sb, want) {
+    var n = strlen(want);
+    if (load64(sb + 8) != n) { return 0; }
+    return memeq(load64(sb), want, n);
+}
+
+# Rust builds `LevelOutOfRange { name: "serotonin", value: 1.5, min: 0.0, max: 1.0 }` and checks its text holds the
+# name and the three numbers; the whole text is pinned too.
+# rust tests/integration.rs: test_error_display_level_out_of_range
+fn display_level_out_of_range() {
+    test_group("integration: test_error_display_level_out_of_range");
+    var sb = _tx();
+    var w = msk_error_display_level(sb, "serotonin", 9, 1.5, 0.0, 1.0);
+    assert_eq(w, load64(sb + 8), "the whole text was written");
+    assert_eq(_tx_has(sb, "serotonin"), 1, "contains the name");
+    assert_eq(_tx_has(sb, "1.5"), 1, "contains the value");
+    assert_eq(_tx_has(sb, "0"), 1, "contains the minimum");
+    assert_eq(_tx_has(sb, "1"), 1, "contains the maximum");
+    assert_eq(_tx_is(sb, "neurotransmitter level out of range: serotonin = 1.5 (expected 0..=1)"), 1,
+        "thiserror's text");
+    return 0;
+}
+
+# rust tests/integration.rs: test_error_display_invalid_circuit
+fn display_invalid_circuit() {
+    test_group("integration: test_error_display_invalid_circuit");
+    var sb = _tx();
+    msk_error_display_text(sb, MSK_ERR_INVALID_CIRCUIT, "no populations", 14);
+    assert_eq(_tx_has(sb, "no populations"), 1, "contains the reason");
+    assert_eq(_tx_is(sb, "invalid circuit: no populations"), 1, "thiserror's text");
+    return 0;
+}
+
+# Rust's format writes each stage name as `{:?}` does: quoted.
+# rust tests/integration.rs: test_error_display_invalid_sleep_transition
+fn display_invalid_sleep_transition() {
+    test_group("integration: test_error_display_invalid_sleep_transition");
+    var sb = _tx();
+    msk_error_display_transition(sb, "Wake", 4, "NREM3", 5);
+    assert_eq(_tx_has(sb, "Wake"), 1, "contains the from stage");
+    assert_eq(_tx_has(sb, "NREM3"), 1, "contains the to stage");
+    assert_eq(_tx_is(sb, "invalid sleep transition: \"Wake\" -> \"NREM3\""), 1, "thiserror's text, names quoted");
+    return 0;
+}
+
+# rust tests/integration.rs: test_error_display_negative_time_delta
+fn display_negative_time_delta() {
+    test_group("integration: test_error_display_negative_time_delta");
+    var sb = _tx();
+    var m: f64 = -1.0;
+    msk_error_display_f(sb, MSK_ERR_NEGATIVE_TIME_DELTA, m);
+    assert_eq(_tx_has(sb, "-1"), 1, "contains -1");
+    assert_eq(_tx_is(sb, "negative time delta: -1"), 1, "thiserror's text");
+    return 0;
+}
+
+# A writer never grows its builder: on a buffer too small it writes what fits and returns the whole text's length.
+fn writer_contract() {
+    test_group("error: writers into a buffer too small");
+    var hdr[24];
+    var buf[16];
+    var sb = _msk_sb_on(&hdr, &buf, 16);
+    var w = msk_error_display_level(sb, "serotonin", 9, 1.5, 0.0, 1.0);
+    assert_eq(w, 69, "returns the whole text's length");
+    assert_eq(load64(sb + 8), 16, "writes only what fits");
+    assert_eq(load64(sb + 16), 16, "never grows the builder");
+    assert_eq(memeq(load64(sb), "neurotransmitter", 16), 1, "the text's first 16 bytes");
+    sb = _msk_sb_on(&hdr, &buf, 16);
+    w = msk_error_display_transition(sb, "Wake", 4, "NREM3", 5);
+    assert_eq(w, 43, "the transition's whole length");
+    assert_eq(load64(sb + 8), 16, "cut at the buffer");
+    sb = _msk_sb_on(&hdr, &buf, 0);
+    w = msk_error_display_text(sb, MSK_ERR_INVALID_CIRCUIT, "x", 1);
+    assert_eq(w, 18, "a zero-capacity builder still measures");
+    assert_eq(load64(sb + 8), 0, "and holds nothing");
+    return 0;
+}
+
+# Rust's `{:?}` of a str: each escape branch, and a text that is not UTF-8 read as from_utf8_lossy reads it.
+fn debug_str() {
+    test_group("error: Rust's {:?} of a str");
+    var sb = _tx();
+    _msk_debug_str(sb, "it's \"q\" \\", 10);
+    assert_eq(_tx_is(sb, "\"it's \\\"q\\\" \\\\\""), 1, "quotes and backslash escaped, the apostrophe not");
+    var raw[16];
+    store8(&raw, 97);
+    store8(&raw + 1, 204);
+    store8(&raw + 2, 129);
+    store8(&raw + 3, 9);
+    store8(&raw + 4, 127);
+    store8(&raw + 5, 237);
+    store8(&raw + 6, 160);
+    store8(&raw + 7, 128);
+    sb = _tx();
+    var w = _msk_debug_str(sb, &raw, 8);
+    assert_eq(w, load64(sb + 8), "returns what it wrote");
+    # a, U+0301 (Mn: escaped), tab, DEL, then ED A0 80: three ill-formed subparts, three U+FFFD (printable)
+    assert_eq(_tx_is(sb, "\"a\\u{301}\\t\\u{7f}\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\""), 1,
+        "Mn, tab, DEL and a surrogate's three subparts");
+    assert_eq(_msk_is_grapheme_extended(3006), 1, "U+0BBE (Mc, Other_Grapheme_Extend) is grapheme-extended");
+    assert_eq(_msk_is_grapheme_extended(2307), 0, "U+0903 (Mc) is not");
+    assert_eq(_msk_is_grapheme_extended(65438), 1, "U+FF9E (Lm) is");
+    assert_eq(_msk_is_grapheme_extended(767), 0, "U+02FF: below the first");
+    assert_eq(_msk_is_grapheme_extended(917631), 1, "U+E007F: the table's last code point");
+    assert_eq(_msk_is_grapheme_extended(917632), 0, "U+E0080: past it");
+    assert_eq(_msk_is_printable(160), 0, "U+00A0 (Zs) is not printable");
+    assert_eq(_msk_is_printable(32), 1, "U+0020 is");
+    assert_eq(_msk_is_printable(128512), 1, "U+1F600 (So) is");
+    return 0;
+}
+
+# Every code's name and message (ADR 002 row 2); a value that is no code is "Unknown" / "unknown error".
+fn error_codes() {
+    test_group("error: codes, names and messages");
+    assert_eq(MSK_ERR_COUNT, 10, "ten codes, MSK_ERR_NONE included");
+    assert_eq(MSK_ERR_NEGATIVE_TIME_DELTA, 4, "the variant order of MastishkError");
+    assert_eq(MSK_ERR_NON_FINITE_TIME_DELTA, 6, "the variant order of MastishkError");
+    assert_eq(memeq(msk_error_name(MSK_ERR_INVALID_CIRCUIT), "InvalidCircuit", 15), 1, "InvalidCircuit's name");
+    assert_eq(memeq(msk_error_message(MSK_ERR_NON_FINITE_TIME_DELTA), "non-finite time delta", 22), 1,
+        "NonFiniteTimeDelta's message");
+    assert_eq(memeq(msk_error_name(MSK_ERR_COUNT), "Unknown", 8), 1, "no code: Unknown");
+    assert_eq(memeq(msk_error_message(0 - 1), "unknown error", 14), 1, "no code: unknown error");
+    var c = 0;
+    while (c < MSK_ERR_COUNT) {
+        assert(strlen(msk_error_name(c)) > 0, "every code has a name");
+        assert(memeq(msk_error_message(c), "unknown error", 14) == 0, "every code has its own message");
+        c = c + 1;
+    }
+    return 0;
+}
+
+# Each refusal writes Rust's Display text as one DEBUG event when DEBUG is on, and none at INFO.
+fn refusal_events() {
+    test_group("error: refusal events");
+    sakshi_set_emit_hook(&_ev_hook);
+    sakshi_set_level(SK_DEBUG);
+    var m: f64 = -1.0;
+    var before = _ev_count;
+    refusal(m);
+    assert_eq(_ev_count, before + 1, "one DEBUG event per refusal");
+    assert_eq(_ev_is("negative time delta: -1"), 1, "NegativeTimeDelta's Display text");
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    refusal(nan);
+    assert_eq(_ev_is("non-finite time delta: NaN"), 1, "NonFiniteTimeDelta's Display text");
+    var tiny: f64 = -0.000001;
+    refusal(tiny);
+    assert_eq(_ev_is("negative time delta: -0.000001"), 1, "Display is positional, not 1e-6");
+    accepts(z);
+    assert_eq(_ev_is("negative time delta: -0.000001"), 1, "an accepted dt emits nothing");
+    var code = _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, "synapse 3 out of range", 22);
+    assert_eq(code, MSK_ERR_INVALID_CIRCUIT, "_msk_fail_text returns its code");
+    assert_eq(_ev_is("invalid circuit: synapse 3 out of range"), 1, "InvalidCircuit's Display text");
+    sakshi_set_level(SK_INFO);
+    before = _ev_count;
+    refusal(m);
+    assert_eq(_ev_count, before, "no event at INFO");
+    return 0;
+}
+
+# Runs every group; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    accepts_zero_and_positive();
+    rejects_negative();
+    rejects_non_finite();
+    display_level_out_of_range();
+    display_invalid_circuit();
+    display_invalid_sleep_transition();
+    display_negative_time_delta();
+    error_codes();
+    writer_contract();
+    debug_str();
+    refusal_events();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

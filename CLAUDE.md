@@ -50,7 +50,7 @@ python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against
 python3 -I -B scripts/vendor_crmath.py . --check  # src/crmath*.cyr against kimiya's tag 2.0.1
 ```
 
-Generated files are never edited by hand: `src/constants.cyr`, `tests/parity_const.cyr` (gen.py) and
+Generated files are never edited by hand: `src/constants.cyr`, `src/ucd.cyr`, `tests/parity_const.cyr` (gen.py) and
 `src/crmath.cyr`, `src/crmath_data.cyr` (vendor_crmath.py).
 
 ## Development Process

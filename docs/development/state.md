@@ -20,7 +20,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M0 part 3a: `scripts/gates.sh`, `cr_verify.py`, probes P1–P4 and P10 | done 2026-12-02 |
 | M0 part 3b: probes P6, P7, P8, P9 and P11, the upstream drafts | done 2026-12-02 |
 | **M0** | **done 2026-12-02** |
-| M1 Foundation | next |
+| M1 part 1: error, its rows and tests, surface parity, the Rust-test ledger | done 2026-12-02 |
+| M1 part 2: logging, `MASTISHK_LOG` | next |
+| M1 part 3: `src/json.cyr` | — |
 | M2–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -126,6 +128,22 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   ungated spans), for the maintainer to file.
 - **Gates:** `scripts/gates.sh` exits 0 in 220 s, with all eleven probes in its gate.
 
+**M1 part 1, 2026-12-02:**
+- **`src/error.cyr`:**
+  - the `MSK_ERR_*` codes, in `MastishkError`'s variant order, plus three Cyrius-only codes;
+  - `msk_error_name` and `msk_error_message`;
+  - `_msk_validate_dt`;
+  - thiserror's Display of every variant through four `msk_error_display_*` writers. Each writes into a caller's
+    buffer, never grows it, and returns the whole length (ADR 002 row 2);
+  - Rust's `{:?}` of a str (`_msk_debug_str`), which M2b's and M4's Debug writers reuse. A text is read as
+    `from_utf8_lossy` reads it (ADR 002 row 16).
+- **`src/ucd.cyr`** is generated from a committed extract of Unicode 17.0.0's DerivedCoreProperties.txt. It holds the
+  Grapheme_Extend ranges the stdlib lacks: `UPSTREAM(L3)`, with an issue drafted for cyrius.
+- **Rows:** error has 656, all ok. **Rust tests:** error.rs's 3 and tests/integration.rs's 4 error-Display tests.
+- **Bookkeeping:** `scripts/surface_parity.py` (error: 9 of 9) and `scripts/rust_test_ledger.py`
+  (`docs/development/rust-test-ledger.md`) run in the gates.
+- **Gates:** `scripts/gates.sh` exits 0 in 122 s. All 6,532 rows are ok on ELF, `--bounds`, PE and aarch64, with one parity summary across them. Surface parity and the Rust-test ledger run in the gates and pass. `cyrius audit` caught an undocumented `main` in `tests/error.tcyr` on the first run, fixed
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -134,18 +152,23 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 ## Source
 
 - **Rust spec:** 10,850 lines at `rust-old/`, of which 4,628 are library code; frozen and read as text.
-- **Cyrius port:** the foundation only. `src/constants.cyr` is generated, `src/crmath*.cyr` is vendored from
-  kimiya, and `src/mathx.cyr` holds the helpers. No spec module is ported yet.
+- **Cyrius port:** the foundation, plus `error`.
+  - `src/constants.cyr` and `src/ucd.cyr` are generated;
+  - `src/crmath*.cyr` is vendored from kimiya, and `src/fmtf.cyr` from impetus;
+  - `src/mathx.cyr` holds the helpers;
+  - `src/error.cyr` is the first ported spec module.
 
 ## Tests
 
-- **Parity corpus:** 5,876 golden rows, all ok on three targets.
-- **Smoke suite:** 2 assertions.
-- **Rust test ledger:** 0 of 325 (289 unit, 36 integration).
+- **Parity corpus:** 6,532 golden rows (constants 53, math 5,823, error 656), all ok on three targets.
+- **Suites:** `tests/error.tcyr` 76 assertions; the smoke suite 2.
+- **Rust test ledger:** 7 of 325 (289 unit, 36 integration): error.rs's 3 and tests/integration.rs's 4
+  error-Display tests. None is due unported.
 
 ## Dependencies
 
-- **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math, sakshi, log, bayan.
+- **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math, result, sakshi, log, bayan.
+  bayan brings `lib/unicode`, whose `unicode_category` error.cyr reads; the bundle's sidecar lists `unicode`.
 - **test stdlib**: assert, bench, overflow.
 - **optional**: rasayan 2.0.1 (`biochemistry`), commit-pinned at `f04fea2`; resolve with
   `cyrius deps --features biochemistry`.
@@ -156,10 +179,11 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M1, Foundation (port plan §7):
-- `src/error.cyr`, with the `MSK_ERR_*` codes and `validate_dt`;
-- the logging helpers on sakshi, with `MASTISHK_LOG`;
-- `src/json.cyr`'s writers and readers on `fmtf.cyr` and bayan;
-- the `msk_` surface-parity and Rust-test-ledger scripts.
+M1, Foundation (port plan §7), parts 2 and 3:
+- part 2: the logging helpers on sakshi (`_msk_trace` / `_msk_debug` / `_msk_warn`), `MASTISHK_LOG`, and logging.rs's
+  surface and tests;
+- part 3: `src/json.cyr`'s writers and readers on `fmtf.cyr` and bayan. Its writers must not abort, and fmtf's
+  `str_builder_putc` aborts the process when a grow is refused, so the writers' growth policy is part 3's first
+  decision.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

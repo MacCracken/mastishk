@@ -609,6 +609,14 @@ Confirm each at 6.7.18 before drafting, and link the existing issue where one is
   add mastishk's P11 numbers as an addendum.
 - Anything P1–P11 find.
 
+The stand-ins so far:
+
+| Ledger | Stand-in | Waits for | Parity |
+|---|---|---|---|
+| L1 | `_msk_fmod` (`src/mathx.cyr`), hisab 3.5.0's exact `f64_fmod` | `lib/math.cyr`'s `f64_fmod` (the 2026-12-02 proposal) | `f64::rem_euclid` and `fmod` rows, class A |
+| L2 | `src/crmath*.cyr`, kimiya 2.0.1's correctly rounded `exp` / `ln` / `pow` / `cos` (ADR 003) | ganita's correctly rounded tier | every class C row at 0 ulp; `cr_verify.py` |
+| L3 | `src/ucd.cyr`: Unicode 17.0.0's Grapheme_Extend ranges outside Mn and Me, for Rust's `{:?}` of a str (M1 part 1) | a Grapheme_Extend property in `lib/unicode` (draft: `docs/development/issues/2026-12-02-unicode-has-no-grapheme-extend.md`) | every `error::str::debug` row |
+
 `scripts/upstream_ledger.py --check` (pramana's) lists every `UPSTREAM(Ln)` stand-in and fails when a ledger row and the
 code disagree.
 
@@ -660,7 +668,7 @@ code disagree.
 - `gates.sh` exits 0 in 220 s.
 
 **M0 done.** P5 moves to M5 and M6 | 5,876 (constants 53; math 5,823: A 2,551, B 592, C 2,680) | — | — | all 5,876 ok on ELF, `--bounds`, PE and aarch64; the builtins' shadow lines show the target dependence (port-parity §2a); step 0's crates.io publish and reverse-dependency check are the maintainer's (`state.md`) |
-| M1 Foundation | — | — | 3 of 3 (error) | — | |
+| M1 Foundation | **Part 1 done 2026-12-02**: `src/error.cyr` (the `MSK_ERR_*` codes, `validate_dt`, thiserror's Display text through four `msk_error_display_*` writers into caller buffers, Rust's `{:?}` of a str), `src/ucd.cyr` (generated, `UPSTREAM(L3)`), `scripts/surface_parity.py` (error: 9 of 9) and `scripts/rust_test_ledger.py`. Part 2 (logging, `MASTISHK_LOG`) and part 3 (`src/json.cyr`) follow | 6,532 (error 656) | 7 of 7 due: error.rs's 3, and tests/integration.rs's 4 error-Display tests | — | all rows ok; gates in `port-parity.md` §4 |
 | M2a Neurotransmitters and receptors | — | — | 0 of 31 | 0 of 2 | |
 | M2b Pharmacology | — | — | 0 of 31 | 0 of 2 | |
 | M3 Endocrine, rhythms and body | — | — | 0 of 67 | 0 of 1 | |
@@ -668,4 +676,4 @@ code disagree.
 | M5a / M5b Spiking | — | — | 0 of 32 | 0 of 2 | |
 | M6 Whole brain | — | — | 0 of 44 | 0 of 7 | |
 | M7 Bridges and biochemistry | — | — | 0 of 22 | 0 of 1 | |
-| M8 Release 2.0.0 | — | — | 0 of 36 integration | 17 of 17 | |
+| M8 Release 2.0.0 | — | — | 4 of 36 integration (ported at M1) | 17 of 17 | |

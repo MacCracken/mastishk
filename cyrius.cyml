@@ -20,7 +20,7 @@ output = "build/mastishk"
 #   bayan    — the JSON value tree under the hand codecs (D6); listed since M0 part 3b (probe P8)
 #   sakshi, log — logging (D10); listed since M0 part 3b (probe P7). sakshi first: log.cyr includes it
 [deps]
-stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "math", "sakshi", "log", "bayan"]
+stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "math", "result", "sakshi", "log", "bayan"]
 
 # rasayan 2.0.1 (Cyrius) for [lib.biochemistry] (port plan D5): the eight ry_* bridges mastishk's biochemistry module
 # calls. Only `cyrius deps --features biochemistry` resolves it, so a [lib] build never compiles rasayan.
@@ -45,7 +45,7 @@ stdlib = ["assert", "bench", "overflow"]
 # holds the generated constants, the vendored correctly rounded primitives (src/crmath_data.cyr before src/crmath.cyr,
 # which reads its tables; scripts/vendor_crmath.py) and the Rust-semantics helpers. Each module joins at its
 # milestone, its generated data file ahead of it. The planned order (port plan §4.1):
-#   error → constants → crmath_data → crmath → mathx → fmtf → json → logging → neurotransmitter → receptor →
+#   constants → crmath_data → crmath → mathx → fmtf → ucd → error → logging → json → neurotransmitter → receptor →
 #   pharmacology_data → pharmacology → hpa → chronobiology → sleep → inflammation → gut_brain → autonomic →
 #   regions → dmn → eeg → circuit → spike_heap → spiking → coupling → brain → bridge
 # [lib.biochemistry] (dist/mastishk-biochemistry.cyr) is [lib] plus src/biochemistry.cyr (M7); its consumer declares
@@ -56,4 +56,7 @@ modules = [
     "src/crmath_data.cyr",
     "src/crmath.cyr",
     "src/mathx.cyr",
+    "src/fmtf.cyr",
+    "src/ucd.cyr",
+    "src/error.cyr",
 ]

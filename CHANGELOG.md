@@ -52,6 +52,28 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   - P11: correct rounding's cost.
 - **`src/fmtf.cyr`** — serde_json's and Rust's Display f64 text, vendored from impetus by `scripts/vendor_fmtf.py`.
 - **`docs/development/issues/`** — three upstream addenda, drafted for the maintainer.
+- **error** (M1 part 1) — `src/error.cyr`, the port of `error.rs`:
+  - the `MSK_ERR_*` codes in `MastishkError`'s variant order, plus `MSK_ERR_DESERIALIZE`, `MSK_ERR_OUT_OF_MEMORY` and
+    `MSK_ERR_BUFFER_TOO_SMALL`; `msk_error_name` and `msk_error_message`;
+  - the crate-private `validate_dt` as `_msk_validate_dt`, which every tick will call first;
+  - thiserror's Display text of every variant, from `msk_error_display_f`, `msk_error_display_text`,
+    `msk_error_display_level` and `msk_error_display_transition`. Each writes into a caller's buffer, never grows it,
+    never allocates, and returns the whole length so a cut text is detectable;
+  - Rust's `{:?}` of a str, which the transition's text needs and the Debug writers of M2b and M4 will reuse. It reads a
+    text as `String::from_utf8_lossy` does (ADR 002 row 16);
+  - a refusal's Display text goes out as one level-gated sakshi DEBUG event, built on the stack.
+- **`src/ucd.cyr`** — generated: Unicode 17.0.0's Grapheme_Extend ranges outside Mn and Me (49 ranges, 160 code
+  points), from a committed extract of DerivedCoreProperties.txt (`scripts/oracle/ucd/`). The stdlib's `lib/unicode`
+  has no Grapheme_Extend; this is `UPSTREAM(L3)`, with an issue drafted for cyrius.
+- **The error rows** — 656 golden rows, class A, all ok: `validate_dt`, each variant's message, every variant's Display
+  text and a str's Debug text. Each is modelled in Python from the spec's text (`gen.display_variant`,
+  `rustsrc.debug_str`).
+- **The Rust tests of error** — error.rs's three, and tests/integration.rs's four error-Display tests, in
+  `tests/error.tcyr` (76 assertions).
+- **`scripts/surface_parity.py`** — every public item of a ported Rust module has its Cyrius name (error: 9 of 9).
+  It runs in the gates.
+- **`scripts/rust_test_ledger.py`** — every Rust test is ported by its module's milestone, marked `# rust <file>:
+  <test>`. It writes `docs/development/rust-test-ledger.md` and runs in the gates (7 of 325 ported, 0 due unported).
 
 
 ## [1.3.0] - 2026-12-01

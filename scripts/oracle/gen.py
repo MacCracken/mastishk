@@ -412,7 +412,203 @@ def math_rows():
     return m
 
 
-MODULES = [("constants", constants), ("math", math_rows)]
+def error_variants():
+    """[(variant, message)] of `MastishkError`, in declaration order, the message being the `#[error("…")]` format up
+    to its first payload (`negative time delta` of `negative time delta: {0}`), read from the spec's text."""
+    src = rs.module_src("error")
+    body = rs.block(src, r"pub enum MastishkError \{")
+    out = []
+    for m in re.finditer(r'#\[error\("([^"]*)"\)\]\s*(\w+)', body):
+        fmt, name = m.group(1), m.group(2)
+        out.append((name, fmt.split(": {")[0]))
+    if [n for n, _ in out] != ["LevelOutOfRange", "InvalidCircuit", "InvalidSleepTransition", "NegativeTimeDelta",
+                               "InvalidDrugParameter", "NonFiniteTimeDelta"]:
+        raise SystemExit(f"gen: MastishkError's variants changed: {out}")
+    return out
+
+
+def display_variant(variant):
+    """A function of the variant's named fields, in declaration order, giving thiserror's Display text: its
+    `#[error("…")]` format with `{field}` as Display writes it (a String as itself, an f32 as `{}` writes it: D1, the
+    f64's text) and `{field:?}` as Debug writes a String (rs.debug_str). Read from the spec's text; any other format
+    spec fails loudly."""
+    src = rs.module_src("error")
+    body = rs.block(src, r"pub enum MastishkError \{")
+    m = re.search(r'#\[error\("([^"]*)"\)\]\s*' + variant + r"\s*\{([^}]*)\}", body)
+    if m is None:
+        raise SystemExit(f"gen: MastishkError::{variant} is no struct variant with an #[error] format")
+    fmt, fields = m.group(1), re.findall(r"(\w+)\s*:", m.group(2))
+
+    def render(*args):
+        env = dict(zip(fields, args))
+
+        def sub(pm):
+            key, spec = pm.group(1), pm.group(2)
+            v = env[key]
+            if spec == ":?":
+                return rs.debug_str(v)
+            if spec:
+                raise SystemExit(f"gen: {variant}'s format has {{{key}{spec}}}, which display_variant does not model")
+            return v if isinstance(v, str) else rs.display_f64(v)
+
+        return re.sub(r"\{(\w+)(:[^}]*)?\}", sub, fmt)
+
+    return render
+
+
+def error_rows():
+    """error.rs (M1 part 1): `validate_dt` (D1: on the f64 dt), each variant's message from its `#[error]` text, and
+    the Display text of the payloads the library builds: an f64 for the two time-delta variants, a text for
+    InvalidCircuit (and InvalidDrugParameter's same shape). Class A."""
+    text_chars_checked()
+    m = g.Module("error")
+    rng = Rng(0x65727230)  # "err0"
+    xs = list(SPECIALS) + [0.016, 1.0 / 60.0, 600.0, 1209600.0, 3.4028234663852886e38, -0.016, -1e-300, -SUB]
+    xs += [rng.uniform(-1000.0, 1000.0) for _ in range(200)]
+    for x in xs:
+        if not math.isfinite(x):
+            outs = [g.err("NonFiniteTimeDelta")]
+        elif x < 0.0:
+            outs = [g.err("NegativeTimeDelta")]
+        else:
+            outs = []
+        m.row("error::validate_dt", "A", [f(x)], outs)
+    variants = error_variants()
+    for name, msg in variants:
+        m.row("error::MastishkError::message", "A", [g.s(name)], [g.s(msg)])
+    msgs = dict(variants)
+    for name in ("NegativeTimeDelta", "NonFiniteTimeDelta"):
+        for x in xs[:60]:
+            m.row("error::MastishkError::display_f", "A", [g.s(name), f(x)],
+                  [g.s(f"{msgs[name]}: {rs.display_f64(x)}")])
+    texts = ["synapse 7 references population 9, but the circuit has 4", "neuron index 100 out of range (n = 100)",
+             "", "a, b: \"quoted\" \u00e9"]
+    for name in ("InvalidCircuit", "InvalidDrugParameter"):
+        for t in texts:
+            m.row("error::MastishkError::display_text", "A", [g.s(name), g.s(t)], [g.s(f"{msgs[name]}: {t}")])
+        # A text that is not UTF-8 is read as Rust's String::from_utf8_lossy reads bytes (ADR 002 row 16).
+        for raw in LOSSY:
+            m.row("error::MastishkError::display_text", "A", [g.s(name), g.sb(raw)],
+                  [g.s(f"{msgs[name]}: {rs.from_utf8_lossy(raw)}")])
+
+    # LevelOutOfRange (declared only in 1.3.0; tests/integration.rs builds one): `{name} = {value} (expected
+    # {min}..={max})`, the name as Display writes a String and each f32 as `{}` writes it (D1: the f64's text).
+    level = display_variant("LevelOutOfRange")
+    names = ["serotonin", "dopamine", "", "gaba \"a\"\n", "acetylcholine \u00e9"]
+    triples = [(1.5, 0.0, 1.0), (-0.25, 0.0, 1.0), (NAN, 0.0, 1.0), (INF, -1.0, 1.0), (-0.0, 0.0, 1.0),
+               (1e-7, 0.1, 0.9), (1e21, -MAX, MAX), (0.1 + 0.2, 0.0, 0.5), (-SUB, TINY, 1.0 / 3.0)]
+    for k, name in enumerate(names):
+        for v, lo, hi in triples:
+            m.row("error::MastishkError::display_level", "A", [g.s(name), f(v), f(lo), f(hi)],
+                  [g.s(level(name, v, lo, hi))])
+        for _ in range(8):
+            v, lo, hi = rng.uniform(-2.0, 2.0), rng.uniform(-1.0, 0.0), rng.uniform(0.0, 1.0)
+            m.row("error::MastishkError::display_level", "A", [g.s(name), f(v), f(lo), f(hi)],
+                  [g.s(level(name, v, lo, hi))])
+
+    # InvalidSleepTransition (declared only): `{from:?} -> {to:?}`, each a String's Debug text.
+    trans = display_variant("InvalidSleepTransition")
+    stages = ["Wake", "NREM1", "NREM2", "NREM3", "REM"]
+    for a in stages:
+        for b in stages:
+            m.row("error::MastishkError::display_transition", "A", [g.s(a), g.s(b)], [g.s(trans(a, b))])
+    for a, b in [("", "REM"), ("Wake\n", "\"N3\""), ("back\\slash", "tab\there"), ("\u00e9", "\u0301x")]:
+        m.row("error::MastishkError::display_transition", "A", [g.s(a), g.s(b)], [g.s(trans(a, b))])
+
+    # A str's Debug text, which the transition's Display writes (and Population's and DrugProfile's Debug will, at
+    # M4 and M2b): every branch of `impl Debug for str`, over bytes read as from_utf8_lossy reads them.
+    for raw in DEBUG_STR:
+        m.row("error::str::debug", "A", [g.sb(raw)], [g.s(rs.debug_str(rs.from_utf8_lossy(raw)))])
+    pool = [bytes([c]) for c in range(0x20, 0x7F)] + [bytes([c]) for c in range(0x00, 0x20)] + [b"\x7f"]
+    pool += [ch.encode() for ch in TEXT_CHARS] + [b"\x80", b"\xc0", b"\xe2\x82", b"\xed\xa0", b"\xf4\x90", b"\xff"]
+    for _ in range(120):
+        raw = b"".join(pool[int(rng.unit() * len(pool)) % len(pool)] for _ in range(1 + int(rng.unit() * 12)))
+        m.row("error::str::debug", "A", [g.sb(raw)], [g.s(rs.debug_str(rs.from_utf8_lossy(raw)))])
+    return m
+
+
+# Code points the text rows use beyond ASCII, one per branch of Rust's escaping. All were assigned by Unicode 6.0
+# (U+0378 and U+FFFF are unassigned in every version), so Python's unicodedata, whatever its version, and the
+# stdlib's Unicode 17.0.0 tables agree on each one's category (guarded in text_chars_checked).
+TEXT_CHARS = [
+    "\u00e9",      # Ll, printable
+    "\u00a0",      # Zs NO-BREAK SPACE: escaped
+    "\u00ad",      # Cf SOFT HYPHEN: escaped
+    "\u0085",      # Cc NEXT LINE: escaped
+    "\u0301",      # Mn COMBINING ACUTE ACCENT: grapheme-extended, escaped
+    "\u20dd",      # Me COMBINING ENCLOSING CIRCLE: grapheme-extended, escaped
+    "\u0bbe",      # Mc TAMIL VOWEL SIGN AA: printable but Other_Grapheme_Extend, escaped
+    "\u0903",      # Mc DEVANAGARI SIGN VISARGA: printable, not grapheme-extended
+    "\uff9e",      # Lm HALFWIDTH KATAKANA VOICED SOUND MARK: Other_Grapheme_Extend, escaped
+    "\u200c",      # Cf ZERO WIDTH NON-JOINER: grapheme-extended, escaped
+    "\u200d",      # Cf ZERO WIDTH JOINER: escaped
+    "\u2028",      # Zl LINE SEPARATOR: escaped
+    "\u2029",      # Zp PARAGRAPH SEPARATOR: escaped
+    "\u0378",      # Cn (unassigned): escaped
+    "\ufeff",      # Cf BYTE ORDER MARK: escaped
+    "\uffff",      # Cn (noncharacter): escaped
+    "\ufffd",      # So REPLACEMENT CHARACTER: printable
+    "\ue000",      # Co private use: escaped
+    "\u4e2d",      # Lo CJK: printable
+    "\U0001f600",  # So emoji: printable
+    "\U0001d165",  # Mc MUSICAL SYMBOL COMBINING STEM: Other_Grapheme_Extend, escaped
+    "\U000e0041",  # Cf TAG LATIN CAPITAL LETTER A: escaped
+    "\U000e0100",  # Mn VARIATION SELECTOR-17: escaped
+    "\U0010fffd",  # Co plane-16 private use: escaped
+    "\u02ff",      # Sk, the last code point below the Grapheme_Extend fast path: printable
+    "\u0300",      # Mn, the first Grapheme_Extend code point: escaped
+]
+CATEGORIES_6_0 = {"\u0378": "Cn", "\uffff": "Cn"}
+
+LOSSY = [b"a\x80b", b"\xc0\xaf", b"\xe2\x82", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xf0\x9f\x98", b"ok\xff"]
+
+DEBUG_STR = [
+    b"", b"Wake", b"NREM3", b"it's", b'say "hi"', b"back\\slash", b"\x00\t\r\n", b"\x01\x1b\x1f\x7f", b" ~",
+    "caf\u00e9".encode(), "e\u0301".encode(), "\u0301start".encode(), "\U0001f600 \u4e2d".encode(),
+] + [ch.encode() for ch in TEXT_CHARS] + LOSSY
+
+
+def text_chars_checked():
+    """Fails when Python's unicodedata disagrees with Unicode 6.0+ on a TEXT_CHARS category (so a row would depend on
+    the host's Unicode version)."""
+    import unicodedata
+    for ch in TEXT_CHARS:
+        cat = unicodedata.category(ch)
+        if cat == "Cn" and ch not in CATEGORIES_6_0:
+            raise SystemExit(f"gen: U+{ord(ch):04X} is unassigned in this Python's Unicode {unicodedata.unidata_version}")
+
+
+def ucd_data():
+    """src/ucd.cyr: Unicode 17.0.0's Grapheme_Extend ranges outside Mn and Me (UPSTREAM(L3))."""
+    extra = [(a, b, c) for a, b, c in rs.grapheme_extend_ranges() if c not in ("Mn", "Me")]
+    points = sum(b - a + 1 for a, b, _ in extra)
+    out = [
+        "# ucd.cyr — the Unicode property mastishk's text writers need beyond the stdlib's",
+        "#",
+        "# GENERATED by scripts/oracle/gen.py from scripts/oracle/ucd/GraphemeExtend-17.0.0.txt (the Grapheme_Extend",
+        "# section of Unicode 17.0.0's DerivedCoreProperties.txt). Do not edit. Regenerate:",
+        f"# {REGENERATE}",
+        "#",
+        "# Rust's `{:?}` of a str escapes every Grapheme_Extend char (src/error.cyr, _msk_debug_str). Grapheme_Extend is",
+        "# Mn + Me + Other_Grapheme_Extend. lib/unicode (Unicode 17.0.0, through bayan) gives Mn and Me by",
+        f"# unicode_category, and has no Grapheme_Extend; this table holds the {len(extra)} ranges ({points} code points)",
+        "# outside Mn and Me, as (first, last) pairs in ascending order.",
+        "# UPSTREAM(L3): cyrius:docs/development/issues/2026-12-02-unicode-has-no-grapheme-extend.md",
+        "#   replace with lib/unicode's Grapheme_Extend once it has one; parity: every error::str::debug row",
+        "",
+        "# The number of (first, last) pairs in _MSK_UCD_GE_EXTRA.",
+        f"const _MSK_UCD_GE_EXTRA_N = {len(extra)};",
+        "",
+        f"var _MSK_UCD_GE_EXTRA: i64[{2 * len(extra)}] = {{",
+    ]
+    pairs = [f"0x{a:05X}, 0x{b:05X}" for a, b, _ in extra]
+    for k in range(0, len(pairs), 4):
+        out.append("    " + ", ".join(pairs[k:k + 4]) + ("," if k + 4 < len(pairs) else ""))
+    out.append("};")
+    return "\n".join(out) + "\n"
+
+
+MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows)]
 
 
 def outputs():
@@ -422,6 +618,7 @@ def outputs():
         mod = build()
         out[f"tests/golden/{name}.tsv"] = mod.render(MPFR, REGENERATE)
     out["src/constants.cyr"] = constants_data()
+    out["src/ucd.cyr"] = ucd_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

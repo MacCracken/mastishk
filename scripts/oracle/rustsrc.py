@@ -362,3 +362,69 @@ def display_f64(x):
         return sign + "0"
     d, k = display_digits(x)
     return sign + positional(d, k, False)
+
+
+# ── text: Rust's Display and Debug of a String (M1 part 1) ──
+
+UCD_GRAPHEME_EXTEND = HERE / "ucd" / "GraphemeExtend-17.0.0.txt"
+# General categories Rust's `is_printable` treats as unprintable (library/core/src/unicode/printable.py: Zs Zl Zp Cc
+# Cf Cs Co Cn, but not U+0020 SPACE). Python's `str.isprintable` once used the same set; it is spelled out here so a
+# change in Python's definition cannot move a row.
+UNPRINTABLE = frozenset(("Zs", "Zl", "Zp", "Cc", "Cf", "Cs", "Co", "Cn"))
+
+
+def grapheme_extend_ranges():
+    """[(first, last, category)] of Unicode 17.0.0's Grapheme_Extend (Me + Mn + Other_Grapheme_Extend), read from the
+    committed extract of DerivedCoreProperties.txt, in file order (ascending)."""
+    out = []
+    for line in UCD_GRAPHEME_EXTEND.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"([0-9A-F]{4,6})(?:\.\.([0-9A-F]{4,6}))?\s*; Grapheme_Extend # (\w\w)", line)
+        if m:
+            lo = int(m.group(1), 16)
+            out.append((lo, int(m.group(2), 16) if m.group(2) else lo, m.group(3)))
+    if len(out) != 419 or sum(b - a + 1 for a, b, _ in out) != 2232:
+        raise SystemExit(f"rustsrc: {UCD_GRAPHEME_EXTEND.name} is not the 17.0.0 extract (419 ranges, 2232 points)")
+    return out
+
+
+_GE = None
+
+
+def is_grapheme_extended(cp):
+    global _GE
+    if _GE is None:
+        _GE = [(a, b) for a, b, _ in grapheme_extend_ranges()]
+    return any(a <= cp <= b for a, b in _GE)
+
+
+def is_printable(ch):
+    """Rust's `core::unicode::printable::is_printable`: by general category (UNPRINTABLE), with U+0020 printable."""
+    import unicodedata
+    return ch == " " or unicodedata.category(ch) not in UNPRINTABLE
+
+
+def from_utf8_lossy(raw):
+    """Rust's `String::from_utf8_lossy`: each maximal ill-formed subpart becomes one U+FFFD (Unicode's recommended
+    substitution, which Python's "replace" handler also follows)."""
+    return raw.decode("utf-8", "replace")
+
+
+def debug_str(text):
+    """Rust's `{:?}` of a str (core::fmt `impl Debug for str`): quoted; `\\0 \\t \\r \\n \\\\ \\"` escaped; then per
+    char, `char::escape_debug_ext` with grapheme-extended escaping on and the single quote left alone: a
+    Grapheme_Extend char as `\\u{hex}`, a printable one as itself, anything else as `\\u{hex}` (lowercase hex, no
+    leading zeros)."""
+    named = {"\0": "\\0", "\t": "\\t", "\r": "\\r", "\n": "\\n", "\\": "\\\\", '"': '\\"'}
+    out = ['"']
+    for ch in text:
+        cp = ord(ch)
+        if ch in named:
+            out.append(named[ch])
+        elif is_grapheme_extended(cp):
+            out.append(f"\\u{{{cp:x}}}")
+        elif is_printable(ch):
+            out.append(ch)
+        else:
+            out.append(f"\\u{{{cp:x}}}")
+    out.append('"')
+    return "".join(out)

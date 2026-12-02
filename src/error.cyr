@@ -1,0 +1,411 @@
+# error.cyr — mastishk's error codes (ADR 002 row 2, D7) and the time-delta check every tick makes.
+#
+# A fallible mastishk function returns a value-form Result whose Err payload is one of these codes:
+# `var t, v = msk_f(..); if (is_err_result(t) == 1) { .. v is the code .. }`. The values follow the order of Rust
+# 1.3.0's `MastishkError` variants and are append-only (the Cyrius form of #[non_exhaustive]); codes Cyrius needs that
+# Rust has no variant for follow, each with the milestone that first returns it. Each code has a fixed message. The
+# values that made a call fail (a time delta, a circuit's index) are not carried in the error: the failure site writes
+# Rust's Display text of the error as a level-gated sakshi DEBUG event (_msk_fail_f, _msk_fail_text), so they cost
+# nothing unless asked for (D10, probe P7). A caller that holds an error's payload writes the same text with the
+# msk_error_display_* writers, into its own buffer.
+#
+# The golden corpus names an error by its Rust variant (`E:NonFiniteTimeDelta`): msk_error_name gives that name, and
+# the parity is on the code. Of the six variants, 1.3.0's library constructs three: NegativeTimeDelta and
+# NonFiniteTimeDelta (validate_dt, below) and InvalidCircuit (circuit, spiking); the other three are declared only.
+
+enum MskError {
+    MSK_ERR_NONE = 0;
+    MSK_ERR_LEVEL_OUT_OF_RANGE = 1;
+    MSK_ERR_INVALID_CIRCUIT = 2;
+    MSK_ERR_INVALID_SLEEP_TRANSITION = 3;
+    MSK_ERR_NEGATIVE_TIME_DELTA = 4;
+    MSK_ERR_INVALID_DRUG_PARAMETER = 5;
+    MSK_ERR_NON_FINITE_TIME_DELTA = 6;
+    # Cyrius only, from here: the JSON readers' refusal (M1 part 3), a refused allocation (where Rust aborts the
+    # process), and a caller buffer too small for a result Rust returns as a `Vec` (ADR 002 row 4).
+    MSK_ERR_DESERIALIZE = 7;
+    MSK_ERR_OUT_OF_MEMORY = 8;
+    MSK_ERR_BUFFER_TOO_SMALL = 9;
+}
+
+# The number of codes, MSK_ERR_NONE included: every code is in 0 .. MSK_ERR_COUNT - 1.
+const MSK_ERR_COUNT = 10;
+
+# The name of an error code: Rust 1.3.0's variant name (`"NonFiniteTimeDelta"`) for the codes that mirror one,
+# `"Deserialize"`, `"OutOfMemory"` and `"BufferTooSmall"` for the Cyrius-only codes, `"None"` for MSK_ERR_NONE, and
+# `"Unknown"` for a value that is no code. It is also an error's Debug text (D11): Rust's `{:?}` of a code-only error
+# is its variant name.
+#must_use
+#pure
+fn msk_error_name(code): cstring {
+    match code {
+        MSK_ERR_NONE => { return "None"; }
+        MSK_ERR_LEVEL_OUT_OF_RANGE => { return "LevelOutOfRange"; }
+        MSK_ERR_INVALID_CIRCUIT => { return "InvalidCircuit"; }
+        MSK_ERR_INVALID_SLEEP_TRANSITION => { return "InvalidSleepTransition"; }
+        MSK_ERR_NEGATIVE_TIME_DELTA => { return "NegativeTimeDelta"; }
+        MSK_ERR_INVALID_DRUG_PARAMETER => { return "InvalidDrugParameter"; }
+        MSK_ERR_NON_FINITE_TIME_DELTA => { return "NonFiniteTimeDelta"; }
+        MSK_ERR_DESERIALIZE => { return "Deserialize"; }
+        MSK_ERR_OUT_OF_MEMORY => { return "OutOfMemory"; }
+        MSK_ERR_BUFFER_TOO_SMALL => { return "BufferTooSmall"; }
+        _ => { return "Unknown"; }
+    }
+    return "Unknown";
+}
+
+# The fixed message of an error code: Rust's Display text up to its payloads (`"negative time delta"`), `"no error"`
+# for MSK_ERR_NONE and `"unknown error"` for a value that is no code. The payload, which Rust formats into the text
+# (`negative time delta: -1`), is in the failure site's DEBUG event.
+#must_use
+#pure
+fn msk_error_message(code): cstring {
+    match code {
+        MSK_ERR_NONE => { return "no error"; }
+        MSK_ERR_LEVEL_OUT_OF_RANGE => { return "neurotransmitter level out of range"; }
+        MSK_ERR_INVALID_CIRCUIT => { return "invalid circuit"; }
+        MSK_ERR_INVALID_SLEEP_TRANSITION => { return "invalid sleep transition"; }
+        MSK_ERR_NEGATIVE_TIME_DELTA => { return "negative time delta"; }
+        MSK_ERR_INVALID_DRUG_PARAMETER => { return "invalid drug parameter"; }
+        MSK_ERR_NON_FINITE_TIME_DELTA => { return "non-finite time delta"; }
+        MSK_ERR_DESERIALIZE => { return "malformed JSON document"; }
+        MSK_ERR_OUT_OF_MEMORY => { return "an allocation was refused"; }
+        MSK_ERR_BUFFER_TOO_SMALL => { return "the result buffer is too small"; }
+        _ => { return "unknown error"; }
+    }
+    return "unknown error";
+}
+
+# ── text into caller buffers ──
+
+# A str_builder over a caller's buffer: header `hdr` (24 bytes: buf, len, cap) on `buf` of `cap` bytes. Every text
+# mastishk writes goes through _msk_sb_fit and _msk_sb_byte, which never grow it (rasayan's idiom): a writer never
+# allocates and never aborts, and returns its whole text's length so the caller can tell when it was cut.
+fn _msk_sb_on(hdr, buf, cap): i64 {
+    store64(hdr, buf);
+    store64(hdr + 8, 0);
+    store64(hdr + 16, cap);
+    return hdr;
+}
+
+# The bytes an event's text is built in, on the stack: an f64 in Display form is at most 327 bytes (−5e-324's), so
+# every failure text mastishk builds fits whole, and none grows onto the never-freed heap.
+const _MSK_EV_CAP = 2048;
+
+# Appends the n bytes at p to builder sb as far as its capacity allows, never growing it. Returns n.
+fn _msk_sb_fit(sb, p, n): i64 {
+    var len = load64(sb + 8);
+    var m = load64(sb + 16) - len;
+    if (n < m) { m = n; }
+    var buf = load64(sb) + len;
+    var i = 0;
+    while (i < m) {
+        store8(buf + i, load8(p + i));
+        i = i + 1;
+    }
+    if (m > 0) { store64(sb + 8, len + m); }
+    return n;
+}
+
+# Appends the byte c to sb when it has room, never growing it. Returns 1.
+fn _msk_sb_byte(sb, c): i64 {
+    var len = load64(sb + 8);
+    if (len < load64(sb + 16)) {
+        store8(load64(sb) + len, c);
+        store64(sb + 8, len + 1);
+    }
+    return 1;
+}
+
+# Appends the C string s to sb as far as it fits. Returns its length.
+fn _msk_sb_cstr(sb, s): i64 {
+    return _msk_sb_fit(sb, s, strlen(s));
+}
+
+# Zeroes the `words` 8-byte words at `w`: all-zero bits are +0.0 and 0. The stdlib's memset stores a byte at a time
+# (cyrius issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies), so a record is cleared as
+# `_msk_zero_words(out, sizeof(T) / 8)`.
+fn _msk_zero_words(w, words) {
+    var k = 0;
+    while (k < words) {
+        store64(w + 8 * k, 0);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# ── Rust's text of a String: Display (`{}`) and Debug (`{:?}`) ──
+#
+# A Rust String is UTF-8 by type; a Cyrius text is bytes. Both writers read the bytes as Rust's
+# `String::from_utf8_lossy` does, so a text that is not UTF-8 writes what that String would (ADR 002 row 16).
+
+# Reads the UTF-8 sequence at p + i (of the n bytes at p): stores its code point at cpp and returns its length, or,
+# for an ill-formed sequence, stores -1 and returns the length of its maximal subpart (at least 1), which
+# `String::from_utf8_lossy` replaces with one U+FFFD (Unicode's recommended substitution). Overlongs, surrogates and
+# code points past U+10FFFF are ill-formed (RFC 3629's table of second-byte ranges).
+fn _msk_utf8_next(p, n, i, cpp): i64 {
+    var b0 = load8(p + i);
+    if (b0 < 128) {
+        store64(cpp, b0);
+        return 1;
+    }
+    var need = 0;
+    var lo = 128;
+    var hi = 191;
+    var cp = 0;
+    if (b0 >= 194 && b0 <= 223) { need = 1; cp = b0 & 31; }
+    if (b0 >= 224 && b0 <= 239) { need = 2; cp = b0 & 15; }
+    if (b0 >= 240 && b0 <= 244) { need = 3; cp = b0 & 7; }
+    if (b0 == 224) { lo = 160; }
+    if (b0 == 237) { hi = 159; }
+    if (b0 == 240) { lo = 144; }
+    if (b0 == 244) { hi = 143; }
+    if (need == 0) {
+        store64(cpp, 0 - 1);
+        return 1;
+    }
+    var k = 1;
+    while (k <= need) {
+        if (i + k >= n) {
+            store64(cpp, 0 - 1);
+            return k;
+        }
+        var c = load8(p + i + k);
+        if (c < lo || c > hi) {
+            store64(cpp, 0 - 1);
+            return k;
+        }
+        cp = (cp << 6) | (c & 63);
+        lo = 128;
+        hi = 191;
+        k = k + 1;
+    }
+    store64(cpp, cp);
+    return need + 1;
+}
+
+# 1 when code point cp has Unicode's Grapheme_Extend property (Rust's `char::is_grapheme_extended`): Mn or Me by the
+# stdlib's general category, or one of src/ucd.cyr's ranges outside them. Below U+0300 none has it.
+#must_use
+fn _msk_is_grapheme_extended(cp): i64 {
+    if (cp < 768) { return 0; }
+    var gc = unicode_category(cp);
+    if (gc == GC_MN || gc == GC_ME) { return 1; }
+    var lo = 0;
+    var hi = _MSK_UCD_GE_EXTRA_N - 1;
+    while (lo <= hi) {
+        var mid = (lo + hi) / 2;
+        if (cp < load64(&_MSK_UCD_GE_EXTRA + 16 * mid)) {
+            hi = mid - 1;
+        } else {
+            if (cp > load64(&_MSK_UCD_GE_EXTRA + 16 * mid + 8)) {
+                lo = mid + 1;
+            } else {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+# 1 when Rust's `is_printable` holds for code point cp: U+0020, or any general category but Zs, Zl, Zp, Cc, Cf, Cs,
+# Co and Cn (the stdlib numbers those 22 … 29).
+#must_use
+fn _msk_is_printable(cp): i64 {
+    if (cp == 32) { return 1; }
+    if (cp < 127) {
+        if (cp > 32) { return 1; }
+        return 0;
+    }
+    if (unicode_category(cp) < GC_ZS) { return 1; }
+    return 0;
+}
+
+# Appends Rust's `\u{…}` escape of code point cp (lowercase hex, no leading zeros). Returns its length.
+fn _msk_sb_hexu(sb, cp): i64 {
+    var digits[8];
+    var n = 0;
+    var v = cp;
+    while (n == 0 || v > 0) {
+        var d = v & 15;
+        if (d < 10) { store8(&digits + n, 48 + d); }
+        if (d >= 10) { store8(&digits + n, 87 + d); }
+        v = v >> 4;
+        n = n + 1;
+    }
+    var w = _msk_sb_byte(sb, 92);
+    w = w + _msk_sb_byte(sb, 117);
+    w = w + _msk_sb_byte(sb, 123);
+    while (n > 0) {
+        n = n - 1;
+        w = w + _msk_sb_byte(sb, load8(&digits + n));
+    }
+    return w + _msk_sb_byte(sb, 125);
+}
+
+# U+FFFD REPLACEMENT CHARACTER, which stands for an ill-formed subpart: its UTF-8 bytes EF BF BD, little-endian.
+var _MSK_UTF8_FFFD: i64[1] = { 0xBDBFEF };
+
+# Appends U+FFFD's three bytes. Returns 3.
+fn _msk_sb_fffd(sb): i64 {
+    return _msk_sb_fit(sb, &_MSK_UTF8_FFFD, 3);
+}
+
+# Appends Rust's `{}` of the String `String::from_utf8_lossy` makes of the n bytes at p: UTF-8 as it is, and U+FFFD
+# for each ill-formed subpart. Returns the text's length.
+fn _msk_text_display(sb, p, n): i64 {
+    var cpw[8];
+    var w = 0;
+    var i = 0;
+    while (i < n) {
+        var k = _msk_utf8_next(p, n, i, &cpw);
+        if (load64(&cpw) < 0) {
+            w = w + _msk_sb_fffd(sb);
+        } else {
+            w = w + _msk_sb_fit(sb, p + i, k);
+        }
+        i = i + k;
+    }
+    return w;
+}
+
+# Appends Rust's `{:?}` of the String `String::from_utf8_lossy` makes of the n bytes at p (core::fmt's `impl Debug
+# for str`): in double quotes; `\0 \t \r \n \\ \"` escaped; then a Grapheme_Extend char as `\u{…}`, a printable one as
+# itself, and any other as `\u{…}` (`char::escape_debug_ext`, grapheme-extended escaping on, `'` left alone). Returns
+# the text's length.
+fn _msk_debug_str(sb, p, n): i64 {
+    var cpw[8];
+    var w = _msk_sb_byte(sb, 34);
+    var i = 0;
+    while (i < n) {
+        var k = _msk_utf8_next(p, n, i, &cpw);
+        var cp = load64(&cpw);
+        var esc = 0;
+        if (cp == 0) { esc = 48; }
+        if (cp == 9) { esc = 116; }
+        if (cp == 13) { esc = 114; }
+        if (cp == 10) { esc = 110; }
+        if (cp == 92) { esc = 92; }
+        if (cp == 34) { esc = 34; }
+        if (esc != 0) {
+            w = w + _msk_sb_byte(sb, 92);
+            w = w + _msk_sb_byte(sb, esc);
+        } else {
+            if (cp < 0) {
+                w = w + _msk_sb_fffd(sb);
+            } else {
+                if (_msk_is_grapheme_extended(cp) == 0 && _msk_is_printable(cp) == 1) {
+                    w = w + _msk_sb_fit(sb, p + i, k);
+                } else {
+                    w = w + _msk_sb_hexu(sb, cp);
+                }
+            }
+        }
+        i = i + k;
+    }
+    return w + _msk_sb_byte(sb, 34);
+}
+
+# ── Rust's Display of each error (thiserror's `#[error]` text) ──
+#
+# Each writer appends the text to the str_builder sb as far as its capacity allows, never growing it, and returns the
+# whole text's length in bytes: a return above the room sb had means the text was cut. A text payload is read as
+# `String::from_utf8_lossy` reads bytes; an f32 payload is written as Rust's `{}` writes it, on the f64 (D1).
+
+# Rust's Display of NegativeTimeDelta(value) (`negative time delta: -1`) or NonFiniteTimeDelta(value) (`non-finite
+# time delta: NaN`); for another code, its message, `: ` and the value. Returns the text's length.
+fn msk_error_display_f(sb, code, value: f64): i64 {
+    var tmp[24];
+    var tbuf[400];
+    var t = _msk_sb_on(&tmp, &tbuf, 400);
+    _msk_fmt_f64_display(t, value);
+    var w = _msk_sb_cstr(sb, msk_error_message(code));
+    w = w + _msk_sb_fit(sb, ": ", 2);
+    return w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+}
+
+# Rust's Display of InvalidCircuit(text) (`invalid circuit: <text>`) or InvalidDrugParameter(text) (`invalid drug
+# parameter: <text>`), the text being the n bytes at p; for another code, its message, `: ` and the text. Returns the
+# text's length.
+fn msk_error_display_text(sb, code, p, n): i64 {
+    var w = _msk_sb_cstr(sb, msk_error_message(code));
+    w = w + _msk_sb_fit(sb, ": ", 2);
+    return w + _msk_text_display(sb, p, n);
+}
+
+# Rust's Display of LevelOutOfRange { name, value, min, max }: `neurotransmitter level out of range: <name> = <value>
+# (expected <min>..=<max>)`, the name being the name_len bytes at name. Returns the text's length.
+fn msk_error_display_level(sb, name, name_len, value: f64, min: f64, max: f64): i64 {
+    var tmp[24];
+    var tbuf[400];
+    var w = _msk_sb_cstr(sb, msk_error_message(MSK_ERR_LEVEL_OUT_OF_RANGE));
+    w = w + _msk_sb_fit(sb, ": ", 2);
+    w = w + _msk_text_display(sb, name, name_len);
+    w = w + _msk_sb_fit(sb, " = ", 3);
+    var t = _msk_sb_on(&tmp, &tbuf, 400);
+    _msk_fmt_f64_display(t, value);
+    w = w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    w = w + _msk_sb_fit(sb, " (expected ", 11);
+    t = _msk_sb_on(&tmp, &tbuf, 400);
+    _msk_fmt_f64_display(t, min);
+    w = w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    w = w + _msk_sb_fit(sb, "..=", 3);
+    t = _msk_sb_on(&tmp, &tbuf, 400);
+    _msk_fmt_f64_display(t, max);
+    w = w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    return w + _msk_sb_byte(sb, 41);
+}
+
+# Rust's Display of InvalidSleepTransition { from, to }: `invalid sleep transition: "<from>" -> "<to>"`, each name as
+# Rust's `{:?}` writes a String (_msk_debug_str). Returns the text's length.
+fn msk_error_display_transition(sb, from, from_len, to, to_len): i64 {
+    var w = _msk_sb_cstr(sb, msk_error_message(MSK_ERR_INVALID_SLEEP_TRANSITION));
+    w = w + _msk_sb_fit(sb, ": ", 2);
+    w = w + _msk_debug_str(sb, from, from_len);
+    w = w + _msk_sb_fit(sb, " -> ", 4);
+    return w + _msk_debug_str(sb, to, to_len);
+}
+
+# ── the failure events (ADR 002 row 2) ──
+
+# The refusal `code` of the f64 value `value`, for `return Err(..)`: with DEBUG on it first emits the error's Display
+# text (msk_error_display_f) as one DEBUG event, built on the stack, so it never allocates. Returns `code`.
+#must_use
+fn _msk_fail_f(code, value: f64): i64 {
+    if (sakshi_get_level() >= SK_DEBUG) {
+        var hdr[24];
+        var buf[_MSK_EV_CAP];
+        var sb = _msk_sb_on(&hdr, &buf, _MSK_EV_CAP);
+        msk_error_display_f(sb, code, value);
+        sakshi_debug(load64(sb), load64(sb + 8));
+    }
+    return code;
+}
+
+# The refusal `code` with the text [p, p + n) as its payload (InvalidCircuit's formatted reason): with DEBUG on it
+# first emits Rust's Display text (msk_error_display_text) as one DEBUG event (a longer text is cut at _MSK_EV_CAP).
+# Returns `code`.
+#must_use
+fn _msk_fail_text(code, p, n): i64 {
+    if (sakshi_get_level() >= SK_DEBUG) {
+        var hdr[24];
+        var buf[_MSK_EV_CAP];
+        var sb = _msk_sb_on(&hdr, &buf, _MSK_EV_CAP);
+        msk_error_display_text(sb, code, p, n);
+        sakshi_debug(load64(sb), load64(sb + 8));
+    }
+    return code;
+}
+
+# ── the time delta ──
+
+# Ok(0) when dt is finite and non-negative; else Err(MSK_ERR_NON_FINITE_TIME_DELTA) for NaN or ±inf, checked first,
+# then Err(MSK_ERR_NEGATIVE_TIME_DELTA) for a negative dt. −0 passes (it is not < 0). Mirrors the crate-private
+# `validate_dt`, which every tick calls first: a NaN dt would otherwise reach every state variable, and an infinite one
+# saturate every smoother in one step.
+#must_use
+fn _msk_validate_dt(dt: f64): Result {
+    if (_msk_is_finite(dt) == 0) { return Err(_msk_fail_f(MSK_ERR_NON_FINITE_TIME_DELTA, dt)); }
+    if (dt < 0.0) { return Err(_msk_fail_f(MSK_ERR_NEGATIVE_TIME_DELTA, dt)); }
+    return Ok(0);
+}
