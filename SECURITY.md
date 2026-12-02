@@ -14,7 +14,7 @@ Mastishk is a pure computational neuroscience library providing neurotransmitter
 | Spiking simulation | Huge `dt_ms`, hand-edited networks | Integer sub-step counts (no float-stall hang); buffers resized to `neurons.len()`; out-of-range synapse indices ignored, never indexed |
 | Sleep/circadian/brain tick | Extreme dt values | Exact exponential updates; stage transitions bounded per tick; `BrainState` sub-steps capped at `MAX_SUBSTEPS` |
 | AI client (opt-in) | Network I/O to daimon/hoosh | Feature-gated; not compiled by default |
-| Dependencies | Supply chain compromise | cargo-deny, cargo-audit in CI; minimal core deps |
+| Dependencies | Supply chain compromise | Cyrius deps pinned by tag and locked (`cyrius.lock`, `cyrius deps --locked` in CI), `cyrius audit`; minimal core deps. The Rust 1.x line kept cargo-deny and cargo-audit (`rust-old/`) |
 
 ## Supported Versions
 

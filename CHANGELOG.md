@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk-port-plan.md`.
+
+### Changed
+- **The Rust crate moved to `rust-old/`** (M0 part 1). It is frozen at 1.3.0 as the functional spec, and read as text
+  only. Its workflows, benchmark record and scripts, and its architecture and usage docs, moved with it.
+- **The repository is a Cyrius project**: `cyrius.cyml` (toolchain 6.7.18, version from `VERSION`, optional rasayan
+  2.0.1 behind `biochemistry`), a scaffold entry point with test, bench and fuzz stubs, and Cyrius CI and release
+  workflows. `CLAUDE.md` now carries the Cyrius rules.
+
+### Added
+- **docs/adr/** — ADR 001 (the port, with decisions D1–D14), 002 (API divergences), 003 (correct rounding),
+  004 (JSON and Debug) and 005 (f64 everywhere).
+- **docs/development/state.md** — live port state.
+
 ## [1.3.0] - 2026-12-01
 
 Completes the 1.2.0 accuracy follow-ups that needed new public fields.

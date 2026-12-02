@@ -1,7 +1,7 @@
 # mastishk Rust → Cyrius port plan
 
-> **Draft plan** for porting mastishk to Cyrius. The decisions in §0.2 are proposals; this becomes the plan of
-> record once the maintainer accepts them. Rust **1.3.0** (tag `989d71b`) is the final Rust release. The Cyrius port
+> **Plan of record** for porting mastishk to Cyrius. The maintainer accepted every decision in §0.2 on 2026-12-02
+> ("Accept all"), and [ADR 001](../adr/001-cyrius-port-rust-spec-accuracy-reference.md) records them. Rust **1.3.0** (tag `989d71b`) is the final Rust release. The Cyrius port
 > ships as **2.0.0**, and **everything ports**: every module, feature, test, benchmark and the example.
 >
 > **Two references, two jobs.**
@@ -16,8 +16,8 @@
 > ([ADR 010](../../../pramana/docs/decisions/010-python-proof-rust-tooling-removed.md)) reached this end state
 > partway through their ports, after building and then retiring a Rust oracle. mastishk starts there.
 >
-> **Status:** drafted 2026-12-02, not yet accepted. **Next:** the maintainer takes or amends D1–D14 (§0.2). **D1, the
-> precision decision, comes first**: it changes the meaning of every golden row.
+> **Status:** planned and accepted 2026-12-02 (D1–D14). **Next:** M0 (§5), starting with step 0, the maintainer's
+> freeze checks.
 
 | Thing | Value | Source |
 |---|---|---|
@@ -47,7 +47,7 @@
   packages and no Rust.
 - **Everything ports.** A Rust feature leaves the 2.0 scope only for a reason written against the language review
   (§1.2): a capability 6.7.18 lacks, a measured cost, or nothing to test against.
-- **The spec is frozen.** Where 1.3.0 is wrong, the port does it right and an ADR 0002 row records the divergence
+- **The spec is frozen.** Where 1.3.0 is wrong, the port does it right and an ADR 002 row records the divergence
   (rasayan P2). No Rust 2.0; API changes land in the Cyrius API only.
 - **Correctly rounded primitives**, the same bits on x86_64 ELF, x86_64 PE and aarch64.
 - **The range-edge sweep happens inside each milestone**, not as a library-wide audit afterwards (rasayan P3; kimiya
@@ -59,23 +59,23 @@
 - **Three targets at every milestone**, one at a time: x86_64 ELF, x86_64 PE (wine) and aarch64 (qemu).
 - **The maintainer does all git.** Each verified milestone part ends with a summary and a request to commit.
 
-### 0.2 Proposed (for the maintainer)
+### 0.2 Accepted 2026-12-02 (maintainer: "Accept all"; ADR 001)
 
-| # | Question | Recommendation | Not chosen |
+| # | Question | Decision | Not chosen |
 |---|---|---|---|
-| D1 | **Precision.** 1.3.0 is f32 everywhere. Cyrius's typed `f32` scalar has traps (§1.2): an f32 left operand reads its right operand's low 32 bits, an f32 assigned to an f64 copies the bits silently, and functions cannot return f32 or declare f32 constants. ganita's f32 transcendentals widen to f64 functions that are not correctly rounded. The Cyrius science libraries rasayan, pramana and kimiya are all f64, and soorat's precision policy keeps "science inputs f64". Most important: 1.3.0's f32 arithmetic is **not tick-rate independent at small `dt`** (§3.2). At 60 fps, allostatic load stops accumulating at 0.5 and grows 1.5× too fast below it, and a 30-day decay never decays | **f64 everywhere**: state, parameters, `dt` and outputs. The reference is the 1.3.0 formula in binary64 with correctly rounded primitives. Rust's f32 behaviour is measured against it (class F, §6) but not gated. ADR 0005 records the widening | **Bit-faithful f32** (pravash's and selah's choice for GPU and file formats): keeps the 60 fps stall, needs correctly rounded binary32 primitives, and risks the f32 operator trap on nearly every line. **f32 storage, f64 compute, rounded once per store** (soorat rule b): the store's rounding keeps the stall |
+| D1 | **Precision.** 1.3.0 is f32 everywhere. Cyrius's typed `f32` scalar has traps (§1.2): an f32 left operand reads its right operand's low 32 bits, an f32 assigned to an f64 copies the bits silently, and functions cannot return f32 or declare f32 constants. ganita's f32 transcendentals widen to f64 functions that are not correctly rounded. The Cyrius science libraries rasayan, pramana and kimiya are all f64, and soorat's precision policy keeps "science inputs f64". Most important: 1.3.0's f32 arithmetic is **not tick-rate independent at small `dt`** (§3.2). At 60 fps, allostatic load stops accumulating at 0.5 and grows 1.5× too fast below it, and a 30-day decay never decays | **f64 everywhere**: state, parameters, `dt` and outputs. The reference is the 1.3.0 formula in binary64 with correctly rounded primitives. Rust's f32 behaviour is measured against it (class F, §6) but not gated. ADR 005 records the widening | **Bit-faithful f32** (pravash's and selah's choice for GPU and file formats): keeps the 60 fps stall, needs correctly rounded binary32 primitives, and risks the f32 operator trap on nearly every line. **f32 storage, f64 compute, rounded once per store** (soorat rule b): the store's rounding keeps the stall |
 | D2 | **The golden corpus in git** | **Generated, not committed** (pramana ADR 010). CI and local runs write `tests/golden/` with `gen.py` before `cyrius test`, and `scripts/oracle/digests.txt` (one sha256 per file) is committed. With MPFR as the only reference, no glibc or host libm enters a value, so the digests are the same on every host | Commit the corpus, as rasayan does (44 MB in git, plus a new copy per regeneration) |
-| D3 | **How many independent models** | **Two implementations plus the tests**: the Python model in `gen.py`, written from the Rust text before the Cyrius module, and the Cyrius port. On top: every Rust test ported, the reference-value scenarios (§6.2) and `mpfr_ref.py --check`, which re-evaluates every class C and T row's primitives. ADR 0005's known weakness applies: a misreading the two models share would pass, and the ported tests are the guard | A third full model (`validate.py`, as rasayan's pre-M6 modules): roughly doubles the Python work |
+| D3 | **How many independent models** | **Two implementations plus the tests**: the Python model in `gen.py`, written from the Rust text before the Cyrius module, and the Cyrius port. On top: every Rust test ported, the reference-value scenarios (§6.2) and `mpfr_ref.py --check`, which re-evaluates every class C and T row's primitives. rasayan ADR 0005's known weakness applies: a misreading the two models share would pass, and the ported tests are the guard | A third full model (`validate.py`, as rasayan's pre-M6 modules): roughly doubles the Python work |
 | D4 | **Names.** Cyrius has one global namespace, and the last duplicate definition wins | A written `msk_` prefix: `msk_*` functions, `Msk*` structs, `MSK_*` constants, enum members and error codes, `_msk_*` private helpers. Methods are `msk_<type>_<method>(p, …)`. **`msk_`, `MSK_`, `mstk_` and `mas_` are unused** in every `*.cyr` under `~/Repos` (checked 2026-12-02) | `mstk_`; Rust names with collisions renamed one by one |
 | D5 | **Bundles** (P5 in rasayan) | `[lib]`: every science module, logging and the bhava bridge. `[lib.biochemistry]`: `[lib]` plus `src/biochemistry.cyr` on an optional `[deps.rasayan]` (git tag 2.0.1, `[features] biochemistry = ["rasayan"]`). A consumer that only simulates never compiles rasayan's bundle | One bundle carrying rasayan |
-| D6 | **JSON** (60 serde types) | **Hand codecs** (rasayan P7, pramana D5): readers on bayan's value tree with serde's derive semantics, i.e. `#[serde(default)]` at 52 sites, default functions (`default_refractory_ms`), 2 `skip`s, and the 1.1 `clearance_snapshot` migration. Writers produce serde_json's text byte for byte, using the vendored `fmtf.cyr`. **A 1.x document reads into 2.0**: its f32 decimal text is read as the nearest f64 of that text, not rounded through f32 first (ADR 0002 row; D1) | `#derive(Serialize)`: no serde defaults, no validation hook, known gaps (§1.2) |
+| D6 | **JSON** (60 serde types) | **Hand codecs** (rasayan P7, pramana D5): readers on bayan's value tree with serde's derive semantics, i.e. `#[serde(default)]` at 52 sites, default functions (`default_refractory_ms`), 2 `skip`s, and the 1.1 `clearance_snapshot` migration. Writers produce serde_json's text byte for byte, using the vendored `fmtf.cyr`. **A 1.x document reads into 2.0**: its f32 decimal text is read as the nearest f64 of that text, not rounded through f32 first (ADR 002 row; D1) | `#derive(Serialize)`: no serde defaults, no validation hook, known gaps (§1.2) |
 | D7 | **Errors** | `MSK_ERR_*` codes, append-only, from the six `MastishkError` variants plus `MSK_ERR_OUT_OF_MEMORY`, `MSK_ERR_DESERIALIZE` and `MSK_ERR_BUFFER_TOO_SMALL`. `msk_error_name` / `msk_error_message`; a rejected value goes to a level-gated sakshi event, not into the error | A "last error detail" string (no sibling precedent) |
 | D8 | **Memory.** There are 14 growable containers. `SpikingNetwork` has 7 `Vec`s and a `BinaryHeap`, `Circuit` 2, `DrugProfile` 2, `PharmacologyState` 1, and the absorption cache 1. `BrainState` holds a `Circuit` and a `PharmacologyState`, so it is not plain data: Rust's `Clone` deep-copies, where a Cyrius struct copy would share the buffers. Cyrius's `vec` holds 8-byte words only, `vec_push` aborts on allocation failure, and the bump heap never frees | Owned types are freelist-allocated, with `msk_<type>_drop` and a deep `msk_<type>_clone(dst, src)`. Constructors write into caller storage. Buffers are (pointer, length, capacity) strided arrays, reserved when neurons, synapses or drugs are added. The event heap grows by doubling through the freelist, which frees the old buffer. **No allocation in a steady-state `tick`**, proved by probe P5's 10⁶-tick soak | Returning `alloc`'d pointers (leaks under the bump heap); `vec` of pointers to separately allocated structs |
-| D9 | **The spike event queue.** The stdlib has no heap. serde writes a `BinaryHeap` as its backing array and reads one by pushing each element, so the in-flight spikes' JSON depends on the heap's internal layout | **Transcribe std's `BinaryHeap`** into `src/spike_heap.cyr`: `push` is `sift_up`, and `pop` swaps the last element into the root, then runs `sift_down_to_bottom` and `sift_up`. It is ordered by 1.3.0's `Ord` for `SpikeEvent`: earlier `arrival_ms` (`total_cmp`) first, then the lower synapse index. That order is total, so the pop sequence (and the inputs' summation order) is canonical; transcribing the algorithm also makes the backing array, and so the JSON, class A. The Python model transcribes the same algorithm, and P3 checks it | Any correct heap: same pops, but the JSON array order differs from 1.x's (an ADR 0002 row). A sorted ring per synapse changes the summation order |
+| D9 | **The spike event queue.** The stdlib has no heap. serde writes a `BinaryHeap` as its backing array and reads one by pushing each element, so the in-flight spikes' JSON depends on the heap's internal layout | **Transcribe std's `BinaryHeap`** into `src/spike_heap.cyr`: `push` is `sift_up`, and `pop` swaps the last element into the root, then runs `sift_down_to_bottom` and `sift_up`. It is ordered by 1.3.0's `Ord` for `SpikeEvent`: earlier `arrival_ms` (`total_cmp`) first, then the lower synapse index. That order is total, so the pop sequence (and the inputs' summation order) is canonical; transcribing the algorithm also makes the backing array, and so the JSON, class A. The Python model transcribes the same algorithm, and P3 checks it | Any correct heap: same pops, but the JSON array order differs from 1.x's (an ADR 002 row). A sorted ring per synapse changes the summation order |
 | D10 | **Logging** (64 `tracing` sites) | sakshi events with Rust's target names, level-gated. sakshi's spans are **not** level-gated (rasayan measured 204 ns per span with the level filtered out), so every span goes through rasayan's level-gated helpers. `MASTISHK_LOG` is read with `getenv` and takes level names and `mastishk=<level>`; other `EnvFilter` syntax is refused with a warning (rasayan ADR 0002 row 8). The `logging` feature's subscriber init becomes `msk_log_init`, in `[lib]` | Drop the per-tick events (breaks "tracing on all operations") |
 | D11 | **`Debug`** (64 derives) | Carry it, as pramana D12 and pravash: `msk_<type>_debug(sb, alternate)` on `fmtf.cyr`'s Debug form, written in each module's milestone beside its JSON codecs | Drop it, leaving JSON as the only inspection format |
-| D12 | **`f32` constants under D1.** `f32::EPSILON` guards four library divisions or floors: `autonomic` total, `hpa` half-saturation, `neurotransmitter` glutamate and the LIF `tau_m`. `f32::consts::PI` appears in chronobiology's ramp | Keep the guard **value** (2⁻²³, as `_MSK_GUARD_EPSILON`), so the guards behave as in 1.3.0. π becomes the f64 π, the source's intent. ADR 0002 rows | `f64::EPSILON` (moves each guard's threshold by 2²⁹) |
-| D13 | **`SpikingNetwork`'s clock.** 1.3.0 keeps a private f64 `clock_ms` behind a public f32 `time_ms` mirror, re-synced when the mirror is edited | Under D1, a single public f64 `time_ms`; the mirror and its resync go (ADR 0002 row). A 1.x document's `clock_ms`, when present, wins over `time_ms` on read | Keep both fields |
+| D12 | **`f32` constants under D1.** `f32::EPSILON` guards four library divisions or floors: `autonomic` total, `hpa` half-saturation, `neurotransmitter` glutamate and the LIF `tau_m`. `f32::consts::PI` appears in chronobiology's ramp | Keep the guard **value** (2⁻²³, as `_MSK_GUARD_EPSILON`), so the guards behave as in 1.3.0. π becomes the f64 π, the source's intent. ADR 002 rows | `f64::EPSILON` (moves each guard's threshold by 2²⁹) |
+| D13 | **`SpikingNetwork`'s clock.** 1.3.0 keeps a private f64 `clock_ms` behind a public f32 `time_ms` mirror, re-synced when the mirror is edited | Under D1, a single public f64 `time_ms`; the mirror and its resync go (ADR 002 row). A 1.x document's `clock_ms`, when present, wins over `time_ms` on read | Keep both fields |
 | D14 | **Rust users meanwhile.** bhava stays on crates.io mastishk 1.3.x until it ports, and inherits the 60 fps stall (§3.2) | Spec frozen at 1.3.0 either way. Whether to ship a Rust **1.3.1** that widens only the slow accumulators is the maintainer's call. It would not move the spec. A deprecation notice for 1.3.x follows 2.0.0 | Fixing Rust 1.3.x first and re-freezing (kimiya/bijli style; delays the port for a Rust release) |
 
 ---
@@ -236,7 +236,7 @@ whole ulp. 1.2.0's `test_outputs_independent_of_tick_rate` did not catch it: it 
 `dt` 0.1 s against 1, 60 and 600 s with a 0.05 tolerance. It never steps below 0.1 s, and it never runs long enough
 for the day-scale processes. f64 has 2⁻⁵³ resolution near 1, which removes the effect for every `dt` down to the spiking network's
 0.5 ms. **M0 probe P6** repeats this for every slow accumulator and decay in the library, and that table goes into
-ADR 0005.
+ADR 005.
 
 ### 3.3 Expected gains, Cyrius over Rust
 
@@ -311,11 +311,11 @@ example (`examples/basic.rs`, at M8). The 23 lines of module wiring in `lib.rs` 
 | `biochemistry` | `[lib.biochemistry]`: `[lib]` + `src/biochemistry.cyr`, optional `[deps.rasayan]` tag 2.0.1 (D5) |
 | `full` | `[lib.biochemistry]` (`logging` is already in `[lib]`) |
 
-### 4.3 API changes in the Cyrius version (seed for ADR 0002)
+### 4.3 API changes in the Cyrius version (seed for ADR 002)
 
 | # | Rust 1.3.0 | Cyrius 2.0.0 | Golden comparison |
 |---|---|---|---|
-| 1 | f32 state, parameters, `dt` and returns | f64 throughout (D1, ADR 0005) | the accurate f64 value; Rust's f32 behaviour as class F |
+| 1 | f32 state, parameters, `dt` and returns | f64 throughout (D1, ADR 005) | the accurate f64 value; Rust's f32 behaviour as class F |
 | 2 | `MastishkError` variants with `String` / f32 payloads, thiserror `Display` text | `MSK_ERR_*` codes in the value-form `Result`; `msk_error_name` / `msk_error_message` (D7) | the code, class A; message text not compared |
 | 3 | methods on types; `impl Default` | `msk_<type>_<method>(p, …)`; `msk_<type>_default(out)` filled from generated constants | per function |
 | 4 | owned `Vec`s and a `BinaryHeap` inside `SpikingNetwork`, `Circuit`, `DrugProfile`, `PharmacologyState`; `Clone` | freelist-owned structs with `_drop`, `_clone` and reserved capacity (D8); `last_spikes() -> &[usize]` as a (pointer, count) view | element-wise, class A / B |
@@ -346,8 +346,9 @@ Nothing observable is dropped.
 1. **Scaffold.**
    - Run `cyrius port --dry-run .`, then `cyrius port .`. It moves `Cargo.toml`, `src/`, `tests/`, `benches/`,
      `examples/` and `target/` into `rust-old/`.
-   - Move by hand into `rust-old/`: `scripts/bench-history.sh`, `benchmarks.md`, `bench-history.csv`,
-     `docs/architecture/overview.md`, the Rust workflows and `deny.toml`.
+   - Move by hand into `rust-old/`: `scripts/bench-history.sh`, `scripts/version-bump.sh`,
+     `docs/architecture/overview.md`, `docs/guides/usage.md` and the Rust workflows. The scaffold itself moves
+     `benchmarks.md`, `bench-history.csv` and `deny.toml`.
    - Add `rust-old/LINES_OF_SOURCE.txt`.
    - Do not track `rust-old/Cargo.lock`. Nothing builds the crate, so it pins nothing.
 2. **Repair what the scaffold overwrites.** This is an open issue at 6.7.18 (rasayan M0 step 2):
@@ -356,8 +357,8 @@ Nothing observable is dropped.
      abort paths).
    - Restore the roadmap, README, CHANGELOG, workflows and `.gitignore` (`build/`, `tests/golden/`).
    - Keep `VERSION` at 1.3.0 until M8.
-   - Write ADR 0001 (the port: Rust as spec, accuracy as reference, no Rust in tooling), ADR 0002 (divergences,
-     §4.3), ADR 0003 (correct rounding), ADR 0004 (JSON, D6) and ADR 0005 (f64, D1).
+   - ADR 001 (the port and D1–D14) is written. Write ADR 002 (divergences, §4.3), ADR 003 (correct rounding),
+     ADR 004 (JSON, D6) and ADR 005 (f64, D1, with P6's table).
 3. **`cyrius.cyml`.**
    - `version = "${file:VERSION}"`, `cyrius = "6.7.18"`.
    - `[deps] stdlib = […]`: every leaf the code calls.
@@ -398,7 +399,7 @@ Nothing observable is dropped.
    - **P5**: a 10⁶-tick soak of the active spiking network and of `BrainState` with three drugs. Heap growth after
      warm-up must be zero (D8).
    - **P6**: the f32 stall table (§3.2) for every slow accumulator and decay, at `dt` 1/60, 1/30, 0.1 and 1 s. This
-     is ADR 0005's evidence.
+     is ADR 005's evidence.
    - **P7**: sakshi's cost for a filtered event and a written one on a 29 ns tick (`hpa`).
    - **P8**: JSON. Read 1.x documents (f32 text, legacy fields, missing defaults), write serde_json's f64 text byte for
      byte with `fmtf.cyr`, and check that in-flight spikes round-trip.
@@ -409,7 +410,7 @@ Nothing observable is dropped.
 10. **Draft upstream issues** found by the probes in `docs/development/issues/` (§10), for the maintainer to file.
 
 **M0 gate:** `cyrius build` (both profiles) and `cyrius bench` run; the harness runs on 0 modules with no warnings;
-`gen.py --check` and the digests agree; `lint`, `fmt --check` and `audit` are clean; D1–D14 are accepted.
+`gen.py --check` and the digests agree; `lint`, `fmt --check` and `audit` are clean; ADRs 002–005 are written.
 
 ---
 
@@ -424,11 +425,11 @@ Nothing observable is dropped.
 | **C, transcendental** | **0 ulp** against the MPFR-evaluated reference | every `exp` integrator step, Bateman PK, the Newton solve's and `time_to_reach`'s `ln`, `smooth_ramp`'s `cos`, the Hill equation's `powf` |
 | **D, iterative** | relative ≤ 1e-12 | only where an ADR names a path that cannot be transcribed bit for bit. None are planned; the Newton solve is transcribed (P4) |
 | **T, trajectory** | the full state at chosen frames, bit for bit | long runs of every `tick` at `dt` from 0.5 ms to 600 s, plus the §6.2 scenarios |
-| **F, functional (measured)** | none gated: max relative error per row family, plus every discrete flip | 1.3.0's f32 path (`gen.py --f32`) against the f64 reference. Every flip of a spike count, sleep transition or threshold crossing is listed and explained in ADR 0005 |
+| **F, functional (measured)** | none gated: max relative error per row family, plus every discrete flip | 1.3.0's f32 path (`gen.py --f32`) against the f64 reference. Every flip of a spike count, sleep transition or threshold crossing is listed and explained in ADR 005 |
 
 - **A zero carries the reference's sign** in every class. ushma found `sum` seeded at +0.0 producing wrong-sign zeros.
 - **Never widen a class to make a row pass.** A failure is a port defect, an upstream defect (draft the issue), or a
-  spec defect (the port does it right, with an ADR 0002 row).
+  spec defect (the port does it right, with an ADR 002 row).
 - **Test every branch point on both sides:**
   - `MAX_SUBSTEPS` and the `max_step_seconds` multiples; the Izhikevich fast path at 0.5 ms; the refractory end inside
     a step.
@@ -443,7 +444,7 @@ Nothing observable is dropped.
 This is how "Rust is the functionality parity" is proven without running Rust:
 
 - **Surface parity.** `scripts/surface_parity.py` reads `rust-old/src` as text. Every `pub fn`, method, const, type
-  and enum member has a Cyrius counterpart or an ADR 0002 row. It is gated.
+  and enum member has a Cyrius counterpart or an ADR 002 row. It is gated.
 - **The Rust test ledger.** `scripts/rust_test_ledger.py`: every unit, integration and doc test is ported into a
   `.tcyr` suite, or folded into golden rows with the ledger naming the rows. It is gated: 325 of 325 tests at M8.
 - **Reference scenarios** with published sources, carried from the 1.2.x–1.3.0 tests and run at f64, as `.tcyr`
@@ -503,7 +504,7 @@ them all, and its trajectory harness becomes every later scenario's.
 | `powf` | 1: the Hill equation's `(ec50 / c)^n` | `_msk_cr_pow` | C |
 | `powi(2)` | 2: melatonin light `L²`, the dopamine inverted-U `(level − 0.5)²` | `x * x` | B |
 | `ceil` then `as u64`, `clamp(1, MAX_SUBSTEPS)` | 1: brain sub-steps | builtin `f64_ceil`, then `_msk_f64_to_u64`, which transcribes Rust's saturating cast (`f64_to` keeps negatives negative) | A |
-| `rem_euclid(24.0)` | 1: `wrap_24`'s fallback | Rust computes `r = x % 24` (an exact `fmod`), then adds 24 when `r < 0`. Cyrius has no `fmod`, so `_msk_fmod` is an exact stand-in on integer bit operations (`UPSTREAM(L1)`), and Python's `math.fmod` is its reference | A for the `fmod`, B for the add |
+| `rem_euclid(24.0)` | 1: `wrap_24`'s fallback | Rust computes `r = x % 24` (an exact `fmod`), then adds 24 when `r < 0`. Cyrius has no `fmod`, so `_msk_fmod` transcribes hisab 3.5.0's exact `f64_fmod` (`hisab/src/f64_util.cyr:76`, fdlibm's shift-subtract; pravash's `_pv_fmod` did the same). It is `UPSTREAM(L1)` until `lib/math.cyr`'s `f64_fmod` ships ([proposal](../../../cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md)), and Python's `math.fmod` is its reference. Never `%` on f64 values: it takes the integer remainder of the bits, silently | A for the `fmod`, B for the add |
 | `min` / `max` / `clamp` | 215 | `_msk_min` / `_msk_max` / `_msk_clamp` with Rust's NaN semantics | A |
 | `is_finite`, `is_nan` | 17, 1 | `_msk_is_finite`, `_msk_is_nan` (bit tests) | A |
 | `abs` | 3 | builtin `f64_abs` | A |
@@ -562,9 +563,27 @@ Confirm each at 6.7.18 before drafting, and link the existing issue where one is
   after impetus, kimiya, ushma, rasayan, pramana and soorat.
 - **The Rust-shaped f64 surface** (rasayan's addendum to I/2026-11-11-f64-min-max-drop-nan-only-as-first-operand):
   NaN-correct `min` / `max`, `is_nan`, `is_finite`, public `expm1`, and a saturating unsigned conversion.
-- **An exact `f64_fmod`.** None exists; the stand-in is `_msk_fmod`, ledger L1. Check for an open issue first.
-- **A stdlib binary heap.** The review found none (phylax and agnosai each hand-roll one), so this is a new request.
-- **Array fields in structs.** Their absence forces the 12-field ledgers; ask whether it is planned before drafting.
+- **Language and stdlib expansions, proposed 2026-12-02** in `cyrius/docs/development/proposals/`. Each backs its
+  case with a scan of `~/Repos` for hand-rolled workarounds and with probes on 6.7.18:
+
+  | Proposal | Evidence | mastishk's stand-in until it ships |
+  |---|---|---|
+  | [Inline fixed-size array struct fields](../../../cyrius/docs/development/proposals/2026-12-02-inline-fixed-array-struct-fields.md) (`offset: f64[12];`, `s.f[i]`) | 52 workaround definitions in 9 repos; the archived 2026-07-06 design covers `Vec<T>` handle fields only | 12 consecutive fields per ledger (§1.2) |
+  | [Data-carrying enum variants stored inline](../../../cyrius/docs/development/proposals/2026-12-02-data-carrying-enum-variants.md) (`enum E: union`) | 29 hand-rolled sites in 14 repos; `MskSpikingNeuron` 120 → 72 bytes; stage 2 is the open derive issue's tagged form | a tagged struct holding both payloads (§8.3) |
+  | [A binary heap in the stdlib](../../../cyrius/docs/development/proposals/2026-12-02-stdlib-binary-heap.md) (`lib/heap.cyr`, Rust's algorithm) | 11 sites in 9 repos; the reference implementation matches the Python model on 168 traces | `src/spike_heap.cyr` (D9) |
+  | [Exact `f64_fmod` and `f64_rem_euclid`](../../../cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md) | 11 inexact remainders in 7 repos; the concrete design for ganita's open `2026-11-11-no-fmod.md`; 0 mismatches on 7.0M pairs over three targets | `_msk_fmod` from hisab 3.5.0 (§8.1, L1) |
+
+  Each stand-in has an `UPSTREAM(Ln)` ledger row.
+- **Found by the proposals' scans, outside mastishk's scope** (2026-12-02), each for its own repo's issue:
+  - **cyrius, `match`:** a payload pattern compiles as a constructor call. `Rect(w, h) =>` on a boxed enum never
+    matches, and `Pt(x) =>` on a `: stack` enum matches without binding `x`.
+  - **cyrius:** `%` on two f64 operands silently takes the integer remainder of the bits (`7.5 % 2.0` is
+    `0x001E000000000000`).
+  - **cyrius:** the field-store-of-call issue reproduces through a nested-struct array stand-in.
+  - **Inexact float remainders** in ghurni (2π wraps: 95.7% of angles differ, some come out negative), prani (a
+    whole-period error once per chirp) and szal (its calculator's `%`).
+  - **Queues:** phylax's dequeue builds and leaks a `vec` per pop; sit pops equal-timestamp commits in arbitrary order;
+    daimon's `fed_vector_store.cyr:184` keeps an O(n²) top-k.
 - **`vec` keeps its outgrown buffer and aborts** (rasayan's addendum), which bears on D8.
 - **Struct-copy and inlining costs** (I/2026-11-02-memcpy-memset-byte-loops…, I/2026-11-11-inline-refuses-small-numeric-helpers):
   add mastishk's P11 numbers as an addendum.
@@ -579,7 +598,7 @@ code disagree.
 
 | Risk | Mitigation |
 |---|---|
-| D1 decided late: every row and ADR changes meaning | Decide D1 before M0 step 5; P6 gives the evidence in hours |
+| P6 finds a slow process §3.2 missed, or a discrete flip D1 cannot explain | P6 runs before any module; each finding is an ADR 005 row before M1 |
 | The Python model and the port share a misreading (no Rust run to catch it) | Every Rust test is ported (325); the §6.2 reference scenarios; `mpfr_ref.py --check`; models written from the Rust text, not from the Cyrius module |
 | Class T amplifies any 1-ulp difference over long runs | Transcribe operation for operation, with no algebraic "simplifications". Neither Cyrius nor Python contracts to FMA; P10 confirms it |
 | The bump heap and growable networks | D8, P5 soaks at network and brain level |
@@ -610,7 +629,7 @@ code disagree.
 
 | Milestone | Status | Golden rows | Rust tests ported | Bench twins | Notes |
 |---|---|---|---|---|---|
-| M0 Prep + scaffold + tooling + probes | not started; D1–D14 proposed 2026-12-02 | — | — | — | |
+| M0 Prep + scaffold + tooling + probes | D1–D14 accepted 2026-12-02 (ADR 001). **Part 1 done 2026-12-02** (steps 0–3): `cyrius port` scaffold; the Rust workflows, scripts and Rust-only docs moved into `rust-old/`; the clobbered docs restored; `CLAUDE.md` merged with the Cyrius rules; ADRs 002–005; `cyrius.cyml` (`${file:VERSION}`, `bench`, optional rasayan 2.0.1); `cyrius audit` clean. Part 2 (steps 4–7) next | — | — | — | step 0's crates.io publish and reverse-dependency check are the maintainer's (`state.md`) |
 | M1 Foundation | — | — | 3 of 3 (error) | — | |
 | M2a Neurotransmitters and receptors | — | — | 0 of 31 | 0 of 2 | |
 | M2b Pharmacology | — | — | 0 of 31 | 0 of 2 | |

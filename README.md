@@ -2,6 +2,11 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क — brain) — computational neuroscience engine for AGNOS
 
+> **Porting to Cyrius.** mastishk 2.0.0 is a port to the Cyrius language, in progress. The Rust 1.3.0 crate, described
+> below, is frozen in `rust-old/` and stays on crates.io as 1.x. The plan is
+> [`docs/development/mastishk-port-plan.md`](docs/development/mastishk-port-plan.md), and progress is in
+> [`docs/development/state.md`](docs/development/state.md).
+
 World-class behavioral-timescale brain simulation: 12 neurotransmitters, 19 receptor subtypes, 10 brain regions, pharmacology with 6 drug presets, spiking neural networks, and a tick-rate-independent integrated brain state tick. Parameters are drawn from the neuroscience literature (see the roadmap for known accuracy gaps).
 
 Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration).

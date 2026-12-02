@@ -1,26 +1,63 @@
-# Mastishk — Claude Code Instructions
+# mastishk — Claude Code Instructions
+
+> **Core rule**: this file is **preferences, process, and procedures** — durable rules that change rarely. Volatile
+> state (current version, module counts, port progress, test counts, consumers) lives in
+> [`docs/development/state.md`](docs/development/state.md). Do not inline state here.
 
 ## Project Identity
 
-**Mastishk** (Sanskrit: मस्तिष्क — brain) — Computational neuroscience engine: neurotransmitter dynamics, neural circuits, sleep architecture, HPA axis, default mode network, chronobiology
+**mastishk** (Sanskrit: मस्तिष्क — brain) — Computational neuroscience engine: neurotransmitter dynamics, neural
+circuits, sleep architecture, HPA axis, default mode network, chronobiology
 
-- **Type**: Flat library crate
-- **License**: GPL-3.0
-- **MSRV**: 1.100
-- **Version**: SemVer 0.D.M pre-1.0
+- **Type**: Flat library (Cyrius), ported from the Rust crate 1.3.0; the port ships as 2.0.0
+- **License**: GPL-3.0-only
+- **Language**: Cyrius. The toolchain is pinned in `cyrius.cyml` `[package].cyrius`
+- **Version**: `VERSION` at the project root is the source of truth. Don't inline the number here
+- **Functional spec**: mastishk 1.3.0 (tag `1.3.0`), frozen at `rust-old/`. It says *what* to port. It is read as
+  text: never compiled or run, never edited, never re-released. The maintainer deletes it after the port
+- **Reference**: accuracy (ADR 001). Every golden value is the spec's formula evaluated in binary64 with correctly
+  rounded primitives (MPFR), in the source's operation order. It is never any implementation's printed bits, and no
+  Rust is run anywhere
+- **Precision**: f64 everywhere: state, parameters, `dt` and outputs (D1, ADR 005). Rust's f32 behaviour is measured
+  (class F), not reproduced
+- **Plan of record**: [`docs/development/mastishk-port-plan.md`](docs/development/mastishk-port-plan.md), with the
+  ADRs in [`docs/adr/`](docs/adr/)
+- **Standards**: [First-Party Standards](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-standards.md) · [First-Party Documentation](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-documentation.md)
 
 ## Consumers
 
-bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), joshua (agent characters), agnosai (agent orchestration)
+bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), joshua (agent characters), agnosai
+(agent orchestration). bhava uses the Rust crate 1.x; none consumes the Cyrius port yet. The current list is in
+`state.md`.
+
+## Quick Start
+
+```sh
+cyrius deps                                   # resolve dependencies (vendors lib/)
+cyrius deps --features biochemistry           # also resolve the optional rasayan dependency
+cyrius build src/main.cyr build/mastishk      # compile
+cyrius test                                   # run tests/*.tcyr (tests/parity.tcyr replays the golden corpus, from M0 step 7)
+cyrius bench                                  # run benchmarks
+cyrius distlib --all                          # dist/mastishk.cyr ([lib]) and dist/mastishk-biochemistry.cyr
+```
+
+The reference tooling, from M0 step 5 on (Python only; MPFR through ctypes):
+
+```sh
+python3 -I -B scripts/oracle/gen.py --write .     # write tests/golden/ (never committed) and the data files
+python3 -I -B scripts/oracle/gen.py --check .     # regenerate in memory: byte-identical, digests agree
+python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C and -T row's primitives against MPFR
+```
 
 ## Development Process
 
 ### P(-1): Scaffold Hardening (before any new features)
 
-0. Read roadmap, CHANGELOG, and open issues — know what was intended before auditing what was built
+0. Read the roadmap, the port plan, the CHANGELOG and the open issues — know what was intended before auditing what
+   was built
 1. Test + benchmark sweep of existing code
-2. Cleanliness check: `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo audit`, `cargo deny check`, `RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps`
-3. Get baseline benchmarks (`./scripts/bench-history.sh`)
+2. Cleanliness check (below)
+3. Get baseline benchmarks
 4. Internal deep review — gaps, optimizations, security, logging/errors, docs
 5. External research — domain completeness, missing capabilities, best practices, world-class accuracy
 6. Cleanliness check — must be clean after review
@@ -28,19 +65,47 @@ bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), j
 8. Post-review benchmarks — prove the wins
 9. Repeat if heavy
 
+### Cleanliness check
+
+```sh
+cyrius fmt --check <files>
+cyrius lint <files>
+cyrius vet src/main.cyr
+cyrius doc --check <files>      # every public fn documented
+cyrius build src/main.cyr build/mastishk
+cyrius test                     # must be warning-free, not just passing
+cyrius test --bounds
+cyrius bench
+cyrius coverage --exec          # target ≥ 80 % (it counts functions)
+cyrius distlib --all && cyrius distlib --check
+cyrius deps --locked
+cyrius audit                    # never pipe it through tail: you would read tail's exit status
+```
+
+`bash scripts/gates.sh` (from M0 step 8) runs all of the above. It also runs the reference-side checks and the parity
+corpus on three targets (x86_64 ELF, PE, aarch64), one at a time, with logs in `build/gates/`.
+
+`cyrius test` must be **warning-free**. The f64 type diagnostics are warnings, not errors, and each one is a bug:
+- *integer arithmetic with an f64 right operand*
+- *f64 arithmetic with a non-f64 right operand*
+- *an integer stored into an f64 slot*
+- *comparison mixes f64 and integer*
+
 ### Work Loop / Working Loop (continuous)
 
-1. Work phase — new features, roadmap items, bug fixes
-2. Cleanliness check: `cargo fmt --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo audit`, `cargo deny check`, `RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps`
-3. Test + benchmark additions for new code
-4. Run benchmarks (`./scripts/bench-history.sh`)
-5. Internal review — performance, memory, security, throughput, correctness
+1. Work phase — one module at a time, in the order the port plan gives
+2. Cleanliness check
+3. Test + benchmark additions: golden parity rows, single-step rows, trajectories (class T), reference scenarios,
+   JSON and Debug rows, the Rust tests ported, benches
+4. Run benchmarks, recorded against the Rust record (`docs/benchmarks-rust-v-cyrius.md`)
+5. Internal review — performance, memory (no allocation in a steady-state tick), security, throughput, correctness,
+   and a surface-parity diff against `rust-old/src/`
 6. Cleanliness check — must be clean after audit
 7. Deeper tests/benchmarks from audit observations
 8. Run benchmarks again — prove the wins
 9. If audit heavy → return to step 5
-10. Documentation — update CHANGELOG, roadmap, docs
-11. Version check — VERSION, Cargo.toml, recipe all in sync
+10. Documentation — CHANGELOG, `state.md`, roadmap, the port plan's tracking table
+11. Version check — `VERSION` and `cyrius.cyml` (`${file:VERSION}`) in sync
 12. Return to step 1
 
 ### Task Sizing
@@ -48,6 +113,7 @@ bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), j
 - **Low/Medium effort**: Batch freely — multiple items per work loop cycle
 - **Large effort**: Small bites only — break into sub-tasks, verify each before moving to the next. Never batch large items together
 - **If unsure**: Treat it as large. Smaller bites are always safer than overcommitting
+- Each verified milestone part ends with a summary and a request to commit before the next part starts
 
 ### Refactoring
 
@@ -56,27 +122,129 @@ bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), j
 - Refactoring is part of the work loop, not a separate phase. If a review (step 5) reveals structural issues, refactor before moving to step 6
 - Every refactor must pass the same cleanliness + benchmark gates as new code
 
-### Key Principles
+## Key Principles
 
-- **Never skip benchmarks.** Numbers don't lie. The CSV history is the proof.
-- **Tests + benchmarks are the way.** Minimum 80%+ coverage target.
-- **Own the stack.** If an AGNOS crate wraps an external lib, depend on the AGNOS crate.
+### Porting and reference
+
+- **Everything ports.** Every Rust module, feature, test, benchmark and example gets a Cyrius counterpart, and nothing
+  is dropped or deferred. If something seems to have none, grep `lib/` and the Cyrius docs first, then show the
+  evidence and ask.
+- **Cyrius-native, not Rust-shaped.** Rust is the functional spec, not the design. Port each capability the way a
+  Cyrius library builds it, using stdlib and sibling idioms rather than Rust's mechanics, and record the Cyrius form in
+  an ADR.
+- **The Rust code is frozen.** `rust-old/` is never edited and never re-released. Where its behaviour is wrong, the
+  port does it right, and an ADR 002 row records the difference.
+- **Accuracy is the reference** (ADR 001).
+  - The correctness bar is the accurate value of the source's algorithm (binary64, correctly rounded primitives),
+    within the tolerance class the port plan (§6) assigns.
+  - Two implementations must agree on every row: the Python model (`scripts/oracle/gen.py`, written from the Rust
+    text before the Cyrius module) and the Cyrius port.
+  - **No Rust in the tooling**: no cargo step, no Rust crate, no Rust binary.
+- **Transcribe stateful and iterative code exactly**: same operation order, iteration caps and termination tests as the
+  source. This covers:
+  - every `tick()`;
+  - `BrainState`'s sub-stepping;
+  - the Izhikevich 0.5 ms sub-steps and the LIF refractory split;
+  - the sleep transition loop;
+  - the absorption Newton solve;
+  - std's `BinaryHeap` algorithm for the spike queue.
+
+  Single-step rows and trajectories (class T) check them. An algebraically equal rewrite is not a transcription.
+- **Rust NaN semantics are load-bearing.** Use the port's `_msk_min` / `_msk_max` / `_msk_clamp`, never the stdlib's
+  `f64_min` / `f64_max`, which differ on NaN.
+- **Stdlib-first.** Use the Cyrius stdlib (math, sakshi, log, bayan, freelist, …) and rasayan for everything they
+  provide. Where they fall short, use a local stand-in marked `UPSTREAM(Ln)` with a ledger row, and file the gap
+  upstream with the numbers that show it (port plan §10).
+- **Accuracy over glibc parity.** Transcendentals are correctly rounded and give the same bits on every target. Never
+  pick a primitive because it matches glibc's bits.
+
+### Benchmarks and tests
+
+- **Never skip benchmarks.** Numbers don't lie, and the benchmark record is the proof. Speed is measured, not gated.
+- **Tests + benchmarks are the way.** The coverage target is 80%+ (`cyrius coverage --exec`).
+- **Own the stack.** If an AGNOS library wraps an external capability, depend on the AGNOS library.
 - **No magic.** Every operation is measurable, auditable, traceable.
-- **`#[non_exhaustive]`** on all public enums.
-- **`#[must_use]`** on all pure functions.
-- **`#[inline]`** on hot-path functions.
-- **`write!` over `format!`** — avoid temporary allocations.
-- **Cow over clone** — borrow when you can, allocate only when you must.
-- **Feature-gate optional deps** — consumers pull only what they need.
-- **tracing on all operations** — structured logging for audit trail.
+
+### Cyrius forms of the Rust rules
+
+- **Enums are append-only**, with explicit values that are never renumbered; this is the Cyrius form of
+  `#[non_exhaustive]`. Variant names are global, so they carry the `MSK_` prefix. Property functions `match` with an
+  `_ =>` arm.
+- **`#must_use` on all pure functions**, plus `#pure` where it applies.
+- **`#inline` on hot paths** where a benchmark shows it helps.
+- **`str_builder` into caller buffers over temporaries** (Rust's "`write!` over `format!`").
+- **Borrow pointers over copies** (Rust's "Cow over clone"). Stepped state is passed as `p: *T` and called with `&x`,
+  because a by-value struct over 8 B is a copy. Types that own buffers (`BrainState`, `Circuit`, `SpikingNetwork`,
+  `PharmacologyState`, `DrugProfile`) are copied with `msk_<type>_clone`, never by struct assignment.
+- **Column tables and sorted arrays over `hashmap`.** Never iterate a `hashmap`: its seed is random per process.
+- **Profiles for optional stacks.** `[lib]` holds the science, logging and the bhava bridge. `[lib.biochemistry]`
+  adds rasayan.
+
+### Logging, errors and memory
+
+- **Events where Rust emits them.** Each `tracing` event becomes a level-gated helper (`_msk_trace` / `_msk_debug` /
+  `_msk_warn`) that tests `sakshi_get_level()` before formatting any field. Never use a raw `sakshi_span_*`: it has no
+  level check.
+- **No aborts in library code.** `src/` never uses `+?`, `-?` or `*?` (they exit the process), `assert_fatal`,
+  `panic`, `unwrap` or `result_unwrap`. Errors return a value-form `Result` with an `MSK_ERR_*` code.
+- **Results through out-pointers.**
+  - A wide result fills the caller's `out: *T`, and the function returns a value-form `Result`. Never return a freshly
+    allocated record in the payload.
+  - Growable data lives in freelist-owned buffers with reserved capacity.
+  - No `vec_push` in `src/`: it aborts the process when an allocation fails.
+- **No allocation in a steady-state `tick`.** The global heap never frees, so per-tick storage is the caller's, the
+  stack's, or a buffer reserved in advance (D8).
+
+### f64 hygiene
+
+- Bind every builtin or call result to a `: f64` local before using it in an operator or comparison.
+- The left operand decides the operator's type. Write `0.0 - x` / `x * 2.0`, never `0 - x` / `2 * x`.
+- Wherever Rust writes a negation `-x`, write unary minus on a typed `f64` (or `f64_neg(x)`), never `0.0 - x`. For
+  x = +0, Rust's `-x` is −0 but `0.0 - x` is +0, and a zero's sign shows in class A rows and in JSON.
+- Pass f64 literals as `3.0`, never `3`, because an integer keeps its bits in an f64 slot.
+- Never put hex in a `const`: it is an integer. Write f64 bit patterns as `var x: f64 = 0x…`.
+- No exponent notation in literals; it is a compile error at the pin. Generated files write decimals positionally.
+- **Never test an f64 for truth** (`if (x)`, `!x`): it tests the raw bits, so −0.0 is true. Compare explicitly.
+- **Never use `%` on f64 values.** It takes the integer remainder of the bit patterns, silently. Use `_msk_fmod`.
+- **Never use `f32`** (D1). If a boundary ever needs one, convert explicitly with `f32_from` / `f32_to`.
+
+### Toolchain workarounds (open issues at the pin; port plan §1.2)
+
+- Bind a struct-returning call to a local before storing it into a field (`s.f = g(t.e)` miscompiles).
+- Never put an attribute (`#must_use`, `#inline`) directly before a `var` or `const`; it attaches to the next fn.
+- Never `alloc_reset`.
+- No struct of 8 bytes or less as a `Result` payload. No closures in `src/`, since a captured f64 is untyped.
+- Struct fields cannot be arrays. Use consecutive fields with an index helper, the stand-in for the array-field
+  proposal.
+
+### Generated data, names and build
+
+- **Constants and tables are generated, never typed by hand.** They come from rust-old's source text: every `const`,
+  every `Default` literal and the drug presets. `gen.py` writes them, and `--check` proves them current.
+- **Names.** Public names carry a written `msk_` prefix: `msk_*` fns, `Msk*` structs, and `MSK_*` constants, enum
+  members and error codes. Private helpers use `_msk_` (D4).
+- Build with `cyrius build`, not raw `cat file | cc5`; the manifest auto-resolves deps.
+- Source files only need project includes; the stdlib auto-resolves from `cyrius.cyml`.
+- `var buf[N]` = N **bytes**, not N entries.
+- `p + n` on a typed pointer steps `n · sizeof(T)`, not n bytes.
 
 ## DO NOT
-- **Do not commit or push** — the user handles all git operations (commit, push, tag)
+
+- **Do not commit or push** — the user handles all git operations (commit, push, tag); this includes `git add`,
+  `git mv` and anything else that stages
 - **NEVER use `gh` CLI** — use `curl` to GitHub API only
+- **Do not modify or delete `rust-old/`** — it is the functional spec, read as text, until the port is done; the
+  maintainer deletes it then. No Rust fixes, no Rust releases, and never compile or run it
+- **Do not add Rust to the tooling** — no cargo step, crate or binary in `scripts/` or the gates (ADR 001)
+- **Do not drop or defer Rust functionality** — everything ports
+- Do not modify `lib/` files (vendored stdlib / dep snapshots)
+- Do not hardcode toolchain versions in CI YAML — `cyrius = "X.Y.Z"` in `cyrius.cyml` is the source of truth
+- Do not widen a parity tolerance class to make a row pass
 - Do not add unnecessary dependencies — keep it lean
-- Do not `unwrap()` or `panic!()` in library code
+- Do not abort or panic in library code
 - Do not skip benchmarks before claiming performance improvements
-- Do not commit `target/` or `Cargo.lock` (library crates only)
+- Do not skip tests before claiming changes work
+- Do not commit `build/`, `tests/golden/` (generated; its digests are committed) or `rust-old/target/`
 
 ## Documentation Structure
 
@@ -85,22 +253,22 @@ Root files (required):
   README.md          — quick start, features, dependency stack, consumers, license
   CHANGELOG.md       — per-version changes (Added/Changed/Fixed/Removed)
   CLAUDE.md          — this file (development process, principles, DO NOTs)
-  CONTRIBUTING.md    — fork, branch, make check, PR workflow
+  CONTRIBUTING.md    — fork, branch, cleanliness check, PR workflow
   SECURITY.md        — supported versions, scope, reporting
   CODE_OF_CONDUCT.md — Contributor Covenant
   LICENSE            — GPL-3.0
 
-docs/ (required):
-  architecture/
-    overview.md      — module map, data flow, consumers, dependency stack
-  development/
-    roadmap.md       — completed items, backlog, future features, v1.0 criteria
-
-docs/ (when earned — not scaffolded empty):
-  adr/
-    NNN-title.md     — architectural decision records
-  guides/
-    usage.md         — patterns, philosophy, code examples
+docs/:
+  development/mastishk-port-plan.md — the port plan of record
+  development/state.md              — live state
+  development/roadmap.md            — the port, then the post-port releases
+  development/port-parity.md        — measured parity baselines and probe results (M0 steps 8–9)
+  benchmarks-rust-v-cyrius.md       — Rust vs Cyrius benchmark record
+  adr/NNN-title.md                  — architectural decision records (template.md)
+  architecture/                     — module map, data flow, non-obvious constraints
+  guides/                           — task-oriented how-tos
+  examples/                         — runnable Cyrius examples (M8)
+rust-old/                           — the frozen Rust 1.3.0 crate, its docs, benchmarks, scripts and CI
 ```
 
 ## CHANGELOG Format

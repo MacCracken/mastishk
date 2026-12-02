@@ -1,0 +1,57 @@
+# 002 — API divergences from Rust 1.3.0
+
+**Status**: Accepted
+**Date**: 2026-12-02
+
+## Context
+
+The Cyrius API follows the Rust API, but some Rust shapes have no Cyrius equivalent:
+- f32 state, under the accepted f64 decision (ADR 005);
+- `String` error payloads;
+- owned `Vec`s, a `BinaryHeap` and a data-carrying enum;
+- array fields.
+
+Some spec behaviour may also turn out to be wrong, and must not be copied. The Rust code is frozen (ADR 001), so
+every such difference is made in the port only. Each one is named here, so that the parity harness can still compare
+the function rather than exempt it.
+
+## Decision
+
+Each row differs from the spec on purpose; its last column says how the golden corpus still compares it. Rows 1–14
+are the port plan's §4.3 list and the D-decisions that shape the API. Further rows are appended one per function
+family as the port finds them, with **As built** notes as modules land. Anything that moves results noticeably goes
+to the maintainer first, and the decision is quoted here.
+
+| # | Rust 1.3.0 | Cyrius 2.0.0 | Golden comparison |
+|---|---|---|---|
+| 1 | f32 state, parameters, `dt` and returns throughout; f64 only in the bridge outputs, biochemistry's rasayan calls and the spiking clock | f64 throughout (D1, ADR 005) | the accurate f64 value (classes A–T); Rust's f32 path measured as class F, not gated |
+| 2 | `MastishkError`: `LevelOutOfRange { name, value, min, max }`, `InvalidCircuit(String)`, `InvalidSleepTransition { from, to }`, `NegativeTimeDelta(f32)`, `InvalidDrugParameter(String)`, `NonFiniteTimeDelta(f32)`, with thiserror's Display text | `MSK_ERR_*` codes, append-only, numbered at M1 in variant order, plus Cyrius-only `MSK_ERR_OUT_OF_MEMORY`, `MSK_ERR_DESERIALIZE` and `MSK_ERR_BUFFER_TOO_SMALL` (D7). `msk_error_name(code)` and `msk_error_message(code)` exist. The payload values go to a level-gated sakshi event at the failure site | the error **code**, class A; message text not compared |
+| 3 | methods on types; `impl Default for T` | free functions `msk_<type>_<method>(p, …)` taking `p: *T`; `msk_<type>_default(out)`, filled from constants generated from the `Default` literal (rasayan ADR 0002 row 10's pattern) | per function, by its class |
+| 4 | owned `Vec`s in `SpikingNetwork` (7), `Circuit` (2), `DrugProfile` (2), `PharmacologyState` (1) and the absorption cache (1); a `BinaryHeap<SpikeEvent>`; `Clone` deep-copies them | freelist-owned strided buffers with reserved capacity; `msk_<type>_drop` and a deep `msk_<type>_clone(dst, src)`. No allocation in a steady-state tick (D8). `last_spikes() -> &[usize]` is a (pointer, count) view, valid until the next mutating call | element-wise, class A / B |
+| 5 | `SpikingNetwork.time_ms` is a public f32 mirror of a private f64 `clock_ms`, re-synced when the mirror is edited | one public f64 `time_ms`; no mirror and no resync (D13). On reading a 1.x document, `clock_ms` wins over `time_ms` when present | reader rows, class A |
+| 6 | four `f32::EPSILON` guards: `autonomic` total, `hpa` half-saturation floor, `neurotransmitter` glutamate, LIF `tau_m` floor; `f32::consts::PI` in chronobiology's ramp | the guard value kept, `_MSK_GUARD_EPSILON` = 2⁻²³, so each guard behaves as in 1.3.0; f64 π (D12) | rows at each guard ±1 ulp, class A on the branch taken |
+| 7 | `tracing` events and spans (64 sites) | sakshi events under Rust's target names through level-gated helpers `_msk_trace` / `_msk_debug` / `_msk_warn`; spans through gated helpers only (sakshi's raw spans have no level check) (D10) | not compared (sakshi's line format); each helper's text pinned in its module's tests |
+| 8 | `EnvFilter` directives in the `logging` feature's subscriber | `MASTISHK_LOG` via `getenv`: level names and `mastishk=<level>`; other syntax refused with a warning (rasayan ADR 0002 row 8's grammar; details as built at M1) | parsing rows, class A |
+| 9 | `#[non_exhaustive]` unit enums `EegBand`, `TransporterType`, `ReceptorSubtype`, `SleepStage`, `DrugMechanism` | integer enums with `MSK_` members and explicit, never-renumbered values; a function returns one as an i64 (Cyrius enums cannot be a return type) | class A |
+| 10 | the data-carrying `SpikingNeuron { Izhikevich(IzhikevichNeuron), Lif(LifNeuron) }` | a tagged struct, a kind plus both payloads (port plan §8.3), until the `enum E: union` proposal ships (`cyrius/docs/development/proposals/2026-12-02-data-carrying-enum-variants.md`) | serde's externally tagged JSON (`{"Izhikevich":{…}}`) byte for byte, class A |
+| 11 | 1.x JSON documents hold f32 values as serde_json's shortest f32 text | read as the nearest f64 of the decimal text, not rounded through f32 first (D6) | reader rows over 1.x documents, class A |
+| 12 | `derive(PartialEq)` on 7 types | `msk_<type>_eq` for the public ones | class A |
+| 13 | `[f32; N_TRANSMITTERS]` arrays in the private `AppliedDrugEffects` and `PendingEffects` ledgers | 12 consecutive f64 fields and an index helper (array fields are a syntax error at 6.7.18), until the inline-array-field proposal ships (`cyrius/docs/development/proposals/2026-12-02-inline-fixed-array-struct-fields.md`) | the ledger's effect through every pharmacology row; its JSON as the one 12-element array serde writes, class A |
+| 14 | `spike_times: Vec<Option<f64>>` | an f64 per neuron plus a presence byte | JSON `null` for an absent time, class A |
+
+## Consequences
+
+- **Positive**
+  - Every difference is named, with how it is still compared, so no row is exempted silently.
+  - Consumers get one migration list (`docs/guides/migration-2.0.md`, M8) drawn from this table.
+- **Negative**
+  - The 2.0 API differs from 1.x in type (f64) and shape (free functions, codes, out-pointers). Consumers migrate.
+- **Neutral**
+  - Rows 10 and 13 are stand-ins; each becomes an ordinary port detail when its Cyrius proposal ships.
+
+## Alternatives considered
+
+- **Mirror Rust's shapes literally**, e.g. f32 fields, a `Vec` of pointers to allocated structs, and error strings.
+  Rejected: each fights the language (§1.2 of the port plan) or the bump heap, and none is how a Cyrius library is
+  built.
+- **Leave differences undocumented and exempt their rows.** Rejected: a row that is not compared is not checked.

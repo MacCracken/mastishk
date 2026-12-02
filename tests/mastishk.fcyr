@@ -1,0 +1,19 @@
+# mastishk fuzz harness
+
+# Fuzz entry: one input of len bytes. The JSON decoders, MASTISHK_LOG and set_inputs are fuzzed here as they
+# land (port plan §7).
+fn fuzz_main(data, len) {
+    if (len == 0) { return 0; }
+    return 0;
+}
+
+# Runs fuzz_main on a fixed seed input.
+fn main() {
+    alloc_init();
+    fuzz_main("test", 4);
+    println("fuzz: ok");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);
