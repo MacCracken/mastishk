@@ -34,7 +34,21 @@ jobs:
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
-        run: cyrius deps
+        run: cyrius deps --locked
+
+      - name: Reference corpus
+        # The golden corpus is generated, never committed (port plan D2): regenerate it, prove it matches the
+        # committed digests, re-verify its class-C rows against MPFR, and check the vendored primitives.
+        # Python 3 (stdlib) and MPFR (libmpfr.so.6) only; no Rust anywhere (ADR 001).
+        run: |
+          set -e
+          sudo apt-get install -y --no-install-recommends libmpfr6 >/dev/null
+          python3 -I -B scripts/oracle/mpfr_ref.py
+          python3 -I -B scripts/oracle/gen.py --check .
+          python3 -I -B scripts/oracle/gen.py --write .
+          python3 -I -B scripts/oracle/mpfr_ref.py --check .
+          python3 -I -B scripts/vendor_crmath.py . --check
+          cyrius distlib --check
 
       - name: Build
         run: |
@@ -47,4 +61,6 @@ jobs:
         # `cyrius test src/test.cyr` form that hard-failed when the
         # stub didn't exist (Issue 1) and also wouldn't ever exercise
         # tests/${proj}.tcyr.
-        run: cyrius test
+        run: |
+          cyrius test
+          cyrius test --bounds

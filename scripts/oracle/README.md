@@ -1,0 +1,57 @@
+# scripts/oracle — mastishk's reference: golden rows, generated data, and their checks
+
+The reference is **accuracy** (ADR 001): each golden value is its function evaluated in binary64 with correctly
+rounded primitives (MPFR), in the operation order of mastishk 1.3.0's source. `rust-old/` is the **functional spec**:
+these tools read it as text and run no Rust. The parity harness (`tests/parity.tcyr`) replays every row against the
+Cyrius port, the second implementation. Python 3 (stdlib only) and MPFR (`libmpfr.so.6`, through ctypes).
+
+```sh
+python3 -I -B scripts/oracle/gen.py --write .        # write tests/golden/ (never committed) and the generated files
+python3 -I -B scripts/oracle/gen.py --check .        # regenerate in memory: golden digests and generated files agree
+python3 -I -B scripts/oracle/gen.py --digests .      # rewrite digests.txt, after a reviewed change only
+python3 -I -B scripts/oracle/mpfr_ref.py             # the MPFR binding's self-checks
+python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against MPFR
+python3 -I -B scripts/vendor_crmath.py . --check     # src/crmath*.cyr against kimiya's tag 2.0.1 (needs ../kimiya)
+```
+
+| File | What it is |
+|---|---|
+| `golden.py` | Format 1: the token codec and the file writer. Vendored from rasayan 2.0.1, with class F added |
+| `mpfr_ref.py` | The MPFR binding: correctly rounded `exp`, `log`, `pow` and `cos` in binary64, and in binary32 for class F's model of 1.3.0's f32 path; the self-checks; `--check` |
+| `rustsrc.py` | The spec's readers, from rasayan's `validate.py`, extended for f32 under D1: `const` items, their initializers evaluated in binary64, struct fields, `Default` literals, Rust's f64 text |
+| `gen.py` | The generator: each module's input vectors, accurate outputs and generated files |
+| `digests.txt` | One sha256 per golden file (D2): `--check` requires the corpus to match it, on any host |
+
+## Format 1
+
+One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
+- **Inputs and outputs** are space-separated typed tokens, or `-` when empty:
+  - `f:<16 hex>` is an f64's bits;
+  - `i:<decimal>` is an integer;
+  - `s:<pct>` is percent-encoded text;
+  - `e:<Enum>.<Variant>` is an enum value;
+  - `n:` is None;
+  - `E:<Variant>` is an error;
+  - `v:<len>` is a sequence.
+- **The note** is for people; the harness ignores it.
+- **Classes** follow port plan §6.1:
+  - A: exact;
+  - B: arithmetic, ≤ 2 ulp, expected 0;
+  - C: transcendental, 0 ulp;
+  - D: iterative;
+  - T: trajectory;
+  - F: functional, measured, never gated.
+
+## What's generated (M0 part 2)
+
+| Output | Rows / lines | What it is |
+|---|---|---|
+| `tests/golden/constants.tsv` | 53 | Every scalar const of the spec's library code (49 f64, 4 integers; one tuple as two values), class A. Under D1 an f32 const is the nearest f64 of its decimal text, and an expression is evaluated in binary64. The one non-scalar item, `TransmitterTarget::ALL`, is excused to pharmacology's enum rows (M2b); `gen.py` proves the coverage |
+| `tests/golden/math.tsv` | 5,823 | Each std method the library calls (port plan §8.1): `abs`, `neg`, `is_finite`, `is_nan`, `min`, `max`, `clamp`, `ceil`, `as_u64` (A); `powi(2)`, `rem_euclid(24)` (B); `exp`, `ln`, `cos`, `powf` (C, MPFR). It covers special values, mastishk's ranges and seeded draws (xorshift64*) |
+| `tests/golden/modules.txt` | 2 | The module list the harness reads |
+| `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
+| `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
+
+Rust 1.100's semantics for `min`, `max`, `clamp`, `ceil` and the casts are rasayan's recorded ones (its probe 0 and
+port-parity §0). mastishk's probe 0 reproduces rasayan's on this toolchain byte for byte (`docs/development/
+port-parity.md` §0).

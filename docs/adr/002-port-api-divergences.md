@@ -38,6 +38,7 @@ to the maintainer first, and the decision is quoted here.
 | 12 | `derive(PartialEq)` on 7 types | `msk_<type>_eq` for the public ones | class A |
 | 13 | `[f32; N_TRANSMITTERS]` arrays in the private `AppliedDrugEffects` and `PendingEffects` ledgers | 12 consecutive f64 fields and an index helper (array fields are a syntax error at 6.7.18), until the inline-array-field proposal ships (`cyrius/docs/development/proposals/2026-12-02-inline-fixed-array-struct-fields.md`) | the ledger's effect through every pharmacology row; its JSON as the one 12-element array serde writes, class A |
 | 14 | `spike_times: Vec<Option<f64>>` | an f64 per neuron plus a presence byte | JSON `null` for an absent time, class A |
+| 15 | `x as u64` from a float: brain's `(dt / max_step).ceil() as u64` and Izhikevich's `(dt_ms / MAX_STEP_MS) as u64`. Rust saturates at 2⁶⁴ − 1 | `_msk_f64_to_u64` saturates at i64::MAX (2⁶³ − 1), because the port's integers are i64. Below 2⁶³ it is Rust's cast exactly: NaN and negatives give 0, and it truncates inside. Neither site can tell the difference: brain clamps to `MAX_SUBSTEPS`, and Izhikevich's loop is unbounded at such a `dt` in both (M0 part 2a, port-parity §0.2) | the golden `f64::as_u64` rows: Rust's value below 2⁶³, this row's at and past it (noted), class A |
 
 ## Consequences
 

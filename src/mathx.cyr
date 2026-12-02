@@ -1,0 +1,135 @@
+# mathx.cyr — mastishk's Rust-semantics float helpers (port plan §8.1; port-parity.md §0.3).
+#
+# The correctly rounded transcendentals are src/crmath.cyr (vendored from kimiya 2.0.1: `_msk_km_cr_exp`, `_ln`,
+# `_pow`, `_cos`; ADR 003). This file holds what Rust's f64 methods do that no Cyrius builtin does the same way:
+# - `_msk_is_nan`, `_msk_is_finite`, `_msk_max`, `_msk_min`, `_msk_clamp`: rasayan 2.0.1's `src/mathx.cyr` forms
+#   (`_ry_*`), which rasayan's math rows proved on this toolchain; mastishk's probe 0 gives the same stdlib answers;
+# - `_msk_f64_to_u64`: Rust's saturating `as u64`, capped at i64::MAX (ADR 002 row 15);
+# - `_msk_fmod`, `_msk_rem_euclid`: an exact remainder, transcribed from hisab 3.5.0's `f64_fmod`
+#   (`hisab/src/f64_util.cyr:76`, fdlibm's e_fmod on integer bit operations), and Rust's `rem_euclid` on it.
+#   UPSTREAM(L1): cyrius:docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md
+#     replace with lib/math.cyr's f64_fmod / f64_rem_euclid once they ship; parity: the rem_euclid rows unchanged
+# Never use `%` on f64 values: it takes the integer remainder of the bit patterns, silently (port-parity.md §0.2).
+
+# 1 if x is a NaN, else 0: `x != x`, which is 1 exactly for every NaN pattern. Mirrors `f64::is_nan`.
+#must_use
+#pure
+#inline
+fn _msk_is_nan(x: f64): i64 {
+    return x != x;
+}
+
+# 1 if x is finite, else 0: `(x - x) == 0.0`. For every finite x, x − x is +0; for ±inf and NaN it is NaN, which
+# compares unequal. Mirrors `f64::is_finite`.
+#must_use
+#pure
+#inline
+fn _msk_is_finite(x: f64): i64 {
+    return (x - x) == 0.0;
+}
+
+# The larger of a and b, as rustc 1.100.0 lowers `a.max(b)`: a NaN operand is ignored (NaN only when both are), and
+# equal operands, +0 and -0 included, give b. Mirrors `f32::max` / `f64::max`.
+#must_use
+#pure
+fn _msk_max(a: f64, b: f64): f64 {
+    if (b != b) { return a; }
+    if (a > b) { return a; }
+    return b;
+}
+
+# The smaller of a and b, with the same NaN and equal-operand rules as _msk_max. Mirrors `f32::min` / `f64::min`.
+#must_use
+#pure
+fn _msk_min(a: f64, b: f64): f64 {
+    if (b != b) { return a; }
+    if (a < b) { return a; }
+    return b;
+}
+
+# Rust's `x.clamp(lo, hi)`: the same two comparisons in the same order, so a NaN x passes through and a zero keeps its
+# sign. Rust panics when lo > hi or a bound is NaN; every mastishk call site has literal or constant bounds with
+# lo <= hi, so there is no such branch. Mirrors `f32::clamp` / `f64::clamp`.
+#must_use
+#pure
+fn _msk_clamp(x: f64, lo: f64, hi: f64): f64 {
+    var r: f64 = x;
+    if (r < lo) { r = lo; }
+    if (r > hi) { r = hi; }
+    return r;
+}
+
+# Rust's saturating `x as u64`, in the port's i64: NaN and negatives (−inf included) are 0, and anything else
+# truncates toward zero, except that a value at or past 2^63 is i64::MAX where Rust goes on to u64::MAX (ADR 002 row
+# 15: both call sites, brain's sub-step count and Izhikevich's full steps, are unaffected).
+#must_use
+#pure
+fn _msk_f64_to_u64(x: f64): i64 {
+    if (x != x) { return 0; }
+    if (x >= 9223372036854775808.0) { return 0x7FFFFFFFFFFFFFFF; }
+    var t = f64_to(x);
+    if (t < 0) { return 0; }
+    return t;
+}
+
+# C's fmod(x, y), exact, as an f64 bit pattern: x − n·y for the integer n that truncates x / y, with x's sign. NaN for
+# x = ±inf, y = ±0 or a NaN operand (glibc's bits: x's or y's NaN quieted, else 0xFFF8000000000000); x for y = ±inf.
+# Transcribed from hisab 3.5.0's `f64_fmod`: integer bit operations only, so the bits are the same on every target
+# and toolchain. The arguments and the result travel as untyped words (the f64 bit patterns). UPSTREAM(L1).
+#must_use
+#pure
+fn _msk_fmod(x, y) {
+    var hy = y & 0x7FFF_FFFF_FFFF_FFFF;
+    var sx = x & 0x8000_0000_0000_0000;
+    var hx = x & 0x7FFF_FFFF_FFFF_FFFF;
+    if (hy == 0) {
+        if (hx > 0x7FF0_0000_0000_0000) { return x | 0x0008_0000_0000_0000; }
+        return 0xFFF8_0000_0000_0000;
+    }
+    if (hx >= 0x7FF0_0000_0000_0000 || hy > 0x7FF0_0000_0000_0000) {
+        if (hx > 0x7FF0_0000_0000_0000) { return x | 0x0008_0000_0000_0000; }
+        if (hy > 0x7FF0_0000_0000_0000) { return y | 0x0008_0000_0000_0000; }
+        return 0xFFF8_0000_0000_0000;
+    }
+    if (hx < hy) { return x; }
+    # Each magnitude is m * 2^(e - 1075): the implicit bit joins a normal mantissa, and a subnormal takes e = 1
+    # without it. y is normalised, so the loop's mx < 2*my holds from the start.
+    var ex = hx >> 52;
+    var mx = hx & 0x000F_FFFF_FFFF_FFFF;
+    if (ex == 0) { ex = 1; } else { mx = mx | 0x0010_0000_0000_0000; }
+    var ey = hy >> 52;
+    var my = hy & 0x000F_FFFF_FFFF_FFFF;
+    if (ey == 0) {
+        ey = 1;
+        while (my < 0x0010_0000_0000_0000) { my = my << 1; ey = ey - 1; }
+    } else { my = my | 0x0010_0000_0000_0000; }
+    # One step per binade of exponent gap: subtract my when it fits, then double (branchless: t's sign bit chooses).
+    var n = ex - ey;
+    var t = 0;
+    while (n > 0) {
+        t = mx - my;
+        mx = (t + (my & (0 - (t >> 63)))) << 1;
+        n = n - 1;
+    }
+    t = mx - my;
+    mx = t + (my & (0 - (t >> 63)));
+    if (mx == 0) { return sx; }
+    # Renormalise. The remainder is a whole multiple of y's quantum, so a subnormal result drops only zero bits.
+    while (mx < 0x0010_0000_0000_0000) { mx = mx << 1; ey = ey - 1; }
+    if (ey >= 1) { return sx | (ey << 52) | (mx & 0x000F_FFFF_FFFF_FFFF); }
+    return sx | (mx >> (1 - ey));
+}
+
+# Rust's `x.rem_euclid(y)`: r = x % y (the exact fmod), then r + |y| when r < 0, one rounding in that add. For
+# mastishk's one call, `wrap_24`'s fallback, y is 24. Mirrors `f32::rem_euclid` / `f64::rem_euclid`.
+#must_use
+#pure
+fn _msk_rem_euclid(x: f64, y: f64): f64 {
+    var r: f64 = _msk_fmod(x, y);
+    if (r < 0.0) {
+        var ay: f64 = f64_abs(y);
+        var s: f64 = r + ay;
+        return s;
+    }
+    return r;
+}

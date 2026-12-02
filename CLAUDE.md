@@ -36,18 +36,23 @@ bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), j
 cyrius deps                                   # resolve dependencies (vendors lib/)
 cyrius deps --features biochemistry           # also resolve the optional rasayan dependency
 cyrius build src/main.cyr build/mastishk      # compile
-cyrius test                                   # run tests/*.tcyr (tests/parity.tcyr replays the golden corpus, from M0 step 7)
+python3 -I -B scripts/oracle/gen.py --write . # write the golden corpus (never committed) before cyrius test
+cyrius test                                   # run tests/*.tcyr (tests/parity.tcyr replays the golden corpus)
 cyrius bench                                  # run benchmarks
 cyrius distlib --all                          # dist/mastishk.cyr ([lib]) and dist/mastishk-biochemistry.cyr
 ```
 
-The reference tooling, from M0 step 5 on (Python only; MPFR through ctypes):
+The reference tooling (Python only; MPFR through ctypes; `scripts/oracle/README.md`):
 
 ```sh
-python3 -I -B scripts/oracle/gen.py --write .     # write tests/golden/ (never committed) and the data files
-python3 -I -B scripts/oracle/gen.py --check .     # regenerate in memory: byte-identical, digests agree
-python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C and -T row's primitives against MPFR
+python3 -I -B scripts/oracle/gen.py --write .     # write tests/golden/ (never committed) and the generated files
+python3 -I -B scripts/oracle/gen.py --check .     # regenerate in memory: digests and generated files agree
+python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against MPFR
+python3 -I -B scripts/vendor_crmath.py . --check  # src/crmath*.cyr against kimiya's tag 2.0.1
 ```
+
+Generated files are never edited by hand: `src/constants.cyr`, `tests/parity_const.cyr` (gen.py) and
+`src/crmath.cyr`, `src/crmath_data.cyr` (vendor_crmath.py).
 
 ## Development Process
 

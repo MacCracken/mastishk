@@ -22,16 +22,19 @@ ADR 001 the golden values are correctly rounded, so the port's primitives must b
 
 ## Decision
 
-1. **Every transcendental mastishk calls is correctly rounded and target-independent**, as private functions in
-   `src/mathx.cyr` (with `src/mathx_data.cyr`):
-   - `_msk_cr_exp`, `_msk_cr_ln` and `_msk_cr_pow`, vendored from rasayan 2.0.1's `src/mathx.cyr` (ushma's and
-     kimiya's lineage);
-   - `_msk_cr_cos`, from kimiya 2.0.1's.
-
-   `cr_verify.py` (rasayan's, cut to these four and mastishk's call sites) sweeps them against MPFR on three targets.
-2. **Rust's semantics where they are load-bearing:**
+1. **Every transcendental mastishk calls is correctly rounded and target-independent:** `_msk_km_cr_exp`,
+   `_msk_km_cr_ln`, `_msk_km_cr_pow` and `_msk_km_cr_cos`, in `src/crmath.cyr` with its tables in
+   `src/crmath_data.cyr`.
+   - They are vendored from kimiya 2.0.1 (tag `2.0.1`, `9cb3936`) by `scripts/vendor_crmath.py`, pramana's and
+     soorat's tool. It copies the dependency closure of the four (45 functions and 39 tables, with their `_fast`
+     and `_acc` paths), renamed `_km_` → `_msk_km_`. `--check` re-derives both files from the tag.
+   - One source, kimiya, rather than rasayan's `mathx`, which is itself a kimiya subset without `cos`.
+   - `UPSTREAM(L2)` until ganita's correctly rounded tier lands.
+   - The parity harness compares them at 0 ulp against MPFR on x86_64 ELF, PE and aarch64 (M0 part 2c,
+     port-parity.md §2). A dense MPFR sweep of each path (`cr_verify.py`, rasayan's) joins at M0 part 3.
+2. **Rust's semantics where they are load-bearing**, in mastishk's own `src/mathx.cyr`:
    - `_msk_min`, `_msk_max` and `_msk_clamp` follow Rust's NaN rules;
-   - `_msk_is_finite` and `_msk_is_nan` are bit tests;
+   - `_msk_is_finite` (`(x − x) == 0`) and `_msk_is_nan` (`x != x`) give the bit tests' answers on every pattern;
    - `powi(2)` is `x * x`;
    - `_msk_fmod` is exact, transcribed from hisab 3.5.0's `f64_fmod`. It is a stand-in (`UPSTREAM(L1)`) until the
      stdlib's `f64_fmod` ships (`cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md`).

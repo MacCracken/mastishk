@@ -20,6 +20,17 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **docs/adr/** — ADR 001 (the port, with decisions D1–D14), 002 (API divergences), 003 (correct rounding),
   004 (JSON and Debug) and 005 (f64 everywhere).
 - **docs/development/state.md** — live port state.
+- **The reference tooling** (M0 part 2), Python and MPFR only:
+  - `scripts/oracle/` holds `golden.py`, `mpfr_ref.py`, `rustsrc.py` and `gen.py`;
+  - the golden corpus is generated, never committed, and `digests.txt` is committed;
+  - `src/constants.cyr` and the harness's `const` dispatcher are generated from the spec.
+- **The correctly rounded primitives**: `exp`, `ln`, `pow` and `cos`, vendored from kimiya 2.0.1 into
+  `src/crmath.cyr` and `src/crmath_data.cyr` by `scripts/vendor_crmath.py`.
+- **`src/mathx.cyr`** — the Rust-semantics helpers: NaN-correct `min`, `max` and `clamp`; the saturating `as u64`;
+  and an exact `fmod` with `rem_euclid`.
+- **The parity harness** (`tests/parity.tcyr`, on rasayan's core): 5,876 golden rows, all ok on x86_64 ELF,
+  `--bounds`, PE and aarch64.
+- **Probe 0** (`scripts/probes/p0_math.cyr`) and `docs/development/port-parity.md`.
 
 ## [1.3.0] - 2026-12-01
 
