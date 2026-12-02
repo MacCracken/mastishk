@@ -31,7 +31,10 @@ ADR 001 the golden values are correctly rounded, so the port's primitives must b
    - One source, kimiya, rather than rasayan's `mathx`, which is itself a kimiya subset without `cos`.
    - `UPSTREAM(L2)` until ganita's correctly rounded tier lands.
    - The parity harness compares them at 0 ulp against MPFR on x86_64 ELF, PE and aarch64 (M0 part 2c,
-     port-parity.md §2). A dense MPFR sweep of each path (`cr_verify.py`, rasayan's) joins at M0 part 3.
+     port-parity.md §2a).
+   - `scripts/oracle/cr_verify.py` (rasayan's, with kimiya's `cos` families) sweeps 5.16 million arguments against
+     MPFR: 0 mismatches, the accurate path forced on about 403,000, the same bits and fast-path flags on all three
+     targets (M0 part 3a, port-parity.md §2b).
 2. **Rust's semantics where they are load-bearing**, in mastishk's own `src/mathx.cyr`:
    - `_msk_min`, `_msk_max` and `_msk_clamp` follow Rust's NaN rules;
    - `_msk_is_finite` (`(x − x) == 0`) and `_msk_is_nan` (`x != x`) give the bit tests' answers on every pattern;

@@ -17,7 +17,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 |---|---|
 | M0 part 1: steps 0–3 (freeze checks, scaffold, repairs, ADRs, manifest) | done 2026-12-02 |
 | M0 part 2: steps 4–7 (math check, reference tooling, data generation, parity harness) | done 2026-12-02 |
-| M0 part 3: steps 8–10 (`scripts/gates.sh`, `cr_verify.py`, probes P1–P11, upstream drafts) | next |
+| M0 part 3a: `scripts/gates.sh`, `cr_verify.py`, probes P1–P4 and P10 | done 2026-12-02 |
+| M0 part 3b: probes P6, P7, P8, P9 and P11, the upstream drafts | next |
 | M1–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -74,6 +75,28 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **CI** now installs MPFR, regenerates the corpus, checks the digests, the vendored primitives and the bundle, and
   runs `cyrius test` and `test --bounds`.
 
+**M0 part 3a, 2026-12-02:**
+- **`scripts/gates.sh`**: every gate, one target at a time, logs in `build/gates/`. The first full run took 126 s
+  and every step exited 0:
+  - the reference checks and the quick MPFR sweep on three targets;
+  - the build with no warnings, and the bundle;
+  - parity with one summary line across ELF, `--bounds`, PE and aarch64;
+  - bench, fuzz, per-file fmt/lint/doc, vet, the lock, audit and the probes.
+
+  Coverage and the two ledgers skip until M1, and the example until M8.
+- **`scripts/oracle/cr_verify.py`**: rasayan's sweep, with kimiya's `cos` families. The full run covered 5.16 million
+  arguments with 0 mismatches against MPFR, the accurate path forced on about 403,000, and the same bits and flags on
+  all three targets (`port-parity.md` §2b).
+- **Probes** (`scripts/probes/run.sh`; `port-parity.md` §3):
+  - **P1**: sub-step counts, 40,619 cases;
+  - **P4**: the absorption Newton solve, 100,018 cases with bits and iteration counts;
+  - P1 and P4 are identical to their Python references on ELF, aarch64 and PE;
+  - **P3**: the spike heap; five traces, up to 10⁶ operations, identical to Rust's algorithm, model included;
+  - **P2**: BrainState is 2,736 bytes in 38 struct types. Every claim holds: the field-store-of-call issue
+    reproduces and the workaround is right, the ledger index helper works, and a deep clone is needed for buffers.
+    Struct assignment is 72× faster than `memcpy`;
+  - **P10**: rasayan's 8 diagnostics, and `%` on f64 has none.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -103,8 +126,13 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M0 part 3:
-- `scripts/gates.sh`, which runs every gate one target at a time;
-- `scripts/oracle/cr_verify.py`, the dense MPFR sweep of the vendored primitives' fast and accurate paths;
-- probes P1–P11;
+M0 part 3b:
+- **P6**, the f32 stall table for every slow process (ADR 005);
+- **P7**, sakshi's event and span cost;
+- **P8**, JSON: serde_json's f64 text with the vendored `fmtf.cyr`, and 1.x documents read;
+- **P9**, rasayan 2.0.1 as `[deps.rasayan]`;
+- **P11**, the correctly rounded primitives' cost and an HPA-shaped tick estimate;
 - the upstream drafts.
+
+**P5**, the 10⁶-tick soaks, moves to M5 and M6, where the spiking network and BrainState exist, as rasayan's probe 5
+moved to M5.

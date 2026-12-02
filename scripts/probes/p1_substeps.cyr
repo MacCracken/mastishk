@@ -1,0 +1,174 @@
+# Probe 1 (port plan §5 step 9): the step-count arithmetic of mastishk's two sub-steppers, in binary64 (D1), at their
+# boundaries. scripts/probes/p1_substeps.py is the reference (the same formulas in Python over the same cases); run.sh
+# requires the outputs to be identical.
+#
+# - BrainState::tick (rust-old/src/brain.rs): when max_step is finite and positive and dt > max_step,
+#   steps = ((dt / max_step).ceil() as u64).clamp(1, MAX_SUBSTEPS) and step = dt / steps. A line is
+#   `b dt max_step steps step`, or `b dt max_step single` when the tick takes one step.
+# - IzhikevichNeuron::tick (rust-old/src/spiking.rs): a non-finite or non-positive dt_ms is a no-op; dt_ms <= 0.5 is
+#   one step; otherwise full = (dt_ms / 0.5) as u64, rem = dt_ms - full * 0.5, and a remainder step when rem > 0. A
+#   line is `i dt full rem extra`, `i dt single` or `i dt noop`.
+# The casts go through _msk_f64_to_u64 (Rust's saturating `as u64`, capped at i64::MAX: ADR 002 row 15). The sleep
+# loop's 64-transition cap is state-machine logic, not count arithmetic: its rows come with sleep (M3).
+#
+#   cyrius build scripts/probes/p1_substeps.cyr build/probes/p1 && ./build/probes/p1 > build/probes/p1.out
+
+include "src/constants.cyr"
+include "src/mathx.cyr"
+include "scripts/probes/p_common.cyr"
+
+# One brain line.
+fn p1_brain(dt: f64, max_step: f64): i64 {
+    pc_s("b ");
+    pc_f(dt);
+    pc_c(32);
+    pc_f(max_step);
+    pc_c(32);
+    if (_msk_is_finite(max_step) == 1 && max_step > 0.0 && dt > max_step) {
+        var q: f64 = dt / max_step;
+        var c: f64 = f64_ceil(q);
+        var steps = _msk_f64_to_u64(c);
+        if (steps < 1) { steps = 1; }
+        if (steps > MSK_BRAIN_MAX_SUBSTEPS) { steps = MSK_BRAIN_MAX_SUBSTEPS; }
+        var sf: f64 = f64_from(steps);
+        var step: f64 = dt / sf;
+        pc_dec(steps);
+        pc_c(32);
+        pc_f(step);
+    } else {
+        pc_s("single");
+    }
+    pc_c(10);
+    return 0;
+}
+
+# One Izhikevich line.
+fn p1_izh(dt_ms: f64): i64 {
+    pc_s("i ");
+    pc_f(dt_ms);
+    pc_c(32);
+    if (_msk_is_finite(dt_ms) == 0 || dt_ms <= 0.0) {
+        pc_s("noop");
+    } elif (dt_ms <= 0.5) {
+        pc_s("single");
+    } else {
+        var q: f64 = dt_ms / 0.5;
+        var full = _msk_f64_to_u64(q);
+        var ff: f64 = f64_from(full);
+        var taken: f64 = ff * 0.5;
+        var rem: f64 = dt_ms - taken;
+        pc_dec(full);
+        pc_c(32);
+        pc_f(rem);
+        pc_c(32);
+        if (rem > 0.0) { pc_c(49); } else { pc_c(48); }
+    }
+    pc_c(10);
+    return 0;
+}
+
+# x one ulp up / down along the bit line (x positive and finite).
+fn p1_up(x: f64): f64 {
+    var b = load64(&x) + 1;
+    var r: f64 = 0.0;
+    store64(&r, b);
+    return r;
+}
+
+# One ulp down.
+fn p1_down(x: f64): f64 {
+    var b = load64(&x) - 1;
+    var r: f64 = 0.0;
+    store64(&r, b);
+    return r;
+}
+
+var P1_MAXS: f64[8] = { 1.0, 0.5, 0.25, 0.1, 0.016, 60.0, 600.0, 3600.0 };
+var P1_KS: f64[16] = { 1.0, 2.0, 3.0, 7.0, 10.0, 59.0, 60.0, 61.0, 600.0, 3600.0, 86400.0, 1209599.0, 1209600.0,
+    1209601.0, 1073741824.0, 4503599627370496.0 };
+var P1_SCALES: f64[5] = { 1.0, 100.0, 10000.0, 1000000.0, 100000000.0 };
+var P1_IZH: f64[14] = { 0.5, 1.0, 1.5, 2.0, 16.666666666666668, 33.333333333333336, 1000.0, 1000000.0,
+    1000000000000.0, 9007199254740992.0, 9223372036854775808.0, 18446744073709551616.0, 0.25, 0.75 };
+var P1_IZH_SCALES: f64[5] = { 1.0, 10.0, 100.0, 10000.0, 1000000000.0 };
+
+# The grids, then seeded draws.
+fn main(): i64 {
+    alloc_init();
+    if (pc_init(16000000) != 0) { return 3; }
+    var zero: f64 = 0.0;
+    var one: f64 = 1.0;
+    var inf: f64 = one / zero;
+    var nan: f64 = zero / zero;
+    # brain: k · max_step, one ulp either side, and half a step on.
+    var m = 0;
+    while (m < 8) {
+        var ms: f64 = P1_MAXS[m];
+        var k = 0;
+        while (k < 16) {
+            var kk: f64 = P1_KS[k];
+            var d0: f64 = kk * ms;
+            p1_brain(d0, ms);
+            p1_brain(p1_up(d0), ms);
+            p1_brain(p1_down(d0), ms);
+            var half: f64 = 0.5 * ms;
+            var d1: f64 = d0 + half;
+            p1_brain(d1, ms);
+            k = k + 1;
+        }
+        p1_brain(zero, ms);
+        var huge: f64 = 1000000000000000000000000000000.0;
+        p1_brain(huge, ms);
+        m = m + 1;
+    }
+    p1_brain(one, zero);
+    p1_brain(one, -one);
+    p1_brain(one, inf);
+    p1_brain(one, nan);
+    pc_seed(0x70317031);
+    var n = 0;
+    while (n < 20000) {
+        var u: f64 = pc_unit();
+        var v: f64 = pc_unit();
+        var sc: f64 = P1_SCALES[n % 5];
+        var dt: f64 = u * sc;
+        var mx: f64 = P1_MAXS[n % 8];
+        if (n % 3 == 0) { mx = v * 10.0; }
+        p1_brain(dt, mx);
+        n = n + 1;
+    }
+    # Izhikevich: the listed dt_ms, one ulp either side of each, k · 0.1, the edges, then seeded draws.
+    var j = 0;
+    while (j < 14) {
+        var x: f64 = P1_IZH[j];
+        p1_izh(x);
+        p1_izh(p1_up(x));
+        p1_izh(p1_down(x));
+        j = j + 1;
+    }
+    var t = 1;
+    while (t <= 40) {
+        var tf: f64 = f64_from(t);
+        var x01: f64 = tf * 0.1;
+        p1_izh(x01);
+        t = t + 1;
+    }
+    p1_izh(zero);
+    var nz: f64 = -zero;
+    p1_izh(nz);
+    p1_izh(-one);
+    p1_izh(inf);
+    p1_izh(nan);
+    var i = 0;
+    while (i < 20000) {
+        var w: f64 = pc_unit();
+        var s2: f64 = P1_IZH_SCALES[i % 5];
+        var dms: f64 = w * s2;
+        p1_izh(dms);
+        i = i + 1;
+    }
+    pc_flush();
+    return 0;
+}
+
+var p1_rc = main();
+sys_exit_group(p1_rc);

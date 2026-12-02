@@ -1,0 +1,96 @@
+# Probe 4 (port plan §5 step 9): the absorption Newton solve, transcribed operation for operation from
+# rust-old/src/pharmacology.rs `solve_rate_ratio` (ln r = x·(r − 1) for r > 1), in binary64 (D1) on the vendored
+# correctly rounded ln and the port's Rust-semantics max. scripts/probes/p4_solve.py is the reference: the same
+# transcription in Python on MPFR's ln, over the same cases (rasayan's xorshift64*). Each line is `x r iterations`,
+# with x and r as 16-digit hex bits; run.sh requires the two outputs to be identical. The iteration count is the
+# number of times the loop body started (at most 30), so a solve that ends one step early or late shows.
+#
+#   cyrius build scripts/probes/p4_solve.cyr build/probes/p4 && ./build/probes/p4 > build/probes/p4.out
+
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "scripts/probes/p_common.cyr"
+
+var P4_ITERS = 0;
+
+# rust-old/src/pharmacology.rs solve_rate_ratio, in f64; P4_ITERS gets the loop entries.
+fn p4_solve_rate_ratio(x: f64): f64 {
+    var two_x: f64 = 2.0 / x;
+    var l: f64 = _msk_km_cr_ln(two_x);
+    var lm: f64 = _msk_max(l, 1.0);
+    var r: f64 = two_x * lm;
+    var k = 0;
+    while (k < 30) {
+        k = k + 1;
+        var lr: f64 = _msk_km_cr_ln(r);
+        var rm1: f64 = r - 1.0;
+        var xr: f64 = x * rm1;
+        var f: f64 = lr - xr;
+        var inv: f64 = 1.0 / r;
+        var fp: f64 = inv - x;
+        if (fp >= 0.0) { break; }
+        var q: f64 = f / fp;
+        var next: f64 = r - q;
+        if (next != next || next <= 1.0) { break; }
+        var d: f64 = next - r;
+        var ad: f64 = f64_abs(d);
+        var tol: f64 = 0.000001 * r;
+        var done = ad <= tol;
+        r = next;
+        if (done == 1) { break; }
+    }
+    P4_ITERS = k;
+    return r;
+}
+
+# One line: `x r iterations`.
+fn p4_case(x: f64): i64 {
+    var r: f64 = p4_solve_rate_ratio(x);
+    pc_f(x);
+    pc_c(32);
+    pc_f(r);
+    pc_c(32);
+    pc_dec(P4_ITERS);
+    pc_c(10);
+    return 0;
+}
+
+# The fixed edges (a local array takes no initializer list at 6.7.18; a global does).
+var P4_EDGES: f64[16] = { 0.0, -0.0, 0.5, 0.98, 0.99, 0.999999, 1.0, 1.5, -1.0, 0.000001, 0.1, 0.25, 0.75, 0.9,
+    0.0000000001, 2.0 };
+
+# The edges, then 100,000 seeded cases in four families: (0, 1), small x, x near 1, and [0.98, 1).
+fn main(): i64 {
+    alloc_init();
+    if (pc_init(16000000) != 0) { return 3; }
+    var zero: f64 = 0.0;
+    var one: f64 = 1.0;
+    var i = 0;
+    while (i < 16) {
+        var e: f64 = P4_EDGES[i];
+        p4_case(e);
+        i = i + 1;
+    }
+    var nan: f64 = zero / zero;
+    var inf: f64 = one / zero;
+    p4_case(nan);
+    p4_case(inf);
+    pc_seed(0x70347034);
+    var n = 0;
+    while (n < 100000) {
+        var u: f64 = pc_unit();
+        var fam = n % 4;
+        var x: f64 = u;
+        if (fam == 1) { x = u * 0.001; }
+        if (fam == 2) { x = 1.0 - u * 0.001; }
+        if (fam == 3) { x = 0.98 + u * 0.02; }
+        p4_case(x);
+        n = n + 1;
+    }
+    pc_flush();
+    return 0;
+}
+
+var p4_rc = main();
+sys_exit_group(p4_rc);

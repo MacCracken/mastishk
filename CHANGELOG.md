@@ -31,6 +31,17 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The parity harness** (`tests/parity.tcyr`, on rasayan's core): 5,876 golden rows, all ok on x86_64 ELF,
   `--bounds`, PE and aarch64.
 - **Probe 0** (`scripts/probes/p0_math.cyr`) and `docs/development/port-parity.md`.
+- **`scripts/gates.sh`** — every gate, one target at a time (M0 part 3a).
+- **`scripts/oracle/cr_verify.py`** — the dense MPFR sweep of the vendored primitives: 5.16M arguments, 0 mismatches,
+  identical on x86_64 ELF, aarch64 and PE.
+- **Probes P1–P4 and P10** (`scripts/probes/`, `run.sh`):
+  - P1: sub-step counts;
+  - P2: BrainState's shape and copies;
+  - P3: the spike heap on Rust's algorithm;
+  - P4: the absorption Newton solve;
+  - P10: f64 hygiene.
+
+  P1, P3 and P4 are checked against Python references on three targets.
 
 ## [1.3.0] - 2026-12-01
 

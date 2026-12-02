@@ -119,3 +119,107 @@ ELF's. No warning lines appear on any target.
 
 The builtins' bits depend on the target. Here x87 happened to be exact on these rows, which is not a guarantee. The
 vendored primitives give identical bits everywhere. That is ADR 003's case, in numbers.
+
+### 2b. The dense MPFR sweep: `cr_verify.py` (M0 part 3a, 2026-12-02)
+
+`scripts/oracle/cr_verify.py` is rasayan's sweep (ushma's and kimiya's before it), adapted to mastishk's four
+primitives:
+- `expm1` is dropped and `cos` added, with kimiya 2.0.1's `cos` argument families. Their π and 2/π come from
+  Machin's formula in exact integer arithmetic, and k·π/2 is rounded by `float(Fraction)`.
+- mastishk's call sites are added as their own families: the integrators' exp(−dt/τ), Bateman's exp(−k·t), the
+  Newton solve's ln, the Hill equation's (ec50/c)^n and smooth_ramp's cos(x·π).
+
+The full run, `python3 -I -B scripts/oracle/cr_verify.py`, took 129 s:
+
+| Function | Arguments | Accurate path forced | Mismatches | Fast path fell back | Same bits and flags on ELF, aarch64, PE |
+|---|---|---|---|---|---|
+| `exp` | 1,307,283 | 100,874 | 0 | 317 (2.4e-4) | yes |
+| `ln` | 1,161,727 | 100,565 | 0 | 62 (5.3e-5) | yes |
+| `pow` | 1,431,998 | 101,436 | 0 | 253 (1.8e-4) | yes |
+| `cos` | 1,260,234 | 100,651 | 0 | 117 (9.3e-5) | yes |
+
+The special values and published hard cases match MPFR on all four. glibc 2.44 misrounds four of them, where ours
+is correctly rounded: `exp(2⁻⁵³)`, `cos(1.4200803311175678)` and two `pow` cases. `--quick` (a 1/10 sample, ELF,
+aarch64 and PE) is the gate. `--tamper cos` makes the run report the planted mismatch and exit 1.
+
+## 3. Probes (M0 step 9)
+
+`bash scripts/probes/run.sh` builds every probe and checks each against its reference. `--gate` is the form
+`scripts/gates.sh` runs. The references are Python, reading rust-old/src as text; nothing runs Rust. Part 3a ran P1,
+P2, P3, P4 and P10. Part 3b runs P6, P7, P8, P9 and P11, and P5 moves to M5 and M6.
+
+### Probe 1: sub-step counts (`p1_substeps.cyr`, `p1_substeps.py`)
+
+The step-count arithmetic of `BrainState::tick` and `IzhikevichNeuron::tick`, in binary64. For the brain, the probe
+computes `ceil(dt / max_step)` through the saturating cast, clamps it to [1, `MAX_SUBSTEPS`] and divides the step.
+For Izhikevich, it computes the full 0.5 ms steps, the remainder, and the remainder step.
+
+The cases are 40,619 lines:
+- k · max_step for 8 step sizes and 16 values of k, from 1 to 2⁵², each exact, one ulp either side, and half a step
+  on;
+- the edges, including a non-finite or non-positive `max_step`;
+- the Izhikevich list one ulp either side;
+- 20,000 seeded draws for each.
+
+**The result is identical to the reference on ELF, aarch64 and PE.**
+
+One grid case shows the rounding the transcription must keep. 3 × 0.1 is `0.30000000000000004`, so `dt = 3·0.1`
+with `max_step = 0.1` takes 4 sub-steps, not 3. The port reproduces it by computing the count with Rust's division,
+as rasayan's probe 1 found for its sub-steppers. The sleep loop's 64-transition cap is state-machine logic, so its
+rows come with sleep at M3.
+
+### Probe 2: BrainState's shape (`p2_layout.py`, `p2_layout.cyr`)
+
+`p2_layout.py` reads BrainState's type tree from the spec and declares it in Cyrius under D1's mapping. It is
+**2,736 bytes (342 words) in 38 struct types**, with four buffers: the circuit's populations and synapses, the
+active drugs and the absorption cache. Every claim holds on ELF and aarch64:
+- a struct copy (`b = a`) is full and independent;
+- **the field-store-of-call issue reproduces at 6.7.18**: `h.y = p2_half(h.x)` stores the argument. Binding the call
+  to a local first stores the result, which is CLAUDE.md's rule;
+- the 12-field ledger works: rasayan's plain-address idiom plus a typed-pointer cast reach exactly
+  `baseline_offset_0..11`, and stop there, with no warning. A field's address can't be taken, so a nested value is
+  reached by its byte offset, which the generator computes (ADR 002 row 13);
+- a struct copy shares a buffer, and a deep clone separates it (D8's `msk_<type>_clone`).
+
+Timings on x86_64, per operation:
+
+| Operation | ns |
+|---|---|
+| a BrainState struct assignment (`b = a`) | 62 |
+| the same copy as a 342-word load/store loop | 836 |
+| the same copy through the stdlib's `memcpy` (a byte loop) | 4,472 |
+| a walk over every word as f64 through a pointer (`x = x·0.5 + 1`) | 1,115 |
+
+Struct assignment is 72× faster than `memcpy`, so the port copies state by assignment and keeps `memcpy` off every
+tick path, as rasayan did.
+
+### Probe 3: the spike heap (`p3_spike_heap.cyr`, `p3_spike_heap.py`)
+
+D9's queue as M5b will build it: Rust std's `BinaryHeap` algorithm, specialized to the 16-byte `SpikeEvent` with
+1.3.0's order written inline (total_cmp on the arrival, then the synapse). The reference is the heap proposal's
+Python transcription of Rust's sift functions, driven by the same generator.
+
+The pops, the final drain and the backing array's hash at every checkpoint are **identical** on:
+- five traces on ELF: two with arrivals k·0.25 and both zero signs; two with negatives and both NaN signs; and one of
+  10⁶ operations (601,492 lines);
+- one trace on aarch64 and one on PE.
+
+An identical backing array means in-flight spikes serialise byte for byte as serde writes them (D9).
+
+### Probe 4: the absorption Newton solve (`p4_solve.cyr`, `p4_solve.py`)
+
+`solve_rate_ratio` (`ln r = x·(r − 1)`), transcribed operation for operation in binary64, on the correctly rounded
+`ln` and Rust's `max`. The cases are 18 edges (±0, 1, > 1, negative, NaN, ∞) and 100,000 seeded ones in four
+families: (0, 1), small x, x near 1, and [0.98, 1). The result and the iteration count are **identical to the
+reference on ELF, aarch64 and PE**.
+
+The spec's comment, "≤ 9 iterations for x ≤ 0.98", holds in f64: the worst is 9. Above 0.98 the count grows (10 at
+0.99, 13 at 0.999, 20 at 0.999999), and none reaches the cap of 30. The tolerance `1e-6 · r` is the spec's own,
+written for f32, and it is transcribed as written (D1 changes the arithmetic, not the termination test).
+
+### Probe 10: f64 hygiene (`p10_f64_hygiene.cyr`)
+
+This is rasayan's probe 12, plus trap 12. The build gives exactly rasayan's **8 diagnostics**, and the exponent
+literal is still a compile error. **Trap 12, `%` on two f64 values, has no diagnostic**: `7.5 % 2.0` is
+`0x1e000000000000`. CLAUDE.md's f64 rules cover it ("never `%` on f64; use `_msk_fmod`"). The cyrius issue draft for
+it is a separate task.

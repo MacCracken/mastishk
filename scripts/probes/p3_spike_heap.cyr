@@ -1,0 +1,245 @@
+# Probe 3 (port plan §5 step 9, D9): the spike event queue as M5b will build it. Rust std's BinaryHeap algorithm
+# (push = sift_up; pop = the last element into the root, then sift_down_to_bottom and sift_up), specialized to
+# mastishk's 16-byte SpikeEvent { arrival_ms: f64, synapse } with 1.3.0's Ord written inline: the earliest arrival
+# (f64::total_cmp) pops first, then the lower synapse. scripts/probes/p3_spike_heap.py is the reference (the heap
+# proposal's Python transcription of Rust's sift functions), driven by the same generator; run.sh requires the two
+# traces to be identical, pops and the backing array's hash at every checkpoint alike. Because serde writes a
+# BinaryHeap as its backing array, an identical array means byte-identical JSON for in-flight spikes (D9).
+#
+#   ./build/probes/p3 <mode> <seed> <K> <M>
+#   mode 99: arrival k·0.25 (k = 0 alternating +0 / -0), synapse id % 7
+#   mode 98: arrival (k - K/2)·0.25, negatives, both zeros and both NaN signs among them
+# A trace line is `p <arrival bits> <synapse>` for a pop, `c <len> <fnv64 of the array>` at a checkpoint (every 1,000
+# operations and before the final drain), and `d …` for each element of the final drain. Operations: 60% push, 40%
+# pop.
+
+include "scripts/probes/p_common.cyr"
+
+# The heap: a buffer of 16-byte slots (arrival bits, synapse), its length and capacity. M5b's will live in a
+# freelist-owned buffer (D8); this probe's grows by doubling on the bump heap.
+var SH_D = 0;
+var SH_N = 0;
+var SH_CAP = 0;
+
+# f64::total_cmp as an i64 key: negative values have their magnitude bits flipped, so signed integer order is
+# total_cmp's order (-NaN < -inf < ... < -0 < +0 < ... < +inf < +NaN).
+#must_use
+fn sh_key(bits): i64 {
+    return bits ^ ((0 - (bits >> 63)) >> 1);
+}
+
+# 1 when the event at a orders strictly before the event at b (pops first): earlier arrival, then lower synapse.
+#must_use
+fn sh_before(a, b): i64 {
+    var ka = sh_key(load64(a));
+    var kb = sh_key(load64(b));
+    if (ka < kb) { return 1; }
+    if (ka > kb) { return 0; }
+    if (load64(a + 8) < load64(b + 8)) { return 1; }
+    return 0;
+}
+
+# 1 when the event at a orders before or ties the event at b.
+#must_use
+fn sh_before_eq(a, b): i64 {
+    if (sh_before(b, a) == 1) { return 0; }
+    return 1;
+}
+
+# Rust's sift_up: the element in the hole at pos rises past each parent it orders strictly before. Returns the
+# final position. tmp holds the element while it moves.
+fn sh_sift_up(pos, tmp): i64 {
+    store64(tmp, load64(SH_D + 16 * pos));
+    store64(tmp + 8, load64(SH_D + 16 * pos + 8));
+    var p = pos;
+    while (p > 0) {
+        var parent = (p - 1) / 2;
+        if (sh_before(tmp, SH_D + 16 * parent) == 0) { break; }
+        store64(SH_D + 16 * p, load64(SH_D + 16 * parent));
+        store64(SH_D + 16 * p + 8, load64(SH_D + 16 * parent + 8));
+        p = parent;
+    }
+    store64(SH_D + 16 * p, load64(tmp));
+    store64(SH_D + 16 * p + 8, load64(tmp + 8));
+    return p;
+}
+
+# Pushes the event at e (Rust's push: append, then sift_up).
+fn sh_push(e, tmp): i64 {
+    if (SH_N == SH_CAP) {
+        var cap = SH_CAP * 2;
+        if (cap < 16) { cap = 16; }
+        var nd = alloc(16 * cap);
+        if (nd == 0) { return 0 - 1; }
+        var i = 0;
+        while (i < 2 * SH_N) {
+            store64(nd + 8 * i, load64(SH_D + 8 * i));
+            i = i + 1;
+        }
+        SH_D = nd;
+        SH_CAP = cap;
+    }
+    store64(SH_D + 16 * SH_N, load64(e));
+    store64(SH_D + 16 * SH_N + 8, load64(e + 8));
+    SH_N = SH_N + 1;
+    sh_sift_up(SH_N - 1, tmp);
+    return 0;
+}
+
+# Pops the first event into out (Rust's pop: the last element moves into the root's place, the root's hole runs to a
+# leaf along the children that order first (sift_down_to_bottom), and the moved element rises from there).
+fn sh_pop(out, tmp): i64 {
+    SH_N = SH_N - 1;
+    var last = SH_D + 16 * SH_N;
+    if (SH_N == 0) {
+        store64(out, load64(last));
+        store64(out + 8, load64(last + 8));
+        return 0;
+    }
+    store64(out, load64(SH_D));
+    store64(out + 8, load64(SH_D + 8));
+    store64(tmp, load64(last));
+    store64(tmp + 8, load64(last + 8));
+    var end = SH_N;
+    var pos = 0;
+    var child = 1;
+    while (child < end - 1) {
+        if (sh_before_eq(SH_D + 16 * (child + 1), SH_D + 16 * child) == 1) { child = child + 1; }
+        store64(SH_D + 16 * pos, load64(SH_D + 16 * child));
+        store64(SH_D + 16 * pos + 8, load64(SH_D + 16 * child + 8));
+        pos = child;
+        child = 2 * pos + 1;
+    }
+    if (child == end - 1) {
+        store64(SH_D + 16 * pos, load64(SH_D + 16 * child));
+        store64(SH_D + 16 * pos + 8, load64(SH_D + 16 * child + 8));
+        pos = child;
+    }
+    store64(SH_D + 16 * pos, load64(tmp));
+    store64(SH_D + 16 * pos + 8, load64(tmp + 8));
+    sh_sift_up(pos, tmp);
+    return 0;
+}
+
+# The trace's own generator: the heap proposal's LCG (x · 6364136223846793005 + 1442695040888963407, the high 31 bits).
+var SH_R = 0;
+
+# The next draw.
+fn sh_rnd(): i64 {
+    SH_R = SH_R * 6364136223846793005 + 1442695040888963407;
+    return SH_R >> 33;
+}
+
+# k · 0.25 as f64 bits, for an integer 0 < k < 2^20 (exponent and mantissa by hand).
+fn sh_quarter_bits(k): i64 {
+    var e = 0;
+    var m = k;
+    while (m >= 2) {
+        m = m >> 1;
+        e = e + 1;
+    }
+    var frac = (k << (52 - e)) & 0xFFFFFFFFFFFFF;
+    return ((1023 + e - 2) << 52) | frac;
+}
+
+var SH_MODE = 99;
+var SH_K = 0;
+
+# Event number id with key k, into e.
+fn sh_make(e, k, id): i64 {
+    var b = 0;
+    if (SH_MODE == 98) {
+        var j = k - SH_K / 2;
+        if (j > 0) { b = sh_quarter_bits(j); }
+        if (j < 0) { b = sh_quarter_bits(0 - j) | 0x8000000000000000; }
+        if (j == 0 && (id & 1) == 1) { b = 0x8000000000000000; }
+        if (k == 1) { b = 0x7FF8000000000000; }
+        if (k == 2) { b = 0 - 0x8000000000000; }
+    } else {
+        if (k > 0) { b = sh_quarter_bits(k); }
+        if (k == 0 && (id & 1) == 1) { b = 0x8000000000000000; }
+    }
+    store64(e, b);
+    store64(e + 8, id % 7);
+    return 0;
+}
+
+# A checkpoint line: the length and the FNV-1a-style hash of the backing array (each slot's two words).
+fn sh_checkpoint(): i64 {
+    var h = 0xcbf29ce484222325;
+    var i = 0;
+    while (i < 2 * SH_N) {
+        h = (h ^ load64(SH_D + 8 * i)) * 0x100000001b3;
+        i = i + 1;
+    }
+    pc_s("c ");
+    pc_dec(SH_N);
+    pc_c(32);
+    pc_hex(h);
+    pc_c(10);
+    return 0;
+}
+
+# One popped event's line: `<tag> <arrival bits> <synapse>`.
+fn sh_show(tag, e): i64 {
+    pc_c(tag);
+    pc_c(32);
+    pc_hex(load64(e));
+    pc_c(32);
+    pc_dec(load64(e + 8));
+    pc_c(10);
+    return 0;
+}
+
+# Decimal text at p as an integer (the arguments).
+#must_use
+fn sh_atoi(p): i64 {
+    var n = 0;
+    var i = 0;
+    while (load8(p + i) != 0) {
+        n = n * 10 + load8(p + i) - 48;
+        i = i + 1;
+    }
+    return n;
+}
+
+# Runs one trace: <mode> <seed> <K> <M>.
+fn main(): i64 {
+    alloc_init();
+    args_init();
+    if (argc() != 5) { return 2; }
+    if (pc_init(400000000) != 0) { return 3; }
+    SH_MODE = sh_atoi(argv(1));
+    SH_R = sh_atoi(argv(2));
+    SH_K = sh_atoi(argv(3));
+    var m = sh_atoi(argv(4));
+    var e = alloc(16);
+    var tmp = alloc(16);
+    var out = alloc(16);
+    var id = 0;
+    sh_checkpoint();
+    var op = 0;
+    while (op < m) {
+        var r = sh_rnd() % 10;
+        if (r < 6) {
+            sh_make(e, sh_rnd() % SH_K, id);
+            id = id + 1;
+            if (sh_push(e, tmp) != 0) { return 4; }
+        } elif (SH_N > 0) {
+            sh_pop(out, tmp);
+            sh_show(112, out);
+        }
+        if (op % 1000 == 999) { sh_checkpoint(); }
+        op = op + 1;
+    }
+    sh_checkpoint();
+    while (SH_N > 0) {
+        sh_pop(out, tmp);
+        sh_show(100, out);
+    }
+    pc_flush();
+    return 0;
+}
+
+var sh_rc = main();
+sys_exit_group(sh_rc);
