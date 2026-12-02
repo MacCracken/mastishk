@@ -1,6 +1,10 @@
 # Development Roadmap
 
 > **Status**: Released | **Current**: 1.3.0
+>
+> **Next (proposed)**: the port to Cyrius as 2.0.0. The draft plan is
+> [mastishk-port-plan.md](mastishk-port-plan.md). If it is accepted, the "Road to v2.0" items below follow the port, as
+> 2.1.x onward.
 
 ## Accuracy Follow-ups (P(-1) audit, 2026-11-20)
 
