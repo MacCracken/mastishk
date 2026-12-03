@@ -2463,13 +2463,16 @@ fn _par_sleep_text(fp, fl): i64 {
 # ── plain-state rows: inflammation, gut_brain, autonomic, regions ──────────────────────
 # src/inflammation.cyr, src/gut_brain.cyr and src/autonomic.cyr (M3 part 4) and src/regions.cyr (M4): plain states of
 # f64 words, through one dispatcher by kind — 1 InflammationState, 2 GutBrainState, 3 AutonomicState, 11 PfcState,
-# 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState.
+# 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState, 16 RewardCircuitState,
+# 17 LocusCoeruleusState, 18 RapheState, 19 AccState, 20 InsulaState.
 
 var _par_pl[64];
 
 # The number of f64 words of plain state `kind`.
 fn _par_pl_n(kind): i64 {
-    if (kind == 3) { return 3; }
+    if (kind == 3 || kind == 17 || kind == 19) { return 3; }
+    if (kind == 18) { return 2; }
+    if (kind == 20) { return 4; }
     if (kind >= 11) { return 5; }
     return 4;
 }
@@ -2484,6 +2487,11 @@ fn _par_pl_default(kind, w) {
     if (kind == 13) { msk_hippocampus_state_default(w); }
     if (kind == 14) { msk_basal_ganglia_state_default(w); }
     if (kind == 15) { msk_cerebellum_state_default(w); }
+    if (kind == 16) { msk_reward_circuit_state_default(w); }
+    if (kind == 17) { msk_locus_coeruleus_state_default(w); }
+    if (kind == 18) { msk_raphe_state_default(w); }
+    if (kind == 19) { msk_acc_state_default(w); }
+    if (kind == 20) { msk_insula_state_default(w); }
     return 0;
 }
 
@@ -2497,7 +2505,38 @@ fn _par_pl_tick(kind, w, dt: f64): Result {
     if (kind == 12) { return msk_amygdala_state_tick(w, dt); }
     if (kind == 13) { return msk_hippocampus_state_tick(w, dt); }
     if (kind == 14) { return msk_basal_ganglia_state_tick(w, dt); }
+    if (kind == 16) { return msk_reward_circuit_state_tick(w, dt); }
+    if (kind == 17) { return msk_locus_coeruleus_state_tick(w, dt); }
+    if (kind == 19) { return msk_acc_state_tick(w, dt); }
+    if (kind == 20) { return msk_insula_state_tick(w, dt); }
     return msk_cerebellum_state_tick(w, dt);
+}
+
+# Plain state `kind`'s multi-argument function `k` on `w`, its arguments the `na` f64 words at `args`: 17, 0
+# tick_toward(resting, dt); 18, 0 tick(serotonin, dt), 1 tick_with_autoreceptor(serotonin, ht1a, dt); 20, 0
+# update_from_body(sympathetic, sickness, dt), which returns nothing (Ok(0) here). Err(-1) for no such function.
+#must_use
+fn _par_pl_call(kind, w, k, na, args): Result {
+    var a0: f64 = load64(args);
+    var a1: f64 = load64(args + 8);
+    var a2: f64 = load64(args + 16);
+    if (kind == 17 && k == 0 && na == 2) { return msk_locus_coeruleus_state_tick_toward(w, a0, a1); }
+    if (kind == 18 && k == 0 && na == 2) { return msk_raphe_state_tick(w, a0, a1); }
+    if (kind == 18 && k == 1 && na == 3) { return msk_raphe_state_tick_with_autoreceptor(w, a0, a1, a2); }
+    if (kind == 20 && k == 0 && na == 3) {
+        msk_insula_state_update_from_body(w, a0, a1, a2);
+        return Ok(0);
+    }
+    return Err(0 - 1);
+}
+
+# The index of multi-argument function `name` of plain state `kind`, with its argument count into *na, or -1.
+fn _par_pl_call_index(kind, mp, ml, na): i64 {
+    if (kind == 17 && _par_eq(mp, ml, "tick_toward") == 1) { store64(na, 2); return 0; }
+    if (kind == 18 && _par_eq(mp, ml, "tick") == 1) { store64(na, 2); return 0; }
+    if (kind == 18 && _par_eq(mp, ml, "tick_with_autoreceptor") == 1) { store64(na, 3); return 1; }
+    if (kind == 20 && _par_eq(mp, ml, "update_from_body") == 1) { store64(na, 3); return 0; }
+    return 0 - 1;
 }
 
 # Action `k` of plain state `kind` on `w` with argument x, in the source's declaration order: 1, 0 infect; 11, 0
@@ -2519,6 +2558,13 @@ fn _par_pl_act(kind, w, k, x: f64): i64 {
     if (kind == 14 && k == 2) { msk_basal_ganglia_state_receive_reward(w, x); return 1; }
     if (kind == 15 && k == 0) { msk_cerebellum_state_signal_error(w, x); return 1; }
     if (kind == 15 && k == 1) { msk_cerebellum_state_practice(w, x); return 1; }
+    if (kind == 16 && k == 0) { msk_reward_circuit_state_reward_cue(w, x); return 1; }
+    if (kind == 16 && k == 1) { msk_reward_circuit_state_receive_reward(w, x); return 1; }
+    if (kind == 17 && k == 0) { msk_locus_coeruleus_state_fire_phasic(w, x); return 1; }
+    if (kind == 17 && k == 1) { msk_locus_coeruleus_state_shift_tonic(w, x); return 1; }
+    if (kind == 19 && k == 0) { msk_acc_state_signal_conflict(w, x); return 1; }
+    if (kind == 19 && k == 1) { msk_acc_state_signal_error(w, x); return 1; }
+    if (kind == 20 && k == 0) { msk_insula_state_signal_disgust(w, x); return 1; }
     return 0;
 }
 
@@ -2538,6 +2584,13 @@ fn _par_pl_act_index(kind, mp, ml): i64 {
     if (kind == 14 && _par_eq(mp, ml, "receive_reward") == 1) { return 2; }
     if (kind == 15 && _par_eq(mp, ml, "signal_error") == 1) { return 0; }
     if (kind == 15 && _par_eq(mp, ml, "practice") == 1) { return 1; }
+    if (kind == 16 && _par_eq(mp, ml, "reward_cue") == 1) { return 0; }
+    if (kind == 16 && _par_eq(mp, ml, "receive_reward") == 1) { return 1; }
+    if (kind == 17 && _par_eq(mp, ml, "fire_phasic") == 1) { return 0; }
+    if (kind == 17 && _par_eq(mp, ml, "shift_tonic") == 1) { return 1; }
+    if (kind == 19 && _par_eq(mp, ml, "signal_conflict") == 1) { return 0; }
+    if (kind == 19 && _par_eq(mp, ml, "signal_error") == 1) { return 1; }
+    if (kind == 20 && _par_eq(mp, ml, "signal_disgust") == 1) { return 0; }
     return 0 - 1;
 }
 
@@ -2574,6 +2627,17 @@ fn _par_pl_read(kind, w, mp, ml): i64 {
         r = msk_cerebellum_state_motor_output_quality(w);
     } elif (kind == 15 && _par_eq(mp, ml, "timing_quality") == 1) {
         r = msk_cerebellum_state_timing_quality(w);
+    } elif (kind == 16 && _par_eq(mp, ml, "wanting") == 1) {
+        r = msk_reward_circuit_state_wanting(w);
+    } elif (kind == 16 && _par_eq(mp, ml, "is_craving") == 1) {
+        _par_got_i(msk_reward_circuit_state_is_craving(w));
+        return 1;
+    } elif (kind == 17 && _par_eq(mp, ml, "ne_output") == 1) {
+        r = msk_locus_coeruleus_state_ne_output(w);
+    } elif (kind == 18 && _par_eq(mp, ml, "serotonin_synthesis_modifier") == 1) {
+        r = msk_raphe_state_serotonin_synthesis_modifier(w);
+    } elif (kind == 19 && _par_eq(mp, ml, "control_demand") == 1) {
+        r = msk_acc_state_control_demand(w);
     } else {
         found = 0;
     }
@@ -2590,6 +2654,11 @@ fn _par_pl_to_json(kind, sb, w): i64 {
     if (kind == 12) { var t5, v5 = msk_amygdala_state_to_json(sb, w); return is_err_result(t5); }
     if (kind == 13) { var t6, v6 = msk_hippocampus_state_to_json(sb, w); return is_err_result(t6); }
     if (kind == 14) { var t7, v7 = msk_basal_ganglia_state_to_json(sb, w); return is_err_result(t7); }
+    if (kind == 16) { var t9, v9 = msk_reward_circuit_state_to_json(sb, w); return is_err_result(t9); }
+    if (kind == 17) { var ta, va = msk_locus_coeruleus_state_to_json(sb, w); return is_err_result(ta); }
+    if (kind == 18) { var tb, vb = msk_raphe_state_to_json(sb, w); return is_err_result(tb); }
+    if (kind == 19) { var tc, vc = msk_acc_state_to_json(sb, w); return is_err_result(tc); }
+    if (kind == 20) { var td, vd = msk_insula_state_to_json(sb, w); return is_err_result(td); }
     var t8, v8 = msk_cerebellum_state_to_json(sb, w);
     return is_err_result(t8);
 }
@@ -2603,6 +2672,11 @@ fn _par_pl_debug(kind, a, sb, alt, w): i64 {
     if (kind == 12) { var t5, v5 = msk_amygdala_state_debug(a, sb, alt, w); return is_err_result(t5); }
     if (kind == 13) { var t6, v6 = msk_hippocampus_state_debug(a, sb, alt, w); return is_err_result(t6); }
     if (kind == 14) { var t7, v7 = msk_basal_ganglia_state_debug(a, sb, alt, w); return is_err_result(t7); }
+    if (kind == 16) { var t9, v9 = msk_reward_circuit_state_debug(a, sb, alt, w); return is_err_result(t9); }
+    if (kind == 17) { var ta, va = msk_locus_coeruleus_state_debug(a, sb, alt, w); return is_err_result(ta); }
+    if (kind == 18) { var tb, vb = msk_raphe_state_debug(a, sb, alt, w); return is_err_result(tb); }
+    if (kind == 19) { var tc, vc = msk_acc_state_debug(a, sb, alt, w); return is_err_result(tc); }
+    if (kind == 20) { var td, vd = msk_insula_state_debug(a, sb, alt, w); return is_err_result(td); }
     var t8, v8 = msk_cerebellum_state_debug(a, sb, alt, w);
     return is_err_result(t8);
 }
@@ -2617,6 +2691,11 @@ fn _par_pl_from_json(kind, a, dp, n, w): Result {
     if (kind == 12) { return msk_amygdala_state_from_json_a(a, dp, n, w); }
     if (kind == 13) { return msk_hippocampus_state_from_json_a(a, dp, n, w); }
     if (kind == 14) { return msk_basal_ganglia_state_from_json_a(a, dp, n, w); }
+    if (kind == 16) { return msk_reward_circuit_state_from_json_a(a, dp, n, w); }
+    if (kind == 17) { return msk_locus_coeruleus_state_from_json_a(a, dp, n, w); }
+    if (kind == 18) { return msk_raphe_state_from_json_a(a, dp, n, w); }
+    if (kind == 19) { return msk_acc_state_from_json_a(a, dp, n, w); }
+    if (kind == 20) { return msk_insula_state_from_json_a(a, dp, n, w); }
     return msk_cerebellum_state_from_json_a(a, dp, n, w);
 }
 
@@ -2629,6 +2708,9 @@ fn _par_pl_track(kind, tr): i64 {
     if (kind == 12) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 4); return 3; }
     if (kind == 13) { store64(tr, 0); store64(tr + 8, 2); return 2; }
     if (kind == 14) { store64(tr, 0); store64(tr + 8, 3); return 2; }
+    if (kind == 16 || kind == 17 || kind == 19) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 2); return 3; }
+    if (kind == 18) { store64(tr, 0); return 1; }
+    if (kind == 20) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 3); return 3; }
     store64(tr, 0);
     store64(tr + 8, 2);
     store64(tr + 16, 4);
@@ -2660,6 +2742,28 @@ fn _par_pl_run(kind, w, n): i64 {
         } elif (op == 4) {
             store64(w + 8 * _par_in(k + 1), _par_in(k + 2));
             k = k + 3;
+        } elif (op == 6) {
+            var ci = _par_in(k + 1);
+            var na = _par_in(k + 2);
+            if (na > 3) { return 0 - 1; }
+            var cargs[24];
+            var u0 = 0;
+            while (u0 < na) {
+                store64(&cargs + 8 * u0, _par_in(k + 3 + u0));
+                u0 = u0 + 1;
+            }
+            var reps = _par_in(k + 3 + na);
+            var j0 = 0;
+            while (j0 < reps) {
+                var tc, vc = _par_pl_call(kind, w, ci, na, &cargs);
+                if (is_err_result(tc) == 1) {
+                    if (vc < 0) { return 0 - 1; }
+                    _par_got_err(vc);
+                    return 1;
+                }
+                j0 = j0 + 1;
+            }
+            k = k + 4 + na;
         } elif (op == 1 || op == 3) {
             if (ns == 4) { return 0 - 1; }
             var dt: f64 = _par_in(k + 1);
@@ -2737,6 +2841,17 @@ fn _par_plain(kind, fp, fl, ty): i64 {
         _par_load_words(w, 0, nf);
         return _par_pl_run(kind, w, n);
     }
+    var naw[8];
+    var ci = _par_pl_call_index(kind, mp, ml, &naw);
+    if (ci >= 0 && n == nf + load64(&naw)) {
+        _par_load_words(w, 0, nf);
+        var cargs[24];
+        _par_load_words(&cargs, nf, load64(&naw));
+        var tcl, vcl = _par_pl_call(kind, w, ci, load64(&naw), &cargs);
+        if (is_err_result(tcl) == 1 && vcl < 0) { return 0 - 1; }
+        _par_got_result_words(tcl, vcl, w, nf);
+        return 1;
+    }
     var ai = _par_pl_act_index(kind, mp, ml);
     if (ai >= 0 && n == nf + 1) {
         _par_load_words(w, 0, nf);
@@ -2801,6 +2916,11 @@ fn _par_regions(fp, fl): i64 {
     if (r == 0) { r = _par_plain(13, fp, fl, "regions::HippocampusState::"); }
     if (r == 0) { r = _par_plain(14, fp, fl, "regions::BasalGangliaState::"); }
     if (r == 0) { r = _par_plain(15, fp, fl, "regions::CerebellumState::"); }
+    if (r == 0) { r = _par_plain(16, fp, fl, "regions::RewardCircuitState::"); }
+    if (r == 0) { r = _par_plain(17, fp, fl, "regions::LocusCoeruleusState::"); }
+    if (r == 0) { r = _par_plain(18, fp, fl, "regions::RapheState::"); }
+    if (r == 0) { r = _par_plain(19, fp, fl, "regions::AccState::"); }
+    if (r == 0) { r = _par_plain(20, fp, fl, "regions::InsulaState::"); }
     return r;
 }
 

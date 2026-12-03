@@ -33,10 +33,10 @@ root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
 PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology", "hpa", "chronobiology", "sleep",
-          "inflammation", "gut_brain", "autonomic"]
+          "inflammation", "gut_brain", "autonomic", "regions"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "regions": "M4", "dmn": "M4", "eeg": "M4", "circuit": "M4",
+    "dmn": "M4", "eeg": "M4", "circuit": "M4",
     "spiking": "M5",
     "coupling": "M6", "brain": "M6",
     "bridge": "M7", "biochemistry": "M7",
@@ -70,6 +70,16 @@ TYPES = {
     "InflammationState": ("MskInflammationState", "inflammation_state"),
     "GutBrainState": ("MskGutBrainState", "gut_brain_state"),
     "AutonomicState": ("MskAutonomicState", "autonomic_state"),
+    "PfcState": ("MskPfcState", "pfc_state"),
+    "AmygdalaState": ("MskAmygdalaState", "amygdala_state"),
+    "HippocampusState": ("MskHippocampusState", "hippocampus_state"),
+    "BasalGangliaState": ("MskBasalGangliaState", "basal_ganglia_state"),
+    "CerebellumState": ("MskCerebellumState", "cerebellum_state"),
+    "RewardCircuitState": ("MskRewardCircuitState", "reward_circuit_state"),
+    "LocusCoeruleusState": ("MskLocusCoeruleusState", "locus_coeruleus_state"),
+    "RapheState": ("MskRapheState", "raphe_state"),
+    "AccState": ("MskAccState", "acc_state"),
+    "InsulaState": ("MskInsulaState", "insula_state"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {

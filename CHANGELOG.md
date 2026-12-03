@@ -89,6 +89,24 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **regions, part 2** (M4 part 2) — the other five region states, which completes `regions.rs` (99 of 99 public
+  items, its 30 tests):
+  - `MskRewardCircuitState` (`reward_cue`, `receive_reward`, `wanting`, `is_craving`);
+  - `MskLocusCoeruleusState` (`tick_toward` an explicit resting tonic rate, with `tick` toward the waking
+    `MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC`, `fire_phasic`, `shift_tonic`, `ne_output`);
+  - `MskRapheState` (`tick_with_autoreceptor`, which carries the 5-HT1A feedback, with `tick` at full availability,
+    and `serotonin_synthesis_modifier`);
+  - `MskAccState` (`signal_conflict`, `signal_error`, `control_demand`);
+  - `MskInsulaState` (`update_from_body`, whose `dt` is unchecked as in Rust, and `signal_disgust`);
+  - serde codecs and Debug for each, and the nine events.
+- **The regions rows** — 9,268 more (16,233 in all), all ok: C 6,980 at 0 ulp, B 2,012, A 251, T 25. The
+  multi-argument ticks are tested over their arguments' edges: the raphe target's clamp bounds, the availability
+  floored at 0, and `update_from_body` at negative and infinite `dt`. `is_craving` is tested at 0.4 ±1 ulp.
+- **`tests/regions.tcyr`** (130 assertions) — the reward circuit's 4 Rust tests, plus checks on the four regions that
+  have none (`tick` against `tick_toward` and `tick_with_autoreceptor` bit for bit, the SSRI-lag direction, the
+  clamps, bit-exact round trips) and the nine events' text.
+- **Benchmarks** (no Rust twins), medians of three runs at 60 fps: a LocusCoeruleusState tick 130 ns (two `exp`s),
+  a RapheState `tick_with_autoreceptor` 73 ns (one).
 - **regions, part 1** (M4 part 1) — `src/regions.cyr`, the first five of `regions.rs`'s ten region states:
   - `MskPfcState` (`exert_control`, `load_working_memory`, `impulse_control`, `available_capacity`),
     `MskAmygdalaState` (`perceive_threat` with habituation, `perceive_stimulus`, `condition_fear`, `extinguish_fear`,

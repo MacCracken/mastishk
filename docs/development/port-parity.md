@@ -768,3 +768,24 @@ every row).
   tick after `perceive_threat(0.8)`, 239 ns (four); a CerebellumState tick from the default, 210 ns (three).
 - **Fuzz:** 469 of 50,000 inputs read as a region state.
 - **Gates:** `scripts/gates.sh` exits 0 in 325 s: 71,120 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (261 of 263); surface parity 0 missing (regions scheduled until part 2), the ledger 170 of 325 with every due test ported.
+
+### 4.17 regions, part 2 (M4 part 2, 2026-12-02)
+
+- **Rows:** 9,268 more, all ok (regions: 16,233): C 6,980, B 2,012, A 251, T 25. By state: RewardCircuitState
+  1,234, LocusCoeruleusState 1,820, RapheState 2,634, AccState 1,138, InsulaState 2,442.
+  - **The multi-argument ticks** (class C at 0 ulp), over the first ten states: `tick_toward` at six resting rates
+    (NaN and negative among them) × 11 `dt`; the raphe's `tick` at eight serotonin levels × 11 `dt`, and
+    `tick_with_autoreceptor` at four levels × seven availabilities (±0, negative, NaN, +inf) × six `dt`, which cross
+    the target's clamp at both bounds; the insula's `update_from_body`, which Rust does not validate, at negative,
+    infinite and NaN `dt` (where `1 − exp(−0.1 · dt)` is −inf, 1 or NaN).
+  - **The actions and readings** as in part 1 (`is_craving` at 0.4 ±1 ulp), and 25 scenarios (class T): the reward
+    tests' runs, the LC's burst at 60 fps and at 0.1 s, a night's LC toward a sleeping rate, the raphe at full and
+    desensitized autoreceptors (the SSRI-lag direction), refused steps.
+- **The model checks the reward circuit's 4 tests at f64.** The other four regions have no Rust tests; the rows are
+  their reference, and `tests/regions.tcyr` checks `tick` against `tick_toward` and `tick_with_autoreceptor` bit for
+  bit.
+- **Fuzz:** 1,371 reads of 50,000 inputs by the ten region readers.
+- **Benches** (no Rust twins; medians of three at a load of ~3.3, `hpa_tick` at 338–343 ns as the control): a
+  LocusCoeruleusState tick at 60 fps after `fire_phasic(1.0)`, 130 ns (two `exp`s); a RapheState
+  `tick_with_autoreceptor` at 60 fps, 73 ns (one).
+- **Gates:** `scripts/gates.sh` exits 0 in 308 s: 80,388 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (311 of 313); surface parity regions 99 of 99, the ledger 174 of 325 with every due test ported. Two earlier runs at a load of 4–7 lost suites' output under wine (receptor, error, hpa and the smoke suite, none changed here: the truncation §5 step 8 warns of); wine passed alone three times, then the whole run passed in a quiet window. The first run also caught a duplicate local in the new benches.

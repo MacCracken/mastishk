@@ -9,8 +9,8 @@
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
 # and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState; part 4, InflammationState, GutBrainState
-# and AutonomicState. M4 part 1: the five region states. Each type's codec joins with its module, set_inputs with
-# its.
+# and AutonomicState. M4 parts 1 and 2: the ten region states. Each type's codec joins with its module, set_inputs
+# with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -376,19 +376,28 @@ fn fuzz_body(v) {
     return 0;
 }
 
-# The region readers on one parsed input: an accepted region state holds finite f64s only.
+# The ten region readers on one parsed input: an accepted region state holds finite f64s only.
 fn fuzz_regions(v) {
+    fuzz_region(v, 5, &_MSK_PFC_STATE_FIELDS);
+    fuzz_region(v, 5, &_MSK_AMYGDALA_STATE_FIELDS);
+    fuzz_region(v, 5, &_MSK_HIPPOCAMPUS_STATE_FIELDS);
+    fuzz_region(v, 5, &_MSK_BASAL_GANGLIA_STATE_FIELDS);
+    fuzz_region(v, 5, &_MSK_CEREBELLUM_STATE_FIELDS);
+    fuzz_region(v, 5, &_MSK_REWARD_CIRCUIT_STATE_FIELDS);
+    fuzz_region(v, 3, &_MSK_LOCUS_COERULEUS_STATE_FIELDS);
+    fuzz_region(v, 2, &_MSK_RAPHE_STATE_FIELDS);
+    fuzz_region(v, 3, &_MSK_ACC_STATE_FIELDS);
+    fuzz_region(v, 4, &_MSK_INSULA_STATE_FIELDS);
+    return 0;
+}
+
+# One region reader of `n` fields named by `names`: an accepted state counts, and holds finite f64s only.
+fn fuzz_region(v, n, names) {
     var rw[40];
-    var hit = 0;
-    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_PFC_STATE_FIELDS) == 1) { hit = 1; }
-    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_AMYGDALA_STATE_FIELDS) == 1) { hit = 1; }
-    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_HIPPOCAMPUS_STATE_FIELDS) == 1) { hit = 1; }
-    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_BASAL_GANGLIA_STATE_FIELDS) == 1) { hit = 1; }
-    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_CEREBELLUM_STATE_FIELDS) == 1) { hit = 1; }
-    if (hit == 0) { return 0; }
+    if (_msk_jr_f64_fields(v, &rw, n, names) == 0) { return 0; }
     _fz_regions = _fz_regions + 1;
     var j = 0;
-    while (j < 5) {
+    while (j < n) {
         if (fz_finite(load64(&rw + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
         j = j + 1;
     }
@@ -401,7 +410,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 45);
+    var seeds = alloc(8 * 47);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -530,6 +539,8 @@ fn main() {
     var tcb, vcb = msk_cerebellum_state_to_json(csb2, &cst2);
     str_builder_putc(csb2, 0);
     store64(seeds + 352, load64(csb2));
+    store64(seeds + 360, "{\"tonic_rate\":0.3,\"phasic_burst\":0.0,\"explore_exploit\":0.5}");
+    store64(seeds + 368, "{\"firing_rate\":0.5,\"autoreceptor_inhibition\":0.0}");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -541,7 +552,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(45)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(47)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -579,7 +590,7 @@ fn main() {
     fmt_int(_fz_sleep);
     print(", as an inflammation, gut-brain or autonomic state: ", 52);
     fmt_int(_fz_body);
-    print(", as a region state: ", 21);
+    print(", as a region state (reads, of 10 readers): ", 44);
     fmt_int(_fz_regions);
     println(")");
     return 0;

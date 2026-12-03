@@ -18,7 +18,7 @@
 # (no Rust twin) at 08:00 and at 02:00 in the dark, and the cortisol curve alone. Part 3 (no Rust twin: sleep is in
 # Rust's benches only inside the M6 composites): tick_adenosine awake, a 1-minute night step, and a 7.5 h step through
 # 18 stage transitions. Part 4 (no Rust twins): the inflammation, gut-brain and autonomic ticks. M4 part 1 (no Rust
-# twins): the PFC, amygdala and cerebellum ticks.
+# twins): the PFC, amygdala and cerebellum ticks. Part 2 (no Rust twins): the LC and raphe ticks.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -655,6 +655,41 @@ fn main(): i64 {
     while (i < n) {
         cbq = cb;
         var tcb, vcb = msk_cerebellum_state_tick(&cbq, step);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # A LocusCoeruleusState tick at dt 0.016 after fire_phasic(1.0), cloned per iteration: two `exp`s (the burst's
+    # 300 ms decay, the tonic relaxation).
+    var lc: MskLocusCoeruleusState;
+    msk_locus_coeruleus_state_default(&lc);
+    msk_locus_coeruleus_state_fire_phasic(&lc, 1.0);
+    var lq: MskLocusCoeruleusState;
+    b = bench_new("regions: LocusCoeruleusState tick, dt 0.016");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        lq = lc;
+        var tlc, vlc = msk_locus_coeruleus_state_tick(&lq, step);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # A RapheState tick_with_autoreceptor at dt 0.016 (serotonin 0.6, availability 0.7), cloned per iteration: one
+    # `exp`.
+    var rph: MskRapheState;
+    msk_raphe_state_default(&rph);
+    var rphq: MskRapheState;
+    var s5: f64 = 0.6;
+    var av: f64 = 0.7;
+    b = bench_new("regions: RapheState tick_with_autoreceptor, dt 0.016");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        rphq = rph;
+        var trp, vrp = msk_raphe_state_tick_with_autoreceptor(&rphq, s5, av, step);
         i = i + 1;
     }
     bench_batch_stop(b, n);

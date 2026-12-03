@@ -6,7 +6,11 @@
 # - HippocampusState — hippocampus: memory formation, context encoding, neurogenesis;
 # - BasalGangliaState — basal ganglia: action selection, habits, reward prediction error;
 # - CerebellumState — cerebellum: motor precision, timing, error correction;
-# and, from M4 part 2, the reward circuit, the locus coeruleus, the raphe, the anterior cingulate and the insula.
+# - RewardCircuitState — VTA / nucleus accumbens: incentive salience, craving;
+# - LocusCoeruleusState — the noradrenaline source: tonic and phasic modes;
+# - RapheState — the serotonin source: autoreceptor feedback;
+# - AccState — anterior cingulate: conflict monitoring, effort allocation;
+# - InsulaState — interoceptive cortex: body awareness, disgust, pain.
 #
 # D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003).
 # Each tick is transcribed in the source's operation order. The field names and each Default's literal come from
@@ -781,6 +785,638 @@ fn msk_cerebellum_state_from_json(buf, n, out: *MskCerebellumState): Result {
 #must_use
 fn msk_cerebellum_state_debug(a, sb, alt, p: *MskCerebellumState): Result {
     var e = _msk_dbg_f64_fields(a, sb, alt, 0, "CerebellumState", p, 5, &_MSK_CEREBELLUM_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── Reward circuit (VTA / nucleus accumbens) ──
+
+# The VTA / nucleus accumbens reward circuit: incentive salience ("wanting", Berridge), as distinct from the basal
+# ganglia's action selection. VTA dopaminergic activity (0.0–1.0), the accumbens' incentive salience (0.0–1.0),
+# craving (0.0–1.0, wanting without satisfaction), satiation (0.0–1.0, recent reward lowers wanting for a while) and
+# sensitization (0.0–1.0, chronic stimulation raises future reactivity).
+struct MskRewardCircuitState {
+    vta_activity: f64;
+    incentive_salience: f64;
+    craving: f64;
+    satiation: f64;
+    sensitization: f64;
+}
+
+#assert sizeof(MskRewardCircuitState) == 40, "MskRewardCircuitState: five f64s";
+
+# Fills *out with Rust's RewardCircuitState::default() (src/regions_data.cyr).
+fn msk_reward_circuit_state_default(out: *MskRewardCircuitState) {
+    out.vta_activity = MSK_REWARD_CIRCUIT_STATE_DEFAULT_VTA_ACTIVITY;
+    out.incentive_salience = MSK_REWARD_CIRCUIT_STATE_DEFAULT_INCENTIVE_SALIENCE;
+    out.craving = MSK_REWARD_CIRCUIT_STATE_DEFAULT_CRAVING;
+    out.satiation = MSK_REWARD_CIRCUIT_STATE_DEFAULT_SATIATION;
+    out.sensitization = MSK_REWARD_CIRCUIT_STATE_DEFAULT_SENSITIZATION;
+    return 0;
+}
+
+# Ticks the reward circuit by dt seconds: VTA activity relaxes toward 0.3 (0.1/s, clamped to 0–1); incentive salience
+# toward VTA · (1 + sensitization / 2) (0.08/s, clamped); craving = clamp(salience − 0.8 · satiation, 0, 1);
+# satiation wears off toward 0 (0.03/s), sensitization very slowly (0.0005/s). Ok(0), or
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `RewardCircuitState::tick`, and its TRACE event.
+#must_use
+fn msk_reward_circuit_state_tick(p: *MskRewardCircuitState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var v0: f64 = _msk_region_relax(p.vta_activity, 0.3, 0.1, dt);
+    var vta: f64 = _msk_clamp(v0, 0.0, 1.0);
+    p.vta_activity = vta;
+    var sh: f64 = p.sensitization * 0.5;
+    var boost: f64 = 1.0 + sh;
+    var target: f64 = vta * boost;
+    var i0: f64 = _msk_region_relax(p.incentive_salience, target, 0.08, dt);
+    var inc: f64 = _msk_clamp(i0, 0.0, 1.0);
+    p.incentive_salience = inc;
+    var sat8: f64 = p.satiation * 0.8;
+    var c0: f64 = inc - sat8;
+    var crav: f64 = _msk_clamp(c0, 0.0, 1.0);
+    p.craving = crav;
+    var sat: f64 = _msk_region_relax(p.satiation, 0.0, 0.03, dt);
+    p.satiation = sat;
+    var sen: f64 = _msk_region_relax(p.sensitization, 0.0, 0.0005, dt);
+    p.sensitization = sen;
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f3("mastishk::regions", "reward circuit tick", "vta", vta, "wanting", inc, "craving", crav);
+    }
+    return Ok(0);
+}
+
+# Encounters a reward cue: VTA activity rises by 0.3 · salience, to at most 1.0, raising wanting. Mirrors
+# `RewardCircuitState::reward_cue`, and its DEBUG event.
+fn msk_reward_circuit_state_reward_cue(p: *MskRewardCircuitState, salience: f64) {
+    var d: f64 = salience * 0.3;
+    var v0: f64 = p.vta_activity + d;
+    var vta: f64 = _msk_min(v0, 1.0);
+    p.vta_activity = vta;
+    if (_msk_debug_on() == 1) {
+        _msk_debug_f2("mastishk::regions", "reward cue perceived", "salience", salience, "vta", vta);
+    }
+    return 0;
+}
+
+# Receives a reward: satiation rises by 0.5 · magnitude and sensitization by 0.01 · magnitude, each to at most 1.0,
+# which lowers craving for a while. Mirrors `RewardCircuitState::receive_reward`, and its DEBUG event.
+fn msk_reward_circuit_state_receive_reward(p: *MskRewardCircuitState, magnitude: f64) {
+    var ds: f64 = magnitude * 0.5;
+    var s0: f64 = p.satiation + ds;
+    var sat: f64 = _msk_min(s0, 1.0);
+    p.satiation = sat;
+    var dz: f64 = magnitude * 0.01;
+    var z0: f64 = p.sensitization + dz;
+    var sen: f64 = _msk_min(z0, 1.0);
+    p.sensitization = sen;
+    if (_msk_debug_on() == 1) {
+        _msk_debug_f2("mastishk::regions", "reward received (VTA/NAc)", "magnitude", magnitude, "satiation", sat);
+    }
+    return 0;
+}
+
+# The current wanting (approach motivation): the incentive salience. Mirrors `RewardCircuitState::wanting`.
+#must_use
+#pure
+fn msk_reward_circuit_state_wanting(p: *MskRewardCircuitState): f64 {
+    var r: f64 = p.incentive_salience;
+    return r;
+}
+
+# 1 when actively craving (craving above 0.4), else 0. Mirrors `RewardCircuitState::is_craving`.
+#must_use
+#pure
+fn msk_reward_circuit_state_is_craving(p: *MskRewardCircuitState): i64 {
+    if (p.craving > 0.4) { return 1; }
+    return 0;
+}
+
+# Appends RewardCircuitState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_reward_circuit_state_to_json_a(a, sb, p: *MskRewardCircuitState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 5, &_MSK_REWARD_CIRCUIT_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_reward_circuit_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_reward_circuit_state_to_json(sb, p: *MskRewardCircuitState): Result {
+    return msk_reward_circuit_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a RewardCircuitState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_reward_circuit_state_from_json_a(a, buf, n, out: *MskRewardCircuitState): Result {
+    var w[40];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 5, &_MSK_REWARD_CIRCUIT_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "RewardCircuitState", 18));
+    }
+    memcpy(out, &w, 40);
+    return Ok(0);
+}
+
+# msk_reward_circuit_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_reward_circuit_state_from_json(buf, n, out: *MskRewardCircuitState): Result {
+    return msk_reward_circuit_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends RewardCircuitState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_reward_circuit_state_debug(a, sb, alt, p: *MskRewardCircuitState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "RewardCircuitState", p, 5, &_MSK_REWARD_CIRCUIT_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── Locus coeruleus ──
+
+# The locus coeruleus, the noradrenaline source, in tonic and phasic modes (Aston-Jones & Cohen 2005, adaptive
+# gain): the tonic firing rate (0.0–1.0, high is broad arousal and exploration), the phasic burst (0.0–1.0,
+# transient: focused attention and exploitation) and the exploration-exploitation balance (0.0 exploit, 1.0
+# explore).
+struct MskLocusCoeruleusState {
+    tonic_rate: f64;
+    phasic_burst: f64;
+    explore_exploit: f64;
+}
+
+#assert sizeof(MskLocusCoeruleusState) == 24, "MskLocusCoeruleusState: three f64s";
+
+# Fills *out with Rust's LocusCoeruleusState::default() (src/regions_data.cyr).
+fn msk_locus_coeruleus_state_default(out: *MskLocusCoeruleusState) {
+    out.tonic_rate = MSK_LOCUS_COERULEUS_STATE_DEFAULT_TONIC_RATE;
+    out.phasic_burst = MSK_LOCUS_COERULEUS_STATE_DEFAULT_PHASIC_BURST;
+    out.explore_exploit = MSK_LOCUS_COERULEUS_STATE_DEFAULT_EXPLORE_EXPLOIT;
+    return 0;
+}
+
+# Ticks the LC by dt seconds toward an explicit resting tonic rate: the phasic burst decays with τ 300 ms, the tonic
+# rate relaxes toward `resting_tonic` (0.05/s), and the balance = clamp(1.5 · tonic − phasic, 0, 1). LC firing
+# depends on the sleep state (it falls in NREM and is nearly silent in REM; Aston-Jones & Bloom 1981), so the whole
+# brain (M6) passes a stage-dependent rate. Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) /
+# Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors `LocusCoeruleusState::tick_toward`, and its
+# TRACE event.
+#must_use
+fn msk_locus_coeruleus_state_tick_toward(p: *MskLocusCoeruleusState, resting_tonic: f64, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var nd: f64 = -dt;
+    var q: f64 = nd / 0.3;
+    var e: f64 = _msk_km_cr_exp(q);
+    var ph: f64 = p.phasic_burst * e;
+    p.phasic_burst = ph;
+    var tn: f64 = _msk_region_relax(p.tonic_rate, resting_tonic, 0.05, dt);
+    p.tonic_rate = tn;
+    var t15: f64 = tn * 1.5;
+    var b0: f64 = t15 - ph;
+    var ee: f64 = _msk_clamp(b0, 0.0, 1.0);
+    p.explore_exploit = ee;
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f2("mastishk::regions", "LC tick", "tonic", tn, "phasic", ph);
+    }
+    return Ok(0);
+}
+
+# Ticks the LC by dt seconds toward the waking resting tonic rate,
+# `MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC` (0.3). Mirrors `LocusCoeruleusState::tick`.
+#must_use
+fn msk_locus_coeruleus_state_tick(p: *MskLocusCoeruleusState, dt: f64): Result {
+    var rest: f64 = MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC;
+    return msk_locus_coeruleus_state_tick_toward(p, rest, dt);
+}
+
+# Fires a phasic burst (a salient stimulus): the burst rises by 0.5 · magnitude, to at most 1.0. Mirrors
+# `LocusCoeruleusState::fire_phasic`, and its DEBUG event.
+fn msk_locus_coeruleus_state_fire_phasic(p: *MskLocusCoeruleusState, magnitude: f64) {
+    var d: f64 = magnitude * 0.5;
+    var b0: f64 = p.phasic_burst + d;
+    var ph: f64 = _msk_min(b0, 1.0);
+    p.phasic_burst = ph;
+    if (_msk_debug_on() == 1) {
+        _msk_debug_f1("mastishk::regions", "LC phasic burst", "magnitude", magnitude);
+    }
+    return 0;
+}
+
+# Shifts toward tonic (exploration) mode: the tonic rate rises by 0.2 · amount, to at most 1.0. Mirrors
+# `LocusCoeruleusState::shift_tonic`.
+fn msk_locus_coeruleus_state_shift_tonic(p: *MskLocusCoeruleusState, amount: f64) {
+    var d: f64 = amount * 0.2;
+    var t0: f64 = p.tonic_rate + d;
+    var tn: f64 = _msk_min(t0, 1.0);
+    p.tonic_rate = tn;
+    return 0;
+}
+
+# The noradrenaline output: clamp(tonic + phasic / 2, 0, 1). Mirrors `LocusCoeruleusState::ne_output`.
+#must_use
+#pure
+fn msk_locus_coeruleus_state_ne_output(p: *MskLocusCoeruleusState): f64 {
+    var ph: f64 = p.phasic_burst * 0.5;
+    var x: f64 = p.tonic_rate + ph;
+    var r: f64 = _msk_clamp(x, 0.0, 1.0);
+    return r;
+}
+
+# Appends LocusCoeruleusState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_locus_coeruleus_state_to_json_a(a, sb, p: *MskLocusCoeruleusState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 3, &_MSK_LOCUS_COERULEUS_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_locus_coeruleus_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_locus_coeruleus_state_to_json(sb, p: *MskLocusCoeruleusState): Result {
+    return msk_locus_coeruleus_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a LocusCoeruleusState from the `n`-byte document at `buf` by serde's rules (every field required; by name,
+# or the 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with
+# *out untouched.
+#must_use
+fn msk_locus_coeruleus_state_from_json_a(a, buf, n, out: *MskLocusCoeruleusState): Result {
+    var w[24];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 3, &_MSK_LOCUS_COERULEUS_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "LocusCoeruleusState", 19));
+    }
+    memcpy(out, &w, 24);
+    return Ok(0);
+}
+
+# msk_locus_coeruleus_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_locus_coeruleus_state_from_json(buf, n, out: *MskLocusCoeruleusState): Result {
+    return msk_locus_coeruleus_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends LocusCoeruleusState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_locus_coeruleus_state_debug(a, sb, alt, p: *MskLocusCoeruleusState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "LocusCoeruleusState", p, 3, &_MSK_LOCUS_COERULEUS_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── Raphe nuclei ──
+
+# The raphe nuclei, the serotonin source: the firing rate (0.0–1.0, it drives serotonin synthesis) and the
+# autoreceptor inhibition (0.0–1.0: high serotonin feeds back to suppress firing).
+struct MskRapheState {
+    firing_rate: f64;
+    autoreceptor_inhibition: f64;
+}
+
+#assert sizeof(MskRapheState) == 16, "MskRapheState: two f64s";
+
+# Fills *out with Rust's RapheState::default() (src/regions_data.cyr).
+fn msk_raphe_state_default(out: *MskRapheState) {
+    out.firing_rate = MSK_RAPHE_STATE_DEFAULT_FIRING_RATE;
+    out.autoreceptor_inhibition = MSK_RAPHE_STATE_DEFAULT_AUTORECEPTOR_INHIBITION;
+    return 0;
+}
+
+# Ticks the raphe by dt seconds with 5-HT1A autoreceptor availability `ht1a_availability` (1.0 normal): the inhibition
+# becomes 0.5 · serotonin · max(availability, 0), and the firing rate relaxes (0.05/s) toward clamp(0.6 − inhibition,
+# 0.1, 0.8). Desensitized autoreceptors (after weeks of an SSRI) weaken the feedback, so firing and serotonin output
+# recover: the usual account of the ~2-week SSRI lag (Blier & de Montigny 1994). Ok(0), or
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `RapheState::tick_with_autoreceptor`, and its TRACE event.
+#must_use
+fn msk_raphe_state_tick_with_autoreceptor(p: *MskRapheState, serotonin_level: f64, ht1a_availability: f64,
+  dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var k: f64 = -0.05;
+    var q: f64 = k * dt;
+    var e: f64 = _msk_km_cr_exp(q);
+    var alpha: f64 = 1.0 - e;
+    var half: f64 = serotonin_level * 0.5;
+    var avail: f64 = _msk_max(ht1a_availability, 0.0);
+    var ai: f64 = half * avail;
+    p.autoreceptor_inhibition = ai;
+    var t0: f64 = 0.6 - ai;
+    var target: f64 = _msk_clamp(t0, 0.1, 0.8);
+    var gap: f64 = target - p.firing_rate;
+    var step: f64 = gap * alpha;
+    var fr: f64 = p.firing_rate + step;
+    p.firing_rate = fr;
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f1("mastishk::regions", "raphe tick", "rate", fr);
+    }
+    return Ok(0);
+}
+
+# Ticks the raphe by dt seconds with fully sensitive 5-HT1A autoreceptors (availability 1.0). Mirrors
+# `RapheState::tick`.
+#must_use
+fn msk_raphe_state_tick(p: *MskRapheState, serotonin_level: f64, dt: f64): Result {
+    var one: f64 = 1.0;
+    return msk_raphe_state_tick_with_autoreceptor(p, serotonin_level, one, dt);
+}
+
+# The serotonin synthesis modifier from raphe firing (0.5–1.5 over the rate's range): 0.5 + firing rate. Mirrors
+# `RapheState::serotonin_synthesis_modifier`.
+#must_use
+#pure
+fn msk_raphe_state_serotonin_synthesis_modifier(p: *MskRapheState): f64 {
+    var r: f64 = 0.5 + p.firing_rate;
+    return r;
+}
+
+# Appends RapheState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_raphe_state_to_json_a(a, sb, p: *MskRapheState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 2, &_MSK_RAPHE_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_raphe_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_raphe_state_to_json(sb, p: *MskRapheState): Result {
+    return msk_raphe_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a RapheState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_raphe_state_from_json_a(a, buf, n, out: *MskRapheState): Result {
+    var w[16];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 2, &_MSK_RAPHE_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "RapheState", 10));
+    }
+    memcpy(out, &w, 16);
+    return Ok(0);
+}
+
+# msk_raphe_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_raphe_state_from_json(buf, n, out: *MskRapheState): Result {
+    return msk_raphe_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends RapheState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_raphe_state_debug(a, sb, alt, p: *MskRapheState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "RapheState", p, 2, &_MSK_RAPHE_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── Anterior cingulate cortex ──
+
+# The anterior cingulate cortex: conflict monitoring, error detection and effort allocation. It detects that control
+# is needed and recruits the PFC. The conflict signal (0.0–1.0, incompatibility between competing responses), error
+# detection (0.0–1.0) and the effort allocated to the PFC (0.0–1.0).
+struct MskAccState {
+    conflict_signal: f64;
+    error_detection: f64;
+    effort_allocation: f64;
+}
+
+#assert sizeof(MskAccState) == 24, "MskAccState: three f64s";
+
+# Fills *out with Rust's AccState::default() (src/regions_data.cyr).
+fn msk_acc_state_default(out: *MskAccState) {
+    out.conflict_signal = MSK_ACC_STATE_DEFAULT_CONFLICT_SIGNAL;
+    out.error_detection = MSK_ACC_STATE_DEFAULT_ERROR_DETECTION;
+    out.effort_allocation = MSK_ACC_STATE_DEFAULT_EFFORT_ALLOCATION;
+    return 0;
+}
+
+# Ticks the ACC by dt seconds: the conflict signal relaxes toward 0.1 and the effort toward clamp(0.6 · conflict +
+# 0.4 · error, 0, 1) (the new values), both at 0.15/s with one shared step factor; the error decays toward 0 (0.2/s).
+# Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `AccState::tick`, and its TRACE event.
+#must_use
+fn msk_acc_state_tick(p: *MskAccState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var k: f64 = -0.15;
+    var q: f64 = k * dt;
+    var e: f64 = _msk_km_cr_exp(q);
+    var alpha: f64 = 1.0 - e;
+    var gc: f64 = 0.1 - p.conflict_signal;
+    var sc: f64 = gc * alpha;
+    var co: f64 = p.conflict_signal + sc;
+    p.conflict_signal = co;
+    var er: f64 = _msk_region_relax(p.error_detection, 0.0, 0.2, dt);
+    p.error_detection = er;
+    var c6: f64 = co * 0.6;
+    var e4: f64 = er * 0.4;
+    var t0: f64 = c6 + e4;
+    var target: f64 = _msk_clamp(t0, 0.0, 1.0);
+    var ge: f64 = target - p.effort_allocation;
+    var se: f64 = ge * alpha;
+    var ef: f64 = p.effort_allocation + se;
+    p.effort_allocation = ef;
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f2("mastishk::regions", "ACC tick", "conflict", co, "effort", ef);
+    }
+    return Ok(0);
+}
+
+# Signals a response conflict (Stroop interference, say): the conflict signal rises by 0.4 · magnitude, to at most
+# 1.0. Mirrors `AccState::signal_conflict`, and its DEBUG event.
+fn msk_acc_state_signal_conflict(p: *MskAccState, magnitude: f64) {
+    var d: f64 = magnitude * 0.4;
+    var c0: f64 = p.conflict_signal + d;
+    var co: f64 = _msk_min(c0, 1.0);
+    p.conflict_signal = co;
+    if (_msk_debug_on() == 1) {
+        _msk_debug_f1("mastishk::regions", "ACC conflict signaled", "magnitude", magnitude);
+    }
+    return 0;
+}
+
+# Signals an error (a wrong response detected): error detection rises by 0.5 · magnitude, to at most 1.0. Mirrors
+# `AccState::signal_error`.
+fn msk_acc_state_signal_error(p: *MskAccState, magnitude: f64) {
+    var d: f64 = magnitude * 0.5;
+    var e0: f64 = p.error_detection + d;
+    var er: f64 = _msk_min(e0, 1.0);
+    p.error_detection = er;
+    return 0;
+}
+
+# The control demand (how strongly the PFC should engage): the effort allocation. Mirrors `AccState::control_demand`.
+#must_use
+#pure
+fn msk_acc_state_control_demand(p: *MskAccState): f64 {
+    var r: f64 = p.effort_allocation;
+    return r;
+}
+
+# Appends AccState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_acc_state_to_json_a(a, sb, p: *MskAccState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 3, &_MSK_ACC_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_acc_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_acc_state_to_json(sb, p: *MskAccState): Result {
+    return msk_acc_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an AccState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_acc_state_from_json_a(a, buf, n, out: *MskAccState): Result {
+    var w[24];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 3, &_MSK_ACC_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "AccState", 8));
+    }
+    memcpy(out, &w, 24);
+    return Ok(0);
+}
+
+# msk_acc_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_acc_state_from_json(buf, n, out: *MskAccState): Result {
+    return msk_acc_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends AccState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_acc_state_debug(a, sb, alt, p: *MskAccState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "AccState", p, 3, &_MSK_ACC_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── Insula ──
+
+# The insula, the interoceptive cortex: it integrates the autonomic, gut-brain and inflammation signals into one
+# body-state representation. Body awareness (0.0–1.0), disgust (0.0–1.0), empathic resonance (0.0–1.0, mirroring
+# others' body states) and pain (0.0–1.0).
+struct MskInsulaState {
+    body_awareness: f64;
+    disgust: f64;
+    empathy: f64;
+    pain: f64;
+}
+
+#assert sizeof(MskInsulaState) == 32, "MskInsulaState: four f64s";
+
+# Fills *out with Rust's InsulaState::default() (src/regions_data.cyr).
+fn msk_insula_state_default(out: *MskInsulaState) {
+    out.body_awareness = MSK_INSULA_STATE_DEFAULT_BODY_AWARENESS;
+    out.disgust = MSK_INSULA_STATE_DEFAULT_DISGUST;
+    out.empathy = MSK_INSULA_STATE_DEFAULT_EMPATHY;
+    out.pain = MSK_INSULA_STATE_DEFAULT_PAIN;
+    return 0;
+}
+
+# Ticks the insula by dt seconds: disgust decays toward 0 (0.1/s), pain toward 0 (0.08/s), empathy relaxes toward 0.3
+# (0.03/s) and body awareness toward 0.5 (0.05/s); none is clamped. Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) /
+# Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors `InsulaState::tick`, and its TRACE event.
+#must_use
+fn msk_insula_state_tick(p: *MskInsulaState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var dg: f64 = _msk_region_relax(p.disgust, 0.0, 0.1, dt);
+    p.disgust = dg;
+    var pn: f64 = _msk_region_relax(p.pain, 0.0, 0.08, dt);
+    p.pain = pn;
+    var em: f64 = _msk_region_relax(p.empathy, 0.3, 0.03, dt);
+    p.empathy = em;
+    var aw: f64 = _msk_region_relax(p.body_awareness, 0.5, 0.05, dt);
+    p.body_awareness = aw;
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f2("mastishk::regions", "insula tick", "awareness", aw, "pain", pn);
+    }
+    return Ok(0);
+}
+
+# Updates body awareness and pain from the autonomic and inflammation state over dt seconds: with a = 1 − exp(−0.1 ·
+# dt), awareness = clamp(awareness + (0.3 · sympathetic + 0.2 · sickness) · a, 0, 1) and pain = clamp(pain + 0.15 ·
+# sickness · a, 0, 1). dt is not checked, as in Rust (a negative dt makes `a` negative; an infinite one, ±inf). Mirrors
+# `InsulaState::update_from_body`.
+fn msk_insula_state_update_from_body(p: *MskInsulaState, autonomic_sympathetic: f64, sickness: f64, dt: f64) {
+    var k: f64 = -0.1;
+    var q: f64 = k * dt;
+    var e: f64 = _msk_km_cr_exp(q);
+    var alpha: f64 = 1.0 - e;
+    var s3: f64 = autonomic_sympathetic * 0.3;
+    var k2: f64 = sickness * 0.2;
+    var drive: f64 = s3 + k2;
+    var da: f64 = drive * alpha;
+    var a0: f64 = p.body_awareness + da;
+    var aw: f64 = _msk_clamp(a0, 0.0, 1.0);
+    p.body_awareness = aw;
+    var k15: f64 = sickness * 0.15;
+    var dp: f64 = k15 * alpha;
+    var p0: f64 = p.pain + dp;
+    var pn: f64 = _msk_clamp(p0, 0.0, 1.0);
+    p.pain = pn;
+    return 0;
+}
+
+# Signals disgust (stimulus-driven): disgust rises by 0.4 · intensity, to at most 1.0. Mirrors
+# `InsulaState::signal_disgust`.
+fn msk_insula_state_signal_disgust(p: *MskInsulaState, intensity: f64) {
+    var d: f64 = intensity * 0.4;
+    var g0: f64 = p.disgust + d;
+    var dg: f64 = _msk_min(g0, 1.0);
+    p.disgust = dg;
+    return 0;
+}
+
+# Appends InsulaState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_insula_state_to_json_a(a, sb, p: *MskInsulaState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 4, &_MSK_INSULA_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_insula_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_insula_state_to_json(sb, p: *MskInsulaState): Result {
+    return msk_insula_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an InsulaState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_insula_state_from_json_a(a, buf, n, out: *MskInsulaState): Result {
+    var w[32];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 4, &_MSK_INSULA_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "InsulaState", 11));
+    }
+    memcpy(out, &w, 32);
+    return Ok(0);
+}
+
+# msk_insula_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_insula_state_from_json(buf, n, out: *MskInsulaState): Result {
+    return msk_insula_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends InsulaState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_insula_state_debug(a, sb, alt, p: *MskInsulaState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "InsulaState", p, 4, &_MSK_INSULA_STATE_FIELDS);
     if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }

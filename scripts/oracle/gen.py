@@ -4746,15 +4746,23 @@ def serde_plain(ty, v):
     return serde_defaulted(v, [(n, serde_f64, MISSING) for n in PLAIN[ty][1]], ty)
 
 
-def plain_run(start, ops, tick, act=None, track=(), acts=()):
+def plain_run(start, ops, tick, act=None, track=(), acts=(), calls=()):
     """A scenario from `start`: ("tick", dt, n) n ticks; ("act", x) the state's first action (op 2); ("do", k, x)
     action k of `acts` (op 5); ("scan", dt, n) n ticks tracking the largest value of each field in `track` and the
-    tick that first reached it, from (0.0, 0) as the Rust tests' folds start; ("set", k, x) field k set. Returns (input
-    tokens, output tokens): the final state and each scan's (peak, index) pairs, or the first refusal."""
+    tick that first reached it, from (0.0, 0) as the Rust tests' folds start; ("set", k, x) field k set; ("call", k,
+    args, n) function k of `calls` with those arguments, n times (op 6). Returns (input tokens, output tokens): the
+    final state and each scan's (peak, index) pairs, or the first refusal."""
     ins = [f(x) for x in start]
     s = list(start)
     scans = []
     for op in ops:
+        if op[0] == "call":
+            ins += [i(6), i(op[1]), i(len(op[2]))] + [f(a) for a in op[2]] + [i(op[3])]
+            for _ in range(op[3]):
+                s = calls[op[1]](s, *op[2])
+                if isinstance(s, str):
+                    return ins, [g.err(s)]
+            continue
         if op[0] == "act":
             ins += [i(2), f(op[1])]
             s = act(s, op[1])
@@ -4783,10 +4791,11 @@ def plain_run(start, ops, tick, act=None, track=(), acts=()):
 
 
 def plain_rows(m, ty, states, dts, tick, cls="C"):
-    """The rows every plain state gets: Default, tick over states × dts, to_json, Debug and from_json."""
+    """The rows every plain state gets: Default, tick over states × dts (when it has a one-argument tick), to_json,
+    Debug and from_json."""
     module = PLAIN[ty][0]
     m.row(f"{module}::{ty}::default", "A", [], [f(x) for x in plain_default(ty)])
-    for s in states:
+    for s in states if tick else []:
         for dt in dts:
             out = tick(s, dt)
             m.row(f"{module}::{ty}::tick", cls, [f(x) for x in s] + [f(dt)],
@@ -5059,7 +5068,8 @@ def autonomic_data():
 #
 # regions.rs read as text: ten plain region states, each with a Default, a tick of correctly rounded `exp`s (MPFR) in
 # the source's operation order, single-argument actions and readings. Part 1: PfcState, AmygdalaState,
-# HippocampusState, BasalGangliaState, CerebellumState.
+# HippocampusState, BasalGangliaState, CerebellumState; part 2 (below them): the reward circuit, the locus coeruleus,
+# the raphe, the ACC and the insula.
 
 PLAIN.update({
     "PfcState": ("regions", ["executive_control", "working_memory_load", "working_memory_capacity",
@@ -5219,24 +5229,24 @@ def cb_practice(s, dt):
 
 
 # Each region of part 1: (tick, [(action, fn)], [(reading, fn, kind)], tracked fields, fixed probe states).
-REGIONS_1 = {
+REGIONS = {
     "PfcState": (pfc_tick, [("exert_control", pfc_exert), ("load_working_memory", pfc_load)],
                  [("impulse_control", lambda s: rclamp(s[0] * (1.0 - s[4] * 0.5), 0.0, 1.0), "f"),
-                  ("available_capacity", lambda s: rmax(s[2] - s[1], 0.0), "f")], (0, 4)),
+                  ("available_capacity", lambda s: rmax(s[2] - s[1], 0.0), "f")], (0, 4), ()),
     "AmygdalaState": (amy_tick, [("perceive_threat", amy_threat), ("perceive_stimulus", amy_stimulus),
                                  ("condition_fear", amy_condition), ("extinguish_fear", amy_extinguish)],
                       [("threat_response", lambda s: rclamp(s[0] * s[1] * (1.0 - s[4] * 0.5), 0.0, 1.0), "f"),
-                       ("emotional_salience", lambda s: rclamp(s[3] * s[0], 0.0, 1.0), "f")], (0, 1, 4)),
+                       ("emotional_salience", lambda s: rclamp(s[3] * s[0], 0.0, 1.0), "f")], (0, 1, 4), ()),
     "HippocampusState": (hip_tick, [("encode", hip_encode), ("provide_context", hip_context)],
                          [("memory_formation_rate", lambda s: s[0] * s[1] * (0.5 + s[4] * 0.5), "f"),
-                          ("context_quality", lambda s: s[2] * s[3], "f")], (0, 2)),
+                          ("context_quality", lambda s: s[2] * s[3], "f")], (0, 2), ()),
     "BasalGangliaState": (bg_tick, [("initiate_action", bg_initiate), ("suppress_action", bg_suppress),
                                     ("receive_reward", bg_reward)],
                           [("action_selection", lambda s: rclamp(s[0] - s[1], 0.0, 1.0), "f"),
-                           ("is_habitual", lambda s: s[4] > 0.6, "b")], (0, 3)),
+                           ("is_habitual", lambda s: s[4] > 0.6, "b")], (0, 3), ()),
     "CerebellumState": (cb_tick, [("signal_error", cb_error), ("practice", cb_practice)],
                         [("motor_output_quality", lambda s: rclamp(s[4] * (1.0 - s[2] * 0.5), 0.0, 1.0), "f"),
-                         ("timing_quality", lambda s: rclamp(s[1] * (1.0 - s[2] * 0.3), 0.0, 1.0), "f")], (0, 2, 4)),
+                         ("timing_quality", lambda s: rclamp(s[1] * (1.0 - s[2] * 0.3), 0.0, 1.0), "f")], (0, 2, 4), ()),
 }
 
 REGION_ARGS = [0.0, -0.0, 0.1, 0.5, 0.8, 1.0, 2.0, 3.5, 10.0, -0.5, -2.0, 1e300, MAX, INF, -INF, NAN, SUB]
@@ -5245,9 +5255,15 @@ REGION_ARGS = [0.0, -0.0, 0.1, 0.5, 0.8, 1.0, 2.0, 3.5, 10.0, -0.5, -2.0, 1e300,
 def region_rows(m, ty, rng, fixed, scenarios):
     """A region's rows: the plain ones, each action over states × arguments (class B), each reading over the states
     (class B, or A for a bool), and its scenarios (class T)."""
-    tick, acts, reads, track = REGIONS_1[ty]
+    tick, acts, reads, track, calls = REGIONS[ty]
     states = plain_states(ty, rng, fixed)
     plain_rows(m, ty, states, PLAIN_DTS, tick)
+    for name, fn, argsets in calls:
+        for s in states[:10]:
+            for args in argsets:
+                out = fn(s, *args)
+                m.row(f"regions::{ty}::{name}", "C", [f(v) for v in s] + [f(a) for a in args],
+                      [g.err(out)] if isinstance(out, str) else [f(v) for v in out])
     for name, fn in acts:
         for s in states[:12] + states[-4:]:
             for x in REGION_ARGS:
@@ -5258,14 +5274,15 @@ def region_rows(m, ty, rng, fixed, scenarios):
             m.row(f"regions::{ty}::{name}", "A" if kind == "b" else "B", [f(v) for v in s],
                   [g.b(out)] if kind == "b" else [f(out)])
     for start, ops in scenarios:
-        ins, outs = plain_run(start, ops, tick, acts[0][1], track, [fn for _, fn in acts])
+        ins, outs = plain_run(start, ops, tick, acts[0][1] if acts else None, track, [fn for _, fn in acts],
+                              [fn for _, fn, _ in calls])
         m.row(f"regions::{ty}::run", "T", ins, outs)
 
 
 def regions_rows():
-    """regions.rs (M4 part 1): PfcState, AmygdalaState, HippocampusState, BasalGangliaState and CerebellumState —
-    each Default, tick (class C: the `exp`s by MPFR), action and reading, the Rust tests' runs as scenarios (class T),
-    serde documents and Debug text."""
+    """regions.rs (M4 parts 1 and 2): its ten region states — each Default, tick (class C: the `exp`s by MPFR),
+    action, reading and multi-argument tick, the Rust tests' runs as scenarios (class T), serde documents and Debug
+    text."""
     m = g.Module("regions")
     rng = Rng(0x72656731)  # "reg1"
     pw = lambda **c: plain_with("PfcState", **c)  # noqa: E731
@@ -5332,14 +5349,230 @@ def regions_rows():
         (CD, [("do", 1, 100.0), ("act", 0.3), ("scan", 10.0, 90)]),
         (CD, [("tick", -1.0, 1)]),
     ])
+    regions_rows_2(m, rng)
     return m
+
+
+# regions.rs, part 2 (M4 part 2): RewardCircuitState, LocusCoeruleusState, RapheState, AccState, InsulaState.
+
+PLAIN.update({
+    "RewardCircuitState": ("regions", ["vta_activity", "incentive_salience", "craving", "satiation", "sensitization"]),
+    "LocusCoeruleusState": ("regions", ["tonic_rate", "phasic_burst", "explore_exploit"]),
+    "RapheState": ("regions", ["firing_rate", "autoreceptor_inhibition"]),
+    "AccState": ("regions", ["conflict_signal", "error_detection", "effort_allocation"]),
+    "InsulaState": ("regions", ["body_awareness", "disgust", "empathy", "pain"]),
+})
+
+
+def rwd_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    vta, inc, _, sat, sen = s
+    vta = rclamp(vta + (0.3 - vta) * (1.0 - hpa_exp(-0.1 * dt)), 0.0, 1.0)
+    target = vta * (1.0 + sen * 0.5)
+    inc = rclamp(inc + (target - inc) * (1.0 - hpa_exp(-0.08 * dt)), 0.0, 1.0)
+    crav = rclamp(inc - sat * 0.8, 0.0, 1.0)
+    sat = sat + (0.0 - sat) * (1.0 - hpa_exp(-0.03 * dt))
+    sen = sen + (0.0 - sen) * (1.0 - hpa_exp(-0.0005 * dt))
+    return [vta, inc, crav, sat, sen]
+
+
+def rwd_cue(s, x):
+    s = list(s)
+    s[0] = rmin(s[0] + x * 0.3, 1.0)
+    return s
+
+
+def rwd_reward(s, x):
+    s = list(s)
+    s[3] = rmin(s[3] + x * 0.5, 1.0)
+    s[4] = rmin(s[4] + x * 0.01, 1.0)
+    return s
+
+
+def lc_tick_toward(s, resting, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    tonic, phasic, _ = s
+    phasic = phasic * hpa_exp(-dt / 0.3)
+    tonic = tonic + (resting - tonic) * (1.0 - hpa_exp(-0.05 * dt))
+    return [tonic, phasic, rclamp(tonic * 1.5 - phasic, 0.0, 1.0)]
+
+
+def lc_tick(s, dt):
+    return lc_tick_toward(s, module_consts("regions")["LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC"], dt)
+
+
+def lc_fire(s, x):
+    s = list(s)
+    s[1] = rmin(s[1] + x * 0.5, 1.0)
+    return s
+
+
+def lc_shift(s, x):
+    s = list(s)
+    s[0] = rmin(s[0] + x * 0.2, 1.0)
+    return s
+
+
+def raphe_twa(s, serotonin, ht1a, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    fr, _ = s
+    alpha = 1.0 - hpa_exp(-0.05 * dt)
+    ai = serotonin * 0.5 * rmax(ht1a, 0.0)
+    target = rclamp(0.6 - ai, 0.1, 0.8)
+    return [fr + (target - fr) * alpha, ai]
+
+
+def raphe_tick(s, serotonin, dt):
+    return raphe_twa(s, serotonin, 1.0, dt)
+
+
+def acc_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    co, er, ef = s
+    alpha = 1.0 - hpa_exp(-0.15 * dt)
+    co = co + (0.1 - co) * alpha
+    er = er + (0.0 - er) * (1.0 - hpa_exp(-0.2 * dt))
+    target = rclamp(co * 0.6 + er * 0.4, 0.0, 1.0)
+    return [co, er, ef + (target - ef) * alpha]
+
+
+def acc_conflict(s, x):
+    s = list(s)
+    s[0] = rmin(s[0] + x * 0.4, 1.0)
+    return s
+
+
+def acc_error(s, x):
+    s = list(s)
+    s[1] = rmin(s[1] + x * 0.5, 1.0)
+    return s
+
+
+def ins_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    aw, dg, em, pn = s
+    alpha = 1.0 - hpa_exp(-0.1 * dt)
+    dg = dg + (0.0 - dg) * alpha
+    pn = pn + (0.0 - pn) * (1.0 - hpa_exp(-0.08 * dt))
+    em = em + (0.3 - em) * (1.0 - hpa_exp(-0.03 * dt))
+    aw = aw + (0.5 - aw) * (1.0 - hpa_exp(-0.05 * dt))
+    return [aw, dg, em, pn]
+
+
+def ins_update_from_body(s, sym, sick, dt):
+    """`update_from_body`: no dt check, as the source has none; `exp` of any argument (MPFR gives ±inf and 0)."""
+    aw, dg, em, pn = s
+    alpha = 1.0 - hpa_exp(-0.1 * dt)
+    aw = rclamp(aw + (sym * 0.3 + sick * 0.2) * alpha, 0.0, 1.0)
+    pn = rclamp(pn + sick * 0.15 * alpha, 0.0, 1.0)
+    return [aw, dg, em, pn]
+
+
+def ins_disgust(s, x):
+    s = list(s)
+    s[1] = rmin(s[1] + x * 0.4, 1.0)
+    return s
+
+
+CALL_DTS = [0.0, -0.0, 0.016, 1.0, 60.0, 3600.0, 1e30, SUB, -1.0, NAN, INF]
+
+REGIONS.update({
+    "RewardCircuitState": (rwd_tick, [("reward_cue", rwd_cue), ("receive_reward", rwd_reward)],
+                           [("wanting", lambda s: s[1], "f"), ("is_craving", lambda s: s[2] > 0.4, "b")], (0, 1, 2),
+                           ()),
+    "LocusCoeruleusState": (lc_tick, [("fire_phasic", lc_fire), ("shift_tonic", lc_shift)],
+                            [("ne_output", lambda s: rclamp(s[0] + s[1] * 0.5, 0.0, 1.0), "f")], (0, 1, 2),
+                            [("tick_toward", lc_tick_toward,
+                              [(r, dt) for r in (0.3, 0.1, 0.0, 1.0, -0.5, NAN) for dt in CALL_DTS])]),
+    "RapheState": (None, [], [("serotonin_synthesis_modifier", lambda s: 0.5 + s[0], "f")], (0,),
+                   [("tick", raphe_tick, [(x, dt) for x in (0.0, 0.5, 1.0, 1.2, 2.0, -0.4, NAN, INF)
+                                          for dt in CALL_DTS]),
+                    ("tick_with_autoreceptor", raphe_twa,
+                     [(x, h, dt) for x in (0.5, 1.2, -0.4, NAN) for h in (1.0, 0.0, -0.0, -1.0, 0.4, NAN, INF)
+                      for dt in (0.0, 0.016, 1.0, 1e30, -1.0, NAN)])]),
+    "AccState": (acc_tick, [("signal_conflict", acc_conflict), ("signal_error", acc_error)],
+                 [("control_demand", lambda s: s[2], "f")], (0, 1, 2), ()),
+    "InsulaState": (ins_tick, [("signal_disgust", ins_disgust)], [], (0, 1, 3),
+                    [("update_from_body", ins_update_from_body,
+                      [(sy, sk, dt) for sy in (0.0, 0.3, -1.0, NAN) for sk in (0.0, 0.5, 3.0, INF)
+                       for dt in (0.0, -0.0, 0.016, 60.0, 1e30, -1.0, -1e30, NAN, INF, -INF)])]),
+})
+
+
+def regions_rows_2(m, rng):
+    """M4 part 2's regions, after part 1's."""
+    rw = lambda **c: plain_with("RewardCircuitState", **c)  # noqa: E731
+    RD = list(plain_default("RewardCircuitState"))
+    region_rows(m, "RewardCircuitState", rng, [
+        rw(craving=0.4), rw(craving=next_up(0.4)), rw(craving=next_down(0.4)), rw(satiation=1.0, incentive_salience=0.9),
+        rw(sensitization=1.0, vta_activity=1.0), rw(vta_activity=NAN), rw(sensitization=INF), rw(satiation=-0.0)], [
+        (RD, [("act", 0.8)]),
+        (RD, [("act", 0.8), ("tick", 1.0, 1), ("do", 1, 0.9), ("tick", 1.0, 1)]),
+        (RD, [("act", 1.0), ("tick", 1.0, 100)]),
+        (RD, [("act", 1.0), ("scan", 0.016, 3750)]),
+        (RD, [("do", 1, 1.0), ("act", 1.0), ("tick", 60.0, 1)] * 50 + [("scan", 60.0, 120)]),
+        (RD, [("tick", -1.0, 1)]),
+    ])
+    lw = lambda **c: plain_with("LocusCoeruleusState", **c)  # noqa: E731
+    LD = list(plain_default("LocusCoeruleusState"))
+    region_rows(m, "LocusCoeruleusState", rng, [
+        lw(phasic_burst=1.0), lw(tonic_rate=1.0, phasic_burst=0.0), lw(tonic_rate=0.0, phasic_burst=1.0),
+        lw(tonic_rate=NAN), lw(phasic_burst=INF), lw(tonic_rate=-0.0, phasic_burst=-0.0)], [
+        (LD, [("act", 1.0), ("scan", 0.016, 120)]),
+        (LD, [("act", 1.0), ("scan", 0.1, 30)]),
+        (LD, [("act", 1.0), ("tick", 3.0, 1)]),
+        (LD, [("do", 1, 2.0), ("call", 0, (0.05, 0.016), 3750), ("call", 0, (0.0, 1.0), 60), ("tick", 1.0, 60)]),
+        (LD, [("call", 0, (0.3, -1.0), 1)]),
+    ])
+    pdf = list(plain_default("RapheState"))
+    region_rows(m, "RapheState", rng, [[0.1, 0.0], [0.8, 0.5], [NAN, 0.0], [INF, 1.0], [-0.0, -0.0]], [
+        (pdf, [("call", 0, (1.0, 1.0), 60)]),
+        (pdf, [("call", 0, (1.0, 0.016), 3750)]),
+        (pdf, [("call", 1, (1.0, 0.1, 1.0), 120)]),
+        (pdf, [("call", 1, (1.0, 1.0, 1.0), 30), ("call", 1, (1.0, 0.5, 1.0), 30), ("call", 1, (1.0, 0.0, 1.0), 30)]),
+        (pdf, [("call", 0, (0.5, 1.0), 2), ("call", 0, (0.5, NAN), 1)]),
+    ])
+    aw = lambda **c: plain_with("AccState", **c)  # noqa: E731
+    ACD = list(plain_default("AccState"))
+    region_rows(m, "AccState", rng, [
+        aw(conflict_signal=1.0, error_detection=1.0), aw(effort_allocation=1.0), aw(conflict_signal=NAN),
+        aw(error_detection=INF), aw(conflict_signal=-0.0)], [
+        (ACD, [("act", 0.8), ("do", 1, 0.6), ("scan", 0.1, 60)]),
+        (ACD, [("act", 1.0), ("scan", 0.016, 1875)]),
+        (ACD, [("act", 1.0), ("tick", 30.0, 1)]),
+        (ACD, [("tick", INF, 1)]),
+    ])
+    iw = lambda **c: plain_with("InsulaState", **c)  # noqa: E731
+    ID = list(plain_default("InsulaState"))
+    region_rows(m, "InsulaState", rng, [
+        iw(disgust=1.0, pain=1.0), iw(body_awareness=1.0, empathy=0.0), iw(pain=NAN), iw(disgust=INF),
+        iw(body_awareness=-0.0)], [
+        (ID, [("act", 1.0), ("scan", 0.5, 60)]),
+        (ID, [("call", 0, (0.8, 0.6, 1.0), 30), ("scan", 1.0, 60)]),
+        (ID, [("call", 0, (0.8, 0.6, 0.016), 1875), ("tick", 0.016, 1875)]),
+        (ID, [("call", 0, (0.5, 0.5, -2.0), 1)]),
+        (ID, [("tick", -1.0, 1)]),
+    ])
 
 
 def regions_data():
     return plain_data("regions", [("PfcState", "PFC_STATE"), ("AmygdalaState", "AMYGDALA_STATE"),
                                   ("HippocampusState", "HIPPOCAMPUS_STATE"),
                                   ("BasalGangliaState", "BASAL_GANGLIA_STATE"),
-                                  ("CerebellumState", "CEREBELLUM_STATE")])
+                                  ("CerebellumState", "CEREBELLUM_STATE"),
+                                  ("RewardCircuitState", "REWARD_CIRCUIT_STATE"),
+                                  ("LocusCoeruleusState", "LOCUS_COERULEUS_STATE"), ("RapheState", "RAPHE_STATE"),
+                                  ("AccState", "ACC_STATE"), ("InsulaState", "INSULA_STATE")])
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),

@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 170 ported; 35 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 174 ported; 31 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -26,11 +26,11 @@
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
 | `src/pharmacology.rs` | 31 | 31 | 0 | — |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
-| `src/regions.rs` | 30 | 26 | 0 | 4 (M4) |
+| `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 12 | 0 | 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **170** | **0** | |
+| **Total** | **325** | **174** | **0** | |
 
 ## Where each is ported
 
@@ -173,6 +173,10 @@
 | `src/regions.rs` `test_pfc_negative_dt` | `tests/regions.tcyr` `pfc_negative_dt` |
 | `src/regions.rs` `test_pfc_serde_roundtrip` | `tests/regions.tcyr` `pfc_serde_roundtrip` |
 | `src/regions.rs` `test_pfc_working_memory_capped` | `tests/regions.tcyr` `pfc_working_memory_capped` |
+| `src/regions.rs` `test_reward_circuit_decays` | `tests/regions.tcyr` `reward_circuit_decays` |
+| `src/regions.rs` `test_reward_circuit_serde_roundtrip` | `tests/regions.tcyr` `reward_circuit_serde_roundtrip` |
+| `src/regions.rs` `test_reward_cue_activates_vta` | `tests/regions.tcyr` `reward_cue_activates_vta` |
+| `src/regions.rs` `test_reward_provides_satiation` | `tests/regions.tcyr` `reward_provides_satiation` |
 | `src/sleep.rs` `test_adenosine_clears_during_sleep` | `tests/sleep.tcyr` `adenosine_clears_during_sleep` |
 | `src/sleep.rs` `test_consolidation_rate` | `tests/sleep.tcyr` `consolidation_rate` |
 | `src/sleep.rs` `test_default_is_awake` | `tests/sleep.tcyr` `default_is_awake` |
