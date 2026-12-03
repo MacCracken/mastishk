@@ -1,0 +1,182 @@
+# mastishk — src/gut_brain.cyr: Rust 1.3.0's gut_brain tests, ported (M3 part 4)
+# Stdlib auto-included via cyrius.cyml
+#
+# gut_brain.rs's 3 tests, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23).
+# tests/golden/gut_brain.tsv holds every function's exact values and scenarios as class T rows; here also what no row
+# reaches: the tick's relaxation targets, refused dt with the state untouched, bit-exact round trips, the sequence
+# form, a refused allocation, and the event's text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/gut_brain_data.cyr"
+include "src/gut_brain.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# rust src/gut_brain.rs: test_central_serotonin_modifier_range
+fn central_serotonin_modifier_range() {
+    test_group("gut_brain: test_central_serotonin_modifier_range");
+    var s: MskGutBrainState;
+    msk_gut_brain_state_default(&s);
+    var m: f64 = msk_gut_brain_state_central_serotonin_modifier(&s);
+    assert_eq(m >= 0.8 && m <= 1.2, 1, "0.8–1.2");
+    assert_eq(m == 1.0, 1, "1.0 at the default's 0.5");
+    return 0;
+}
+
+# rust src/gut_brain.rs: test_vagal_stress_buffer
+fn vagal_stress_buffer() {
+    test_group("gut_brain: test_vagal_stress_buffer");
+    var s: MskGutBrainState;
+    msk_gut_brain_state_default(&s);
+    var b: f64 = msk_gut_brain_state_vagal_stress_buffer(&s);
+    assert_eq(b > 0.0, 1, "above 0");
+    assert_eq(b <= 0.3, 1, "at most 0.3");
+    return 0;
+}
+
+# rust src/gut_brain.rs: test_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("gut_brain: test_serde_roundtrip");
+    var s: MskGutBrainState;
+    msk_gut_brain_state_default(&s);
+    var t0, v0 = msk_gut_brain_state_tick(&s, 7.5);
+    var sb = str_builder_new();
+    var t, v = msk_gut_brain_state_to_json(sb, &s);
+    assert_eq(is_err_result(t), 0, "to_json Ok");
+    var s2: MskGutBrainState;
+    var t2, v2 = msk_gut_brain_state_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(near(s2.gut_serotonin, s.gut_serotonin), 1, "gut_serotonin");
+    assert_eq(same_words(&s, &s2, 4), 1, "bit for bit");
+    return 0;
+}
+
+# A long step reaches the targets: serotonin 0.3 + 0.4 · diversity, vagal tone 0.5, the interoceptive signal half the
+# serotonin; the interoceptive signal is not clamped and diversity never changes. A refused dt leaves the state
+# untouched; the sequence form takes exactly 4 entries.
+fn edges() {
+    test_group("gut_brain: targets, refused dt, sequences");
+    var s: MskGutBrainState;
+    msk_gut_brain_state_default(&s);
+    s.vagal_tone = 1.0;
+    s.microbiome_diversity = 0.9;
+    s.interoceptive_signal = 5.0;
+    var t, v = msk_gut_brain_state_tick(&s, 0.0);
+    assert_eq(s.interoceptive_signal == 5.0, 1, "the interoceptive signal is not clamped");
+    var t1, v1 = msk_gut_brain_state_tick(&s, 100000.0);
+    assert_eq(near(s.gut_serotonin, 0.66), 1, "serotonin at 0.3 + 0.4 · 0.9");
+    assert_eq(s.vagal_tone == 0.5, 1, "vagal tone at rest");
+    assert_eq(near(s.interoceptive_signal, 0.33), 1, "the interoceptive signal at half");
+    assert_eq(s.microbiome_diversity == 0.9, 1, "diversity unchanged");
+    var before: MskGutBrainState;
+    memcpy(&before, &s, 32);
+    var t2, v2 = msk_gut_brain_state_tick(&s, -0.5);
+    assert_eq(v2, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    var t3, v3 = msk_gut_brain_state_tick(&s, _MSK_INF);
+    assert_eq(v3, MSK_ERR_NON_FINITE_TIME_DELTA, "NonFiniteTimeDelta");
+    assert_eq(same_words(&s, &before, 4), 1, "a refused tick leaves the state untouched");
+    var seq = "[0.5,0.5,0.6,0.3]";
+    var t4, v4 = msk_gut_brain_state_from_json(seq, strlen(seq), &s);
+    assert_eq(is_err_result(t4), 0, "four entries read");
+    var seq5 = "[0.5,0.5,0.6,0.3,0.1]";
+    var t5, v5 = msk_gut_brain_state_from_json(seq5, strlen(seq5), &s);
+    assert_eq(v5, MSK_ERR_DESERIALIZE, "five are refused");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: both writers return
+# Err(MSK_ERR_OUT_OF_MEMORY), never exit, and never write past the buffer.
+fn refused_growth() {
+    test_group("gut_brain: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var s: MskGutBrainState;
+    msk_gut_brain_state_default(&s);
+    var t, v = msk_gut_brain_state_to_json_a(a, sb, &s);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "to_json");
+    var t2, v2 = msk_gut_brain_state_debug(a, sb, 1, &s);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's one event, at TRACE: the tick's (gut serotonin and vagal tone after the step); none at INFO.
+fn events() {
+    test_group("gut_brain: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var s: MskGutBrainState;
+    msk_gut_brain_state_default(&s);
+    var t, v = msk_gut_brain_state_tick(&s, 1.0);
+    assert_eq(_ev_is("mastishk::gut_brain: gut-brain tick gut_5ht=0.5007920530677298 vagal=0.5"), 1, "tick");
+    var before = _ev_count;
+    var t2, v2 = msk_gut_brain_state_tick(&s, -1.0);
+    assert_eq(_ev_count, before + 1, "a refused dt emits one event");
+    assert_eq(_ev_is("negative time delta: -1"), 1, "the refusal's (ADR 002 row 2), not the tick's");
+    _msk_log_apply(LOG_INFO);
+    var before2 = _ev_count;
+    var t3, v3 = msk_gut_brain_state_tick(&s, 1.0);
+    assert_eq(_ev_count, before2, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the gut_brain suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    central_serotonin_modifier_range();
+    vagal_stress_buffer();
+    serde_roundtrip();
+    edges();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

@@ -721,3 +721,29 @@ every row).
   `tick_adenosine` then `tick_stage_transitions` in NREM3 with no transition due, 118 ns; one 7.5 h step through 18
   transitions, 571 ns (~30 ns a transition).
 - **Gates:** `scripts/gates.sh` exits 0 in 284 s: 61,833 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (177 of 179); surface parity sleep 22 of 22, the ledger 131 of 325 with every due test ported. (An earlier run lost `tests/json.tcyr`'s output under wine at load ~4, the truncation §5 step 8 warns of; the target passed alone twice, then the whole run.)
+
+### 4.15 inflammation, gut_brain and autonomic (M3 part 4, 2026-12-02)
+
+- **Rows:** 2,322, all ok: inflammation 868 (C 640, B 169, A 45, T 14), gut_brain 720 (C 600, B 66, A 45, T 9),
+  autonomic 734 (C 620, B 61, A 44, T 9).
+  - **Each tick** (class C at 0 ulp: the `exp`s by MPFR): 30–32 states (the Default, each field at 0, 1, past its
+    range, NaN, ±inf and −0, the cytokine level at the resting 0.05 ±1 ulp, 20 random) at 20 `dt` (0, −0, 0.5 ms,
+    60 fps, 1 s to 1 d, 10⁷, 10³⁰, MAX, the subnormal, the refusals).
+  - **`balance`'s guard** (class B): the total at f32::EPSILON, one ulp either side, split over both branches; NaN,
+    ±inf, MAX and subnormal totals.
+  - **Scenarios** (class T), each scan tracking the tracked fields' peaks and the minute that first reached each, as
+    the Rust tests' folds do: inflammation's 72 h time course (the cytokine peak 0.369 at 2.7 h, sickness 0.524 at
+    8.15 h, 0.003 at 72 h), 48 h at rest, the 6 h + 42 h decay, an hour at 60 fps, repeated infections, refused
+    steps; gut-brain and autonomic relaxations at 60 fps, 1 s, 5–60 s and one long step, refused steps.
+- **The model checks the Rust tests' claims at f64:** each assertion of the 13 tests holds on it.
+- **An observation on 1.3.0's design (not a port difference):** the inflammation cascade is not `dt`-independent at
+  long steps. Each stage relaxes toward a target taken from the start of the step, so after a full infection, sickness
+  at 6 h reads 0.4781 at 60 fps and at 1 s (3.8e-5 apart), +0.23% at 1 min, +2.2% at 10 min, +11% at 1 h and +59% in
+  one 6 h step. BrainState sub-steps at 1 s by default (M6), where the effect is 3.8e-5. The port transcribes it; the
+  rows pin each step size's values.
+- **Fuzz:** 1,339 of 50,000 inputs read as one of the three states.
+- **Benches** (no Rust twins; medians of three at load ~3, `hpa_tick` at 337–342 ns as the control against its quiet
+  329–336): an InflammationState tick at 1 min an hour after `infect(0.8)`, 248 ns (four `exp`s); a GutBrainState
+  tick at 60 fps, 127 ns (two); an AutonomicState tick at 60 fps, 90 ns (one). The cost tracks the `exp` count:
+  about 55 ns each, plus 15–35 ns for the rest of the tick.
+- **Gates:** `scripts/gates.sh` exits 0 in 325 s: 64,155 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (203 of 205); surface parity inflammation 9 of 9, gut_brain 8 of 8, autonomic 7 of 7, the ledger 144 of 325 with every due test ported.

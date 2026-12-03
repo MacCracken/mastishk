@@ -6,11 +6,11 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 131 ported; 13 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 144 ported; 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
-| `src/autonomic.rs` | 3 | 0 | 0 | 3 (M3) |
+| `src/autonomic.rs` | 3 | 3 | 0 | — |
 | `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
 | `src/brain.rs` | 24 | 0 | 0 | 24 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
@@ -20,9 +20,9 @@
 | `src/dmn.rs` | 9 | 0 | 0 | 9 (M4) |
 | `src/eeg.rs` | 4 | 0 | 0 | 4 (M4) |
 | `src/error.rs` | 3 | 3 | 0 | — |
-| `src/gut_brain.rs` | 3 | 0 | 0 | 3 (M3) |
+| `src/gut_brain.rs` | 3 | 3 | 0 | — |
 | `src/hpa.rs` | 17 | 17 | 0 | — |
-| `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
+| `src/inflammation.rs` | 7 | 7 | 0 | — |
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
 | `src/pharmacology.rs` | 31 | 31 | 0 | — |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
@@ -30,12 +30,15 @@
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 12 | 0 | 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **131** | **0** | |
+| **Total** | **325** | **144** | **0** | |
 
 ## Where each is ported
 
 | Rust test | Cyrius test |
 |---|---|
+| `src/autonomic.rs` `test_default_parasympathetic_dominant` | `tests/autonomic.tcyr` `default_parasympathetic_dominant` |
+| `src/autonomic.rs` `test_hrv_reflects_balance` | `tests/autonomic.tcyr` `hrv_reflects_balance` |
+| `src/autonomic.rs` `test_serde_roundtrip` | `tests/autonomic.tcyr` `serde_roundtrip` |
 | `src/chronobiology.rs` `test_alertness` | `tests/chronobiology.tcyr` `alertness` |
 | `src/chronobiology.rs` `test_car_follows_wake_time` | `tests/chronobiology.tcyr` `car_follows_wake_time` |
 | `src/chronobiology.rs` `test_car_rise_and_timing` | `tests/chronobiology.tcyr` `car_rise_and_timing` |
@@ -55,6 +58,9 @@
 | `src/error.rs` `test_validate_dt_accepts_zero_and_positive` | `tests/error.tcyr` `accepts_zero_and_positive` |
 | `src/error.rs` `test_validate_dt_rejects_negative` | `tests/error.tcyr` `rejects_negative` |
 | `src/error.rs` `test_validate_dt_rejects_non_finite` | `tests/error.tcyr` `rejects_non_finite` |
+| `src/gut_brain.rs` `test_central_serotonin_modifier_range` | `tests/gut_brain.tcyr` `central_serotonin_modifier_range` |
+| `src/gut_brain.rs` `test_serde_roundtrip` | `tests/gut_brain.tcyr` `serde_roundtrip` |
+| `src/gut_brain.rs` `test_vagal_stress_buffer` | `tests/gut_brain.tcyr` `vagal_stress_buffer` |
 | `src/hpa.rs` `test_acute_response_timing_and_recovery` | `tests/hpa.tcyr` `acute_response_timing_and_recovery` |
 | `src/hpa.rs` `test_allostatic_load` | `tests/hpa.tcyr` `allostatic_load` |
 | `src/hpa.rs` `test_allostatic_load_recovers` | `tests/hpa.tcyr` `allostatic_load_recovers` |
@@ -72,6 +78,13 @@
 | `src/hpa.rs` `test_single_stressor_is_not_chronic` | `tests/hpa.tcyr` `single_stressor_is_not_chronic` |
 | `src/hpa.rs` `test_stress_response` | `tests/hpa.tcyr` `stress_response` |
 | `src/hpa.rs` `test_sustained_stress_graded_not_pinned` | `tests/hpa.tcyr` `sustained_stress_graded_not_pinned` |
+| `src/inflammation.rs` `test_default_low_inflammation` | `tests/inflammation.tcyr` `default_low_inflammation` |
+| `src/inflammation.rs` `test_infection_raises_cytokines` | `tests/inflammation.tcyr` `infection_raises_cytokines` |
+| `src/inflammation.rs` `test_inflammation_decays` | `tests/inflammation.tcyr` `inflammation_decays` |
+| `src/inflammation.rs` `test_resting_state_has_no_sickness` | `tests/inflammation.tcyr` `resting_state_has_no_sickness` |
+| `src/inflammation.rs` `test_serde_roundtrip` | `tests/inflammation.tcyr` `serde_roundtrip` |
+| `src/inflammation.rs` `test_time_course_hours_not_seconds` | `tests/inflammation.tcyr` `time_course_hours_not_seconds` |
+| `src/inflammation.rs` `test_tryptophan_depletion` | `tests/inflammation.tcyr` `tryptophan_depletion` |
 | `src/neurotransmitter.rs` `test_arousal_boundary_clamp` | `tests/neurotransmitter.tcyr` `arousal_boundary_clamp` |
 | `src/neurotransmitter.rs` `test_inhibition_ratio_zero_glutamate` | `tests/neurotransmitter.tcyr` `inhibition_ratio_zero_glutamate` |
 | `src/neurotransmitter.rs` `test_negative_dt_rejected` | `tests/neurotransmitter.tcyr` `negative_dt_rejected` |

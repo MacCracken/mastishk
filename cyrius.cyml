@@ -76,4 +76,10 @@ modules = [
     "src/chronobiology.cyr",
     "src/sleep_data.cyr",
     "src/sleep.cyr",
+    "src/inflammation_data.cyr",
+    "src/inflammation.cyr",
+    "src/gut_brain_data.cyr",
+    "src/gut_brain.cyr",
+    "src/autonomic_data.cyr",
+    "src/autonomic.cyr",
 ]

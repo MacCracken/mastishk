@@ -4698,9 +4698,354 @@ def sleep_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── inflammation, gut_brain, autonomic (M3 part 4) ──
+#
+# Three plain states: each a struct of f64 fields that serde reads with every field required, a Default literal, a
+# tick of correctly rounded `exp`s (MPFR) in the source's operation order, and a few readings. The helpers below are
+# shared by the three.
+
+IF_FIELDS = ["microglial_activation", "cytokine_level", "neuroinflammation", "sickness_behavior"]
+GB_FIELDS = ["gut_serotonin", "vagal_tone", "microbiome_diversity", "interoceptive_signal"]
+AU_FIELDS = ["sympathetic", "parasympathetic", "hrv"]
+PLAIN = {"inflammation": ("InflammationState", IF_FIELDS), "gut_brain": ("GutBrainState", GB_FIELDS),
+         "autonomic": ("AutonomicState", AU_FIELDS)}
+
+
+@functools.lru_cache(maxsize=None)
+def plain_default(module):
+    """<module>'s state Default literal, after checking the struct's fields (all f32) and that serde has no attribute
+    on it or its fields."""
+    ty, fields = PLAIN[module]
+    src = rs.module_src(module)
+    body = rs.block(src, rf"pub struct {ty}\b[^{{;]*\{{")
+    types = re.findall(r"^\s*pub \w+: (\w+),", body, re.M)
+    cont, attrs = struct_serde(module, ty)
+    if rs.struct_names(src, ty) != fields or types != ["f32"] * len(fields) or cont or any(a for _, a in attrs):
+        raise SystemExit(f"gen: {module}.rs's {ty} changed")
+    return tuple(float(rs.eval_const(t, {})) for _, t in rs.default_fields(src, ty, fields))
+
+
+def plain_with(module, **changes):
+    s = list(plain_default(module))
+    for name, x in changes.items():
+        s[PLAIN[module][1].index(name)] = x
+    return s
+
+
+def plain_json(module, s):
+    return "{" + ",".join(f'"{n}":{rs.json_f64(x)}' for n, x in zip(PLAIN[module][1], s)) + "}"
+
+
+def plain_value(module, s):
+    ty, fields = PLAIN[module]
+    return ("struct", ty, [(n, ("f64", x)) for n, x in zip(fields, s)])
+
+
+def serde_plain(module, v):
+    """serde's derive with every field required: by name from an object, or a sequence of exactly the field count."""
+    return serde_defaulted(v, [(n, serde_f64, MISSING) for n in PLAIN[module][1]], PLAIN[module][0])
+
+
+def plain_run(module, start, ops, tick, act=None, track=()):
+    """A scenario from `start`: ("tick", dt, n) n ticks; ("act", x) the module's action (infect); ("scan", dt, n) n
+    ticks tracking the largest value of each field in `track` and the tick that first reached it, from (0.0, 0) as the
+    Rust tests' folds start; ("set", k, x) field k set. Returns (input tokens, output tokens): the final state and each
+    scan's (peak, index) pairs, or the first refusal."""
+    ins = [f(x) for x in start]
+    s = list(start)
+    scans = []
+    for op in ops:
+        if op[0] == "act":
+            ins += [i(2), f(op[1])]
+            s = act(s, op[1])
+            continue
+        if op[0] == "set":
+            ins += [i(4), i(op[1]), f(op[2])]
+            s[op[1]] = op[2]
+            continue
+        ins += [i(1 if op[0] == "tick" else 3), f(op[1]), i(op[2])]
+        peaks = [[0.0, 0] for _ in track]
+        for t in range(op[2]):
+            s = tick(s, op[1])
+            if isinstance(s, str):
+                return ins, [g.err(s)]
+            for p, k in zip(peaks, track):
+                if s[k] > p[0]:
+                    p[0], p[1] = s[k], t
+        if op[0] == "scan":
+            for p in peaks:
+                scans += [f(p[0]), i(p[1])]
+    return ins, [f(x) for x in s] + scans
+
+
+def plain_rows(m, module, states, dts, tick, cls="C"):
+    """The rows every plain state gets: Default, tick over states × dts, to_json, Debug and from_json."""
+    ty = PLAIN[module][0]
+    m.row(f"{module}::{ty}::default", "A", [], [f(x) for x in plain_default(module)])
+    for s in states:
+        for dt in dts:
+            out = tick(s, dt)
+            m.row(f"{module}::{ty}::tick", cls, [f(x) for x in s] + [f(dt)],
+                  [g.err(out)] if isinstance(out, str) else [f(x) for x in out])
+    for s in states[:10]:
+        m.row(f"{module}::{ty}::to_json", "A", [f(x) for x in s], [g.s(plain_json(module, s))])
+        v = plain_value(module, s)
+        m.row(f"{module}::{ty}::debug", "A", [f(x) for x in s],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in plain_docs(module, states):
+        try:
+            outs = [f(x) for x in serde_plain(module, py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row(f"{module}::{ty}::from_json", "A", [g.sb(doc)], outs)
+
+
+def plain_docs(module, states):
+    """Documents of a plain state: 2.0's own, 1.x saves in f32 text, each field missing, sequences of n − 1 to n + 1,
+    an unknown field (ignored), serde's refusals."""
+    fields = PLAIN[module][1]
+    docs = [plain_json(module, s).encode() for s in states[:3]]
+    obj = json.loads(plain_json(module, states[0]))
+    for k in fields:
+        docs.append(json.dumps({a: b for a, b in obj.items() if a != k}, separators=(",", ":")).encode())
+    f32_text = {k: float(f"{x:.8g}") for k, x in zip(fields, [0.1, 0.33333334, 0.6666667, 0.016666668])}
+    docs.append(json.dumps(f32_text, separators=(",", ":")).encode())
+    seq = list(obj.values())
+    for n in (len(fields) - 1, len(fields), len(fields) + 1):
+        docs.append(json.dumps((seq + [0.0])[:n], separators=(",", ":")).encode())
+    full = plain_json(module, states[0])
+    first = f'"{fields[0]}":{rs.json_f64(states[0][0])}'
+    for new in (f'"{fields[0]}":null', f'"{fields[0]}":"0.5"', f'"{fields[0]}":true', f'"{fields[0]}":1e400',
+                first + "," + first, first + ',"extra":{"x":[1,2]}', f'"{fields[0]}":1', f'"{fields[0]}":-2.5e-3'):
+        docs.append(full.replace(first, new, 1).encode())
+    docs += [b"{}", b"[]", b"null", b'"x"', b"[[0.5]]"]
+    return docs
+
+
+def plain_data(module, prefix, extra=()):
+    """src/<module>_data.cyr: the state's field names and its Default's literal."""
+    ty, fields = PLAIN[module]
+    out = [f"# mastishk — {module} data: {ty}'s field names and default literal", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# The name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
+           f"# little-endian words. The values are {ty}::default()'s struct literal. D1: every f32 literal is the",
+           f"# nearest f64 of its decimal text. tests/golden/{module}.tsv pins every name and value.", ""]
+    out += cyr_names(f"_MSK_{prefix}_FIELDS", fields, f"Rust: {module}::{ty}'s fields")
+    out.append(f"# Rust: {ty}::default()'s literal")
+    for n, x in zip(fields, plain_default(module)):
+        out.append(f"const MSK_{prefix}_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+# inflammation.rs
+
+def if_k(name):
+    return module_consts("inflammation")[name]
+
+
+def if_infect(s, intensity):
+    s = list(s)
+    s[0] = rmin(s[0] + intensity * 0.4, 1.0)
+    return s
+
+
+def if_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    m, c, n, k = s
+    rest = if_k("RESTING_ACTIVATION")
+    c_alpha = 1.0 - hpa_exp(-dt / if_k("CYTOKINE_TAU"))
+    c = c + (m - c) * c_alpha
+    excess = rmax((c - rest) / (1.0 - rest), 0.0)
+    target = rmin(excess * if_k("NEURO_GAIN"), 1.0)
+    n = n + (target - n) * (1.0 - hpa_exp(-dt / if_k("NEURO_TAU")))
+    k = k + (n - k) * (1.0 - hpa_exp(-dt / if_k("SICKNESS_TAU")))
+    m = rest + (m - rest) * hpa_exp(-dt / if_k("MICROGLIA_TAU"))
+    return [rclamp(m, 0.0, 1.0), rclamp(c, 0.0, 1.0), rclamp(n, 0.0, 1.0), rclamp(k, 0.0, 1.0)]
+
+
+def if_tryptophan(neuro):
+    return rclamp(neuro * 0.6, 0.0, 1.0)
+
+
+PLAIN_DTS = [0.0, -0.0, 0.0005, 0.016, 1.0, 60.0, 600.0, 3600.0, 7200.0, 43200.0, 86400.0, 1e7, 1e30, MAX, SUB,
+             -1.0, -SUB, NAN, INF, -INF]
+
+
+def plain_states(module, rng, fixed):
+    """`fixed` plus 20 random states, each field in [0, 1)."""
+    n = len(PLAIN[module][1])
+    return [list(plain_default(module))] + fixed + [[rng.unit() for _ in range(n)] for _ in range(20)]
+
+
+def inflammation_rows():
+    """inflammation.rs (M3 part 4): InflammationState's Default, infect, tick (class C: four `exp`s by MPFR) and
+    tryptophan_depletion, the Rust tests' time courses as scenarios (class T), serde documents and Debug text."""
+    m = g.Module("inflammation")
+    rng = Rng(0x696E6631)  # "inf1"
+    w = lambda **c: plain_with("inflammation", **c)  # noqa: E731
+    states = plain_states("inflammation", rng, [
+        w(microglial_activation=0.45), w(microglial_activation=1.0, cytokine_level=0.8, neuroinflammation=0.6),
+        w(cytokine_level=0.05), w(cytokine_level=next_up(0.05)), w(cytokine_level=next_down(0.05)),
+        w(cytokine_level=0.55), w(cytokine_level=0.525), w(microglial_activation=NAN), w(cytokine_level=INF),
+        w(neuroinflammation=-0.5, sickness_behavior=2.0), w(microglial_activation=-0.0, cytokine_level=-0.0)])
+    plain_rows(m, "inflammation", states, PLAIN_DTS, if_tick)
+    for s in states[:12]:
+        for x in [0.0, -0.0, 0.8, 1.0, 0.5, 2.5, 3.0, -1.0, 1e300, INF, -INF, NAN, SUB]:
+            m.row("inflammation::InflammationState::infect", "B", [f(v) for v in s] + [f(x)],
+                  [f(v) for v in if_infect(s, x)])
+    for x in [0.0, -0.0, 0.8, 1.0, 1.5, 1.0 / 0.6, next_up(1.0 / 0.6), -1.0, 1e308, MAX, INF, NAN, SUB]:
+        m.row("inflammation::InflammationState::tryptophan_depletion", "B", [f(x)], [f(if_tryptophan(x))])
+    D = list(plain_default("inflammation"))
+    run = lambda start, ops: plain_run("inflammation", start, ops, if_tick, if_infect, (1, 3))  # noqa: E731
+    scenarios = [
+        (D, [("act", 0.8), ("tick", 60.0, 60)]),
+        (D, [("act", 1.0), ("scan", 60.0, 72 * 60)]),
+        (D, [("tick", 60.0, 48 * 60)]),
+        (D, [("set", 2, 0.8)]),
+        (D, [("act", 1.0), ("tick", 60.0, 6 * 60), ("tick", 60.0, 42 * 60)]),
+        (D, [("act", 1.0), ("scan", 1.0, 6 * 3600)]),
+        (D, [("act", 1.0), ("scan", 600.0, 36)]),
+        (D, [("act", 1.0), ("scan", 3600.0, 6)]),
+        (D, [("act", 1.0), ("tick", 21600.0, 1)]),
+        (D, [("act", 1.0), ("scan", 0.016, 225000)]),
+        (D, [("act", 0.5), ("tick", 3600.0, 4), ("act", 0.5), ("scan", 60.0, 24 * 60)]),
+        (D, [("act", 0.3), ("act", 0.3), ("act", 0.3), ("act", 0.3), ("scan", 300.0, 12 * 24)]),
+        (D, [("act", 1.0), ("tick", 60.0, 3), ("tick", -1.0, 1), ("tick", 60.0, 3)]),
+        (D, [("act", 1.0), ("tick", 60.0, 2), ("tick", NAN, 1)]),
+    ]
+    for start, ops in scenarios:
+        ins, outs = run(start, ops)
+        m.row("inflammation::InflammationState::run", "T", ins, outs)
+    return m
+
+
+def inflammation_data():
+    return plain_data("inflammation", "INFLAMMATION_STATE")
+
+
+# gut_brain.rs
+
+def gb_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    gs, vt, md, io = s
+    alpha = 1.0 - hpa_exp(-0.02 * dt)
+    target = 0.3 + md * 0.4
+    gs = gs + (target - gs) * alpha
+    vt = vt + (0.5 - vt) * (1.0 - hpa_exp(-0.01 * dt))
+    io = io + (gs * 0.5 - io) * alpha
+    return [rclamp(gs, 0.0, 1.0), rclamp(vt, 0.0, 1.0), md, io]
+
+
+def gut_brain_rows():
+    """gut_brain.rs (M3 part 4): GutBrainState's Default, tick (class C: two `exp`s by MPFR), the two modifiers
+    (class B), scenarios (class T), serde documents and Debug text."""
+    m = g.Module("gut_brain")
+    rng = Rng(0x67757431)  # "gut1"
+    w = lambda **c: plain_with("gut_brain", **c)  # noqa: E731
+    states = plain_states("gut_brain", rng, [
+        w(gut_serotonin=1.0, vagal_tone=0.0, microbiome_diversity=1.0, interoceptive_signal=1.0),
+        w(gut_serotonin=0.0, vagal_tone=1.0, microbiome_diversity=0.0, interoceptive_signal=0.0),
+        w(microbiome_diversity=2.0), w(microbiome_diversity=-1.0), w(interoceptive_signal=5.0),
+        w(gut_serotonin=NAN), w(vagal_tone=INF), w(microbiome_diversity=NAN), w(gut_serotonin=-0.0, vagal_tone=-0.0)])
+    plain_rows(m, "gut_brain", states, PLAIN_DTS, gb_tick)
+    for x in [0.0, -0.0, 0.5, 1.0, 0.3, 2.0, -1.0, 1e308, MAX, INF, -INF, NAN, SUB] + [rng.unit() for _ in range(20)]:
+        m.row("gut_brain::GutBrainState::central_serotonin_modifier", "B", [f(x)], [f(0.8 + x * 0.4)])
+        m.row("gut_brain::GutBrainState::vagal_stress_buffer", "B", [f(x)], [f(x * 0.3)])
+    D = list(plain_default("gut_brain"))
+    run = lambda start, ops: plain_run("gut_brain", start, ops, gb_tick, None, (0, 1, 3))  # noqa: E731
+    scenarios = [
+        (D, [("scan", 1.0, 600)]),
+        (D, [("set", 1, 1.0), ("set", 2, 0.9), ("scan", 0.016, 37500)]),
+        (D, [("set", 1, 1.0), ("set", 2, 0.9), ("scan", 1.0, 600)]),
+        (D, [("set", 1, 1.0), ("set", 2, 0.9), ("scan", 60.0, 10)]),
+        (D, [("set", 1, 1.0), ("set", 2, 0.9), ("tick", 600.0, 1)]),
+        (D, [("set", 0, 0.0), ("set", 3, 1.0), ("set", 2, 0.1), ("scan", 5.0, 720)]),
+        (D, [("set", 2, 1.0), ("tick", 3600.0, 24)]),
+        (D, [("tick", 1.0, 3), ("tick", -1.0, 1), ("tick", 1.0, 3)]),
+        (D, [("tick", 1.0, 2), ("tick", INF, 1)]),
+    ]
+    for start, ops in scenarios:
+        ins, outs = run(start, ops)
+        m.row("gut_brain::GutBrainState::run", "T", ins, outs)
+    return m
+
+
+def gut_brain_data():
+    return plain_data("gut_brain", "GUT_BRAIN_STATE")
+
+
+# autonomic.rs
+
+def au_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    sy, pa, _ = s
+    alpha = 1.0 - hpa_exp(-0.08 * dt)
+    st = rmax(0.3 - pa * 0.2, 0.05)
+    pt = rmax(0.5 - sy * 0.3, 0.05)
+    sy = sy + (st - sy) * alpha
+    pa = pa + (pt - pa) * alpha
+    sy = rclamp(sy, 0.0, 1.0)
+    pa = rclamp(pa, 0.0, 1.0)
+    return [sy, pa, rclamp(pa * 0.7 + (1.0 - sy) * 0.3, 0.0, 1.0)]
+
+
+def au_balance(sy, pa):
+    total = sy + pa
+    return pa / total if total > rs.GUARD_EPSILON else 0.5
+
+
+def autonomic_rows():
+    """autonomic.rs (M3 part 4): AutonomicState's Default, tick (class C: one `exp` by MPFR), balance with its
+    `f32::EPSILON` guard ±1 ulp (class B), scenarios (class T), serde documents and Debug text."""
+    m = g.Module("autonomic")
+    rng = Rng(0x61757431)  # "aut1"
+    w = lambda **c: plain_with("autonomic", **c)  # noqa: E731
+    states = plain_states("autonomic", rng, [
+        w(sympathetic=0.9, parasympathetic=0.1), w(sympathetic=0.0, parasympathetic=0.0), w(parasympathetic=1.0),
+        w(sympathetic=1.0, parasympathetic=1.0), w(parasympathetic=1.25), w(sympathetic=1.5), w(sympathetic=NAN),
+        w(parasympathetic=INF), w(hrv=NAN), w(sympathetic=-0.0, parasympathetic=-0.0)])
+    plain_rows(m, "autonomic", states, PLAIN_DTS, au_tick)
+    E = rs.GUARD_EPSILON
+    pairs = [(0.3, 0.5), (0.9, 0.1), (0.0, 0.0), (-0.0, 0.0), (0.0, E), (0.0, next_up(E)), (0.0, next_down(E)),
+             (E, 0.0), (next_up(E), 0.0), (E / 2.0, E / 2.0), (next_up(E / 2.0), E / 2.0), (-1.0, 2.0), (1.0, -1.0),
+             (0.5, NAN), (NAN, 0.5), (INF, 0.5), (0.5, INF), (INF, INF), (MAX, MAX), (SUB, SUB), (1.0, 0.0)]
+    pairs += [(rng.unit(), rng.unit()) for _ in range(40)]
+    for sy, pa in pairs:
+        m.row("autonomic::AutonomicState::balance", "B", [f(sy), f(pa)], [f(au_balance(sy, pa))])
+    D = list(plain_default("autonomic"))
+    run = lambda start, ops: plain_run("autonomic", start, ops, au_tick, None, (0, 1, 2))  # noqa: E731
+    scenarios = [
+        (w(sympathetic=0.9, parasympathetic=0.1), [("tick", 0.0, 1)]),
+        (D, [("scan", 1.0, 120)]),
+        (D, [("set", 0, 1.0), ("set", 1, 0.0), ("scan", 0.016, 7500)]),
+        (D, [("set", 0, 1.0), ("set", 1, 0.0), ("scan", 1.0, 120)]),
+        (D, [("set", 0, 1.0), ("set", 1, 0.0), ("scan", 10.0, 12)]),
+        (D, [("set", 0, 1.0), ("set", 1, 0.0), ("tick", 120.0, 1)]),
+        (D, [("set", 0, 0.0), ("set", 1, 1.0), ("scan", 0.5, 240)]),
+        (D, [("tick", 1.0, 3), ("tick", -1.0, 1), ("tick", 1.0, 3)]),
+        (D, [("tick", 1.0, 2), ("tick", NAN, 1)]),
+    ]
+    for start, ops in scenarios:
+        ins, outs = run(start, ops)
+        m.row("autonomic::AutonomicState::run", "T", ins, outs)
+    return m
+
+
+def autonomic_data():
+    return plain_data("autonomic", "AUTONOMIC_STATE")
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
-           ("chronobiology", chronobiology_rows), ("sleep", sleep_rows)]
+           ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
+           ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows)]
 
 
 def outputs():
@@ -4716,6 +5061,9 @@ def outputs():
     out["src/hpa_data.cyr"] = hpa_data()
     out["src/chronobiology_data.cyr"] = chronobiology_data()
     out["src/sleep_data.cyr"] = sleep_data()
+    out["src/inflammation_data.cyr"] = inflammation_data()
+    out["src/gut_brain_data.cyr"] = gut_brain_data()
+    out["src/autonomic_data.cyr"] = autonomic_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

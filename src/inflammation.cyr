@@ -1,0 +1,165 @@
+# inflammation.cyr — neuroinflammation: microglial activation, cytokines and sickness behaviour (Rust 1.3.0's
+# `inflammation.rs`, M3 part 4).
+#
+# The neuroimmune interface: infection or stress activates microglia, which release pro-inflammatory cytokines (IL-1β,
+# IL-6 and TNF-α simplified to one value). Cytokines drive sickness behaviour (fatigue, anhedonia) and deplete
+# tryptophan through the IDO enzyme, which reduces serotonin synthesis.
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). The
+# tick is transcribed in the source's operation order. The time constants are src/constants.cyr's; the field names and
+# the Default's literal come from src/inflammation_data.cyr, generated from the source.
+
+# Neuroinflammation and microglial activation: microglial activation (0.0–1.0, resting → activated by stress or
+# infection), the pro-inflammatory cytokine level (0.0–1.0), overall neuroinflammation (0.0–1.0) and the intensity of
+# sickness behaviour (0.0–1.0: fatigue, anhedonia, social withdrawal).
+struct MskInflammationState {
+    microglial_activation: f64;
+    cytokine_level: f64;
+    neuroinflammation: f64;
+    sickness_behavior: f64;
+}
+
+#assert sizeof(MskInflammationState) == 32, "MskInflammationState: four f64s";
+
+# Fills *out with Rust's InflammationState::default() (src/inflammation_data.cyr): surveillant microglia and basal
+# cytokines at 0.05, no neuroinflammation, no sickness.
+fn msk_inflammation_state_default(out: *MskInflammationState) {
+    out.microglial_activation = MSK_INFLAMMATION_STATE_DEFAULT_MICROGLIAL_ACTIVATION;
+    out.cytokine_level = MSK_INFLAMMATION_STATE_DEFAULT_CYTOKINE_LEVEL;
+    out.neuroinflammation = MSK_INFLAMMATION_STATE_DEFAULT_NEUROINFLAMMATION;
+    out.sickness_behavior = MSK_INFLAMMATION_STATE_DEFAULT_SICKNESS_BEHAVIOR;
+    return 0;
+}
+
+# Applies an infection or injury signal (0.0–1.0): microglial activation rises at once by 0.4 · intensity, to at most
+# 1.0 (a NaN sum gives 1.0, as Rust's `min` does); cytokines, neuroinflammation and sickness follow over hours
+# (Dantzer et al. 2008). Mirrors `InflammationState::infect`, and its DEBUG event.
+fn msk_inflammation_state_infect(p: *MskInflammationState, intensity: f64) {
+    var rise: f64 = intensity * 0.4;
+    var m: f64 = p.microglial_activation + rise;
+    var c: f64 = _msk_min(m, 1.0);
+    p.microglial_activation = c;
+    if (_msk_debug_on() == 1) {
+        _msk_debug_f1("mastishk::inflammation", "infection/injury signal", "intensity", intensity);
+    }
+    return 0;
+}
+
+# Ticks the inflammation dynamics by dt seconds: microglia drive cytokines (τ 1 h); cytokines above basal drive
+# neuroinflammation (τ 2 h, gain 2), which drives sickness behaviour (τ 2 h); microglia return to their surveillant
+# 0.05 over ~12 h; each field is clamped to 0.0–1.0. A resting state has no neuroinflammation and no sickness. Ok(0),
+# or Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `InflammationState::tick`, and its TRACE event.
+#must_use
+fn msk_inflammation_state_tick(p: *MskInflammationState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var nd: f64 = -dt;
+    var rest: f64 = MSK_INFLAMMATION_RESTING_ACTIVATION;
+    # Microglia drive cytokines.
+    var qc: f64 = nd / _MSK_INFLAMMATION_CYTOKINE_TAU;
+    var ec: f64 = _msk_km_cr_exp(qc);
+    var c_alpha: f64 = 1.0 - ec;
+    var dc: f64 = p.microglial_activation - p.cytokine_level;
+    var ic: f64 = dc * c_alpha;
+    var c: f64 = p.cytokine_level + ic;
+    p.cytokine_level = c;
+    # Cytokines above basal drive neuroinflammation.
+    var above: f64 = c - rest;
+    var span: f64 = 1.0 - rest;
+    var ratio: f64 = above / span;
+    var excess: f64 = _msk_max(ratio, 0.0);
+    var gained: f64 = excess * _MSK_INFLAMMATION_NEURO_GAIN;
+    var target: f64 = _msk_min(gained, 1.0);
+    var qn: f64 = nd / _MSK_INFLAMMATION_NEURO_TAU;
+    var en: f64 = _msk_km_cr_exp(qn);
+    var n_alpha: f64 = 1.0 - en;
+    var dn: f64 = target - p.neuroinflammation;
+    var inn: f64 = dn * n_alpha;
+    var n: f64 = p.neuroinflammation + inn;
+    p.neuroinflammation = n;
+    # Sickness behaviour follows neuroinflammation.
+    var qs: f64 = nd / _MSK_INFLAMMATION_SICKNESS_TAU;
+    var es: f64 = _msk_km_cr_exp(qs);
+    var s_alpha: f64 = 1.0 - es;
+    var ds: f64 = n - p.sickness_behavior;
+    var isk: f64 = ds * s_alpha;
+    var sk: f64 = p.sickness_behavior + isk;
+    p.sickness_behavior = sk;
+    # Microglia return toward their surveillant state.
+    var qm: f64 = nd / _MSK_INFLAMMATION_MICROGLIA_TAU;
+    var em: f64 = _msk_km_cr_exp(qm);
+    var dm: f64 = p.microglial_activation - rest;
+    var km: f64 = dm * em;
+    var m: f64 = rest + km;
+    p.microglial_activation = m;
+    var m1: f64 = _msk_clamp(p.microglial_activation, 0.0, 1.0);
+    p.microglial_activation = m1;
+    var c1: f64 = _msk_clamp(p.cytokine_level, 0.0, 1.0);
+    p.cytokine_level = c1;
+    var n1: f64 = _msk_clamp(p.neuroinflammation, 0.0, 1.0);
+    p.neuroinflammation = n1;
+    var s1: f64 = _msk_clamp(p.sickness_behavior, 0.0, 1.0);
+    p.sickness_behavior = s1;
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f1("mastishk::inflammation", "inflammation tick", "cytokines", c1);
+    }
+    return Ok(0);
+}
+
+# The tryptophan depletion factor (0.0–1.0): clamp(neuroinflammation · 0.6, 0, 1). High inflammation depletes
+# tryptophan through the IDO enzyme, leaving less substrate for serotonin synthesis. Mirrors
+# `InflammationState::tryptophan_depletion`.
+#must_use
+#pure
+fn msk_inflammation_state_tryptophan_depletion(p: *MskInflammationState): f64 {
+    var x: f64 = p.neuroinflammation * 0.6;
+    var r: f64 = _msk_clamp(x, 0.0, 1.0);
+    return r;
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends InflammationState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_inflammation_state_to_json_a(a, sb, p: *MskInflammationState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 4, &_MSK_INFLAMMATION_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_inflammation_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_inflammation_state_to_json(sb, p: *MskInflammationState): Result {
+    return msk_inflammation_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an InflammationState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
+# the 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_inflammation_state_from_json_a(a, buf, n, out: *MskInflammationState): Result {
+    var w[32];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 4, &_MSK_INFLAMMATION_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "InflammationState", 17));
+    }
+    memcpy(out, &w, 32);
+    return Ok(0);
+}
+
+# msk_inflammation_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_inflammation_state_from_json(buf, n, out: *MskInflammationState): Result {
+    return msk_inflammation_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends InflammationState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_inflammation_state_debug(a, sb, alt, p: *MskInflammationState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "InflammationState", p, 4, &_MSK_INFLAMMATION_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}

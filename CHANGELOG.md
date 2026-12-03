@@ -89,6 +89,30 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **inflammation, gut_brain and autonomic** (M3 part 4), which closes M3:
+  - `src/inflammation.cyr`: `MskInflammationState` with `default`, `infect`, `tick` and `tryptophan_depletion`. The
+    tick runs microglia → cytokines (τ 1 h) → neuroinflammation (τ 2 h) → sickness (τ 2 h), then the microglia's
+    return to rest (τ 12 h), in the source's order, with four correctly rounded `exp`s;
+  - `src/gut_brain.cyr`: `MskGutBrainState` with `default`, `tick`, `central_serotonin_modifier` and
+    `vagal_stress_buffer`;
+  - `src/autonomic.cyr`: `MskAutonomicState` with `default`, `tick` (reciprocal inhibition, then HRV) and `balance`,
+    whose `f32::EPSILON` guard is 2⁻²³ (ADR 002 row 6);
+  - serde codecs (every field required, or the exact sequence form) and Debug for each, and the four events.
+
+  Each state's field names and Default are generated into `src/<module>_data.cyr`.
+- **The rows** — 2,322 golden rows, all ok: inflammation 868, gut_brain 720, autonomic 734. Each tick is class C at
+  0 ulp. `balance`'s guard is tested at f32::EPSILON ±1 ulp.
+  - **Scenarios (class T):** every Rust test's run, among them the 72 h time course: the cytokine peak at 2.7 h, the
+    sickness peak at 8.15 h, resolved by 72 h. Also the first 6 h of an infection at steps from 1 s to one 6 h step,
+    and the gut-brain and autonomic relaxations from 60 fps up.
+  - **Model check:** every Rust test's assertion held on the Python model before the port existed.
+- **Tests** — `tests/inflammation.tcyr` (44 assertions), `tests/gut_brain.tcyr` (25) and `tests/autonomic.tcyr`
+  (24): the 13 Rust tests, plus refused `dt` with the state untouched, the NaN semantics, 1.x saves and sequence
+  forms, refused allocations, and the events' text.
+- **Benchmarks** (no Rust twins), medians of three runs: an InflammationState tick at 1 min, 248 ns (four `exp`s);
+  a GutBrainState tick at 60 fps, 127 ns (two); an AutonomicState tick at 60 fps, 90 ns (one).
+- **Tooling:** `gen.py` models a plain f64 state once (its Default, codecs, documents, scenarios and data file), shared
+  by the three modules.
 - **sleep** (M3 part 3) — `src/sleep.cyr`, the port of `sleep.rs`:
   - `MskSleepStage` (Wake, NREM1–3, REM) with its name, serde codecs and Debug;
   - `MskSleepState` with `default`, `sleep_pressure`, `is_asleep`, `recovery_multiplier`, `consolidation_rate`,

@@ -1,0 +1,187 @@
+# mastishk — src/autonomic.cyr: Rust 1.3.0's autonomic tests, ported (M3 part 4)
+# Stdlib auto-included via cyrius.cyml
+#
+# autonomic.rs's 3 tests, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23).
+# tests/golden/autonomic.tsv holds every function's exact values, `balance`'s guard ±1 ulp and scenarios as class T
+# rows; here also what no row reaches: the guard's fallback, refused dt with the state untouched, bit-exact round
+# trips, the sequence form, a refused allocation, and the event's text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/autonomic_data.cyr"
+include "src/autonomic.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# rust src/autonomic.rs: test_default_parasympathetic_dominant
+fn default_parasympathetic_dominant() {
+    test_group("autonomic: test_default_parasympathetic_dominant");
+    var s: MskAutonomicState;
+    msk_autonomic_state_default(&s);
+    var b: f64 = msk_autonomic_state_balance(&s);
+    assert_eq(b > 0.5, 1, "balance above 0.5");
+    assert_eq(b == 0.625, 1, "0.5 / 0.8");
+    return 0;
+}
+
+# rust src/autonomic.rs: test_hrv_reflects_balance
+fn hrv_reflects_balance() {
+    test_group("autonomic: test_hrv_reflects_balance");
+    var s: MskAutonomicState;
+    msk_autonomic_state_default(&s);
+    s.sympathetic = 0.9;
+    s.parasympathetic = 0.1;
+    var t, v = msk_autonomic_state_tick(&s, 0.0);
+    assert_eq(is_err_result(t), 0, "tick(0) Ok");
+    assert_eq(s.hrv < 0.4, 1, "HRV low under sympathetic dominance");
+    assert_eq(s.sympathetic == 0.9 && s.parasympathetic == 0.1, 1, "a zero step moves neither branch");
+    return 0;
+}
+
+# rust src/autonomic.rs: test_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("autonomic: test_serde_roundtrip");
+    var s: MskAutonomicState;
+    msk_autonomic_state_default(&s);
+    var t0, v0 = msk_autonomic_state_tick(&s, 2.5);
+    var sb = str_builder_new();
+    var t, v = msk_autonomic_state_to_json(sb, &s);
+    assert_eq(is_err_result(t), 0, "to_json Ok");
+    var s2: MskAutonomicState;
+    var t2, v2 = msk_autonomic_state_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(near(s2.sympathetic, s.sympathetic), 1, "sympathetic");
+    assert_eq(same_words(&s, &s2, 3), 1, "bit for bit");
+    return 0;
+}
+
+# balance's guard: 0.5 when the total is at or below f32::EPSILON (2^-23) or NaN, the ratio just above it; a refused
+# dt leaves the state untouched; the sequence form takes exactly 3 entries.
+fn edges() {
+    test_group("autonomic: the balance guard, refused dt, sequences");
+    var s: MskAutonomicState;
+    msk_autonomic_state_default(&s);
+    s.sympathetic = 0.0;
+    s.parasympathetic = _MSK_GUARD_EPSILON;
+    var b0: f64 = msk_autonomic_state_balance(&s);
+    assert_eq(b0 == 0.5, 1, "a total of f32::EPSILON: 0.5");
+    var up: f64 = 0x3E80000000000001;
+    s.parasympathetic = up;
+    var b1: f64 = msk_autonomic_state_balance(&s);
+    assert_eq(b1 == 1.0, 1, "one ulp above: the ratio");
+    var nan: f64 = 0x7FF8000000000000;
+    s.sympathetic = nan;
+    var b2: f64 = msk_autonomic_state_balance(&s);
+    assert_eq(b2 == 0.5, 1, "a NaN total: 0.5");
+    msk_autonomic_state_default(&s);
+    var before: MskAutonomicState;
+    memcpy(&before, &s, 24);
+    var t, v = msk_autonomic_state_tick(&s, -2.0);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    var t2, v2 = msk_autonomic_state_tick(&s, nan);
+    assert_eq(v2, MSK_ERR_NON_FINITE_TIME_DELTA, "NonFiniteTimeDelta");
+    assert_eq(same_words(&s, &before, 3), 1, "a refused tick leaves the state untouched");
+    var seq = "[0.3,0.5,0.6]";
+    var t3, v3 = msk_autonomic_state_from_json(seq, strlen(seq), &s);
+    assert_eq(is_err_result(t3), 0, "three entries read");
+    var seq2 = "[0.3,0.5]";
+    var t4, v4 = msk_autonomic_state_from_json(seq2, strlen(seq2), &s);
+    assert_eq(v4, MSK_ERR_DESERIALIZE, "two are refused");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: both writers return
+# Err(MSK_ERR_OUT_OF_MEMORY), never exit, and never write past the buffer.
+fn refused_growth() {
+    test_group("autonomic: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var s: MskAutonomicState;
+    msk_autonomic_state_default(&s);
+    var t, v = msk_autonomic_state_to_json_a(a, sb, &s);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "to_json");
+    var t2, v2 = msk_autonomic_state_debug(a, sb, 1, &s);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's one event, at TRACE: the tick's (both branches and HRV after the step); none at INFO.
+fn events() {
+    test_group("autonomic: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var s: MskAutonomicState;
+    msk_autonomic_state_default(&s);
+    var t, v = msk_autonomic_state_tick(&s, 0.0);
+    assert_eq(_ev_is("mastishk::autonomic: autonomic tick sym=0.3 para=0.5 hrv=0.5599999999999999"), 1, "tick");
+    var before = _ev_count;
+    var t2, v2 = msk_autonomic_state_tick(&s, -1.0);
+    assert_eq(_ev_count, before + 1, "a refused dt emits one event");
+    assert_eq(_ev_is("negative time delta: -1"), 1, "the refusal's (ADR 002 row 2), not the tick's");
+    _msk_log_apply(LOG_INFO);
+    var before2 = _ev_count;
+    var t3, v3 = msk_autonomic_state_tick(&s, 1.0);
+    assert_eq(_ev_count, before2, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the autonomic suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    default_parasympathetic_dominant();
+    hrv_reflects_balance();
+    serde_roundtrip();
+    edges();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

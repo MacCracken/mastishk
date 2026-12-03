@@ -1,0 +1,283 @@
+# mastishk — src/inflammation.cyr: Rust 1.3.0's inflammation tests, ported (M3 part 4)
+# Stdlib auto-included via cyrius.cyml
+#
+# inflammation.rs's 7 tests, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23; the
+# tests' 1-minute step `60.0` s). tests/golden/inflammation.tsv holds every function's exact values and the tests' time
+# courses as class T rows; here also what no row reaches: refused dt with the state untouched, `infect`'s NaN, bit-exact
+# round trips, a 1.x save in f32 text, a refused allocation, and the two events' text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/inflammation_data.cyr"
+include "src/inflammation.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# n ticks of 60 s; the number refused.
+fn minutes(s: *MskInflammationState, n) {
+    var bad = 0;
+    var k = 0;
+    while (k < n) {
+        var t, v = msk_inflammation_state_tick(s, 60.0);
+        bad = bad + is_err_result(t);
+        k = k + 1;
+    }
+    return bad;
+}
+
+# rust src/inflammation.rs: test_default_low_inflammation
+fn default_low_inflammation() {
+    test_group("inflammation: test_default_low_inflammation");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    assert_eq(s.neuroinflammation < 0.01, 1, "neuroinflammation low");
+    assert_eq(s.sickness_behavior < 0.01, 1, "sickness low");
+    assert_eq(s.microglial_activation == MSK_INFLAMMATION_RESTING_ACTIVATION, 1, "microglia surveillant");
+    return 0;
+}
+
+# rust src/inflammation.rs: test_infection_raises_cytokines
+fn infection_raises_cytokines() {
+    test_group("inflammation: test_infection_raises_cytokines");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    msk_inflammation_state_infect(&s, 0.8);
+    assert_eq(minutes(&s, 60), 0, "an hour of ticks");
+    assert_eq(s.cytokine_level > 0.15, 1, "cytokines raised");
+    assert_eq(s.sickness_behavior > 0.0, 1, "sickness begun");
+    return 0;
+}
+
+# rust src/inflammation.rs: test_time_course_hours_not_seconds
+fn time_course_hours_not_seconds() {
+    test_group("inflammation: test_time_course_hours_not_seconds");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    msk_inflammation_state_infect(&s, 1.0);
+    var cyt_peak: f64 = 0.0;
+    var cyt_t = 0;
+    var sick_peak: f64 = 0.0;
+    var sick_t = 0;
+    var minute = 0;
+    while (minute < 72 * 60) {
+        var t, v = msk_inflammation_state_tick(&s, 60.0);
+        if (s.cytokine_level > cyt_peak) {
+            cyt_peak = s.cytokine_level;
+            cyt_t = minute;
+        }
+        if (s.sickness_behavior > sick_peak) {
+            sick_peak = s.sickness_behavior;
+            sick_t = minute;
+        }
+        minute = minute + 1;
+    }
+    var ct: f64 = f64_from(cyt_t);
+    var cyt_h: f64 = ct / 60.0;
+    var st: f64 = f64_from(sick_t);
+    var sick_h: f64 = st / 60.0;
+    assert_eq(cyt_h >= 1.5 && cyt_h <= 4.0, 1, "cytokine peak 1.5–4 h");
+    assert_eq(sick_h >= 4.0 && sick_h <= 12.0, 1, "sickness peak 4–12 h");
+    assert_eq(sick_peak > 0.4, 1, "sickness peak above 0.4");
+    assert_eq(s.sickness_behavior < 0.02, 1, "resolved within three days");
+    assert_eq(cyt_t, 162, "the cytokine peak at minute 162 (2.7 h)");
+    assert_eq(sick_t, 489, "the sickness peak at minute 489 (8.15 h)");
+    return 0;
+}
+
+# rust src/inflammation.rs: test_resting_state_has_no_sickness
+fn resting_state_has_no_sickness() {
+    test_group("inflammation: test_resting_state_has_no_sickness");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    assert_eq(minutes(&s, 48 * 60), 0, "48 h of ticks");
+    assert_eq(s.neuroinflammation < 0.0001 && s.sickness_behavior < 0.0001, 1, "no neuroinflammation or sickness");
+    var d: f64 = s.microglial_activation - MSK_INFLAMMATION_RESTING_ACTIVATION;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < 0.0001, 1, "microglia at rest");
+    return 0;
+}
+
+# rust src/inflammation.rs: test_tryptophan_depletion
+fn tryptophan_depletion() {
+    test_group("inflammation: test_tryptophan_depletion");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    var d0: f64 = msk_inflammation_state_tryptophan_depletion(&s);
+    assert_eq(d0 < 0.01, 1, "none at rest");
+    s.neuroinflammation = 0.8;
+    var d1: f64 = msk_inflammation_state_tryptophan_depletion(&s);
+    assert_eq(d1 > 0.3, 1, "depleted under inflammation");
+    s.neuroinflammation = 2.0;
+    var d2: f64 = msk_inflammation_state_tryptophan_depletion(&s);
+    assert_eq(d2 == 1.0, 1, "clamped at 1.0");
+    return 0;
+}
+
+# rust src/inflammation.rs: test_inflammation_decays
+fn inflammation_decays() {
+    test_group("inflammation: test_inflammation_decays");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    msk_inflammation_state_infect(&s, 1.0);
+    assert_eq(minutes(&s, 6 * 60), 0, "6 h");
+    assert_eq(s.microglial_activation > 0.25, 1, "microglia still activated");
+    assert_eq(minutes(&s, 42 * 60), 0, "42 h more");
+    assert_eq(s.microglial_activation < 0.1, 1, "settled");
+    return 0;
+}
+
+# rust src/inflammation.rs: test_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("inflammation: test_serde_roundtrip");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    msk_inflammation_state_infect(&s, 0.7);
+    var t0 = minutes(&s, 90);
+    var sb = str_builder_new();
+    var t, v = msk_inflammation_state_to_json(sb, &s);
+    assert_eq(is_err_result(t), 0, "to_json Ok");
+    var s2: MskInflammationState;
+    var t2, v2 = msk_inflammation_state_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(near(s2.microglial_activation, s.microglial_activation), 1, "microglial_activation");
+    assert_eq(same_words(&s, &s2, 4), 1, "bit for bit");
+    return 0;
+}
+
+# A refused dt leaves the state untouched; `infect` follows Rust's `min` (a NaN sum gives 1.0); a 1.x save in f32 text
+# reads as the nearest f64 of each text; the sequence form takes exactly 4 entries.
+fn edges() {
+    test_group("inflammation: refused dt, infect's NaN, 1.x saves");
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    msk_inflammation_state_infect(&s, 0.5);
+    var before: MskInflammationState;
+    memcpy(&before, &s, 32);
+    var t, v = msk_inflammation_state_tick(&s, -1.0);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    var nan: f64 = 0x7FF8000000000000;
+    var t2, v2 = msk_inflammation_state_tick(&s, nan);
+    assert_eq(v2, MSK_ERR_NON_FINITE_TIME_DELTA, "NonFiniteTimeDelta");
+    assert_eq(same_words(&s, &before, 4), 1, "a refused tick leaves the state untouched");
+    msk_inflammation_state_infect(&s, nan);
+    assert_eq(s.microglial_activation == 1.0, 1, "a NaN intensity gives 1.0");
+    msk_inflammation_state_infect(&s, -3.0);
+    assert_eq(s.microglial_activation < 0.0, 1, "a negative intensity lowers it (clamped at the next tick)");
+    var t3, v3 = msk_inflammation_state_tick(&s, 0.0);
+    assert_eq(s.microglial_activation == 0.0, 1, "the tick clamps it");
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"microglial_activation\":0.1,\"cytokine_level\":0.33333334,");
+    str_builder_add_cstr(sb, "\"neuroinflammation\":0.6666667,\"sickness_behavior\":0.016666668}");
+    var t4, v4 = msk_inflammation_state_from_json(load64(sb), load64(sb + 8), &s);
+    assert_eq(is_err_result(t4), 0, "a 1.x save reads");
+    assert_eq(s.cytokine_level == 0.33333334, 1, "as the nearest f64 of its text");
+    memcpy(&before, &s, 32);
+    var seq = "[0.1,0.2,0.3]";
+    var t5, v5 = msk_inflammation_state_from_json(seq, strlen(seq), &s);
+    assert_eq(v5, MSK_ERR_DESERIALIZE, "three entries are refused");
+    assert_eq(same_words(&s, &before, 4), 1, "and *out is untouched");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: both writers return
+# Err(MSK_ERR_OUT_OF_MEMORY), never exit, and never write past the buffer.
+fn refused_growth() {
+    test_group("inflammation: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    var t, v = msk_inflammation_state_to_json_a(a, sb, &s);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "to_json");
+    var t2, v2 = msk_inflammation_state_debug(a, sb, 1, &s);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's two events, at TRACE: infect's DEBUG and the tick's TRACE (the cytokine level after the step); none at INFO.
+fn events() {
+    test_group("inflammation: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var s: MskInflammationState;
+    msk_inflammation_state_default(&s);
+    msk_inflammation_state_infect(&s, 0.8);
+    assert_eq(_ev_is("mastishk::inflammation: infection/injury signal intensity=0.8"), 1, "infect");
+    var t, v = msk_inflammation_state_tick(&s, 60.0);
+    assert_eq(_ev_is("mastishk::inflammation: inflammation tick cytokines=0.05528913477708241"), 1, "tick");
+    var before = _ev_count;
+    var t2, v2 = msk_inflammation_state_tick(&s, -1.0);
+    assert_eq(_ev_count, before + 1, "a refused dt emits one event");
+    assert_eq(_ev_is("negative time delta: -1"), 1, "the refusal's (ADR 002 row 2), not the tick's");
+    _msk_log_apply(LOG_INFO);
+    var before2 = _ev_count;
+    msk_inflammation_state_infect(&s, 0.1);
+    var t3, v3 = msk_inflammation_state_tick(&s, 60.0);
+    assert_eq(_ev_count, before2, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the inflammation suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    default_low_inflammation();
+    infection_raises_cytokines();
+    time_course_hours_not_seconds();
+    resting_state_has_no_sickness();
+    tryptophan_depletion();
+    inflammation_decays();
+    serde_roundtrip();
+    edges();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

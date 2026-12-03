@@ -8,8 +8,8 @@
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
-# and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState. Each type's codec joins with its module,
-# set_inputs with its.
+# and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState; part 4, InflammationState, GutBrainState
+# and AutonomicState. Each type's codec joins with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -34,6 +34,12 @@ include "src/chronobiology_data.cyr"
 include "src/chronobiology.cyr"
 include "src/sleep_data.cyr"
 include "src/sleep.cyr"
+include "src/inflammation_data.cyr"
+include "src/inflammation.cyr"
+include "src/gut_brain_data.cyr"
+include "src/gut_brain.cyr"
+include "src/autonomic_data.cyr"
+include "src/autonomic.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -57,6 +63,7 @@ var _fz_profile_doc = 0;
 var _fz_hpa = 0;
 var _fz_circadian = 0;
 var _fz_sleep = 0;
+var _fz_body = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -344,6 +351,23 @@ fn fuzz_hpa(v) {
     if (_msk_jr_unit(v, &_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, &kw) == 1) {
         if (load64(&kw) < 0 || load64(&kw) >= MSK_SLEEP_STAGE_COUNT) { _fz_bad = _fz_bad + 1; }
     }
+    fuzz_body(v);
+    return 0;
+}
+
+# The inflammation, gut_brain and autonomic readers on one parsed input: an accepted state holds finite f64s only.
+fn fuzz_body(v) {
+    var bw[32];
+    var nb = 0;
+    if (_msk_jr_f64_fields(v, &bw, 4, &_MSK_INFLAMMATION_STATE_FIELDS) == 1) { nb = 4; }
+    if (_msk_jr_f64_fields(v, &bw, 4, &_MSK_GUT_BRAIN_STATE_FIELDS) == 1) { nb = 4; }
+    if (_msk_jr_f64_fields(v, &bw, 3, &_MSK_AUTONOMIC_STATE_FIELDS) == 1) { nb = 3; }
+    if (nb > 0) { _fz_body = _fz_body + 1; }
+    var j = 0;
+    while (j < nb) {
+        if (fz_finite(load64(&bw + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+        j = j + 1;
+    }
     return 0;
 }
 
@@ -353,7 +377,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 40);
+    var seeds = alloc(8 * 43);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -459,6 +483,16 @@ fn main() {
     str_builder_putc(ssb2, 0);
     store64(seeds + 304, load64(ssb2));
     store64(seeds + 312, "[\"Nrem2\",0.62,0.0,0.1,1.5,4294967295,true]");
+    var ist: MskInflammationState;
+    msk_inflammation_state_default(&ist);
+    msk_inflammation_state_infect(&ist, 0.6);
+    var isb = str_builder_new();
+    var tis, vis = msk_inflammation_state_to_json(isb, &ist);
+    str_builder_putc(isb, 0);
+    store64(seeds + 320, load64(isb));
+    var gbs = "{\"gut_serotonin\":0.5,\"vagal_tone\":0.5,\"microbiome_diversity\":0.6,\"interoceptive_signal\":0.3}";
+    store64(seeds + 328, gbs);
+    store64(seeds + 336, "{\"sympathetic\":0.3,\"parasympathetic\":0.5,\"hrv\":0.6}");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -470,7 +504,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(40)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(43)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -506,6 +540,8 @@ fn main() {
     fmt_int(_fz_circadian);
     print(", as a SleepState: ", 19);
     fmt_int(_fz_sleep);
+    print(", as an inflammation, gut-brain or autonomic state: ", 52);
+    fmt_int(_fz_body);
     println(")");
     return 0;
 }
