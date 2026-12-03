@@ -1456,7 +1456,9 @@ def packed_names(names):
 
 def cyr_names(var, names, what):
     words = packed_names(names)
-    out = [f"# {what}: {len(names)} names, NUL-separated (`{names[0]}\\0{names[1]}\\0…`), packed 8 bytes a word."]
+    shown = "\\0".join(names[:2]) + ("\\0…" if len(names) > 2 else "\\0")
+    count = f"{len(names)} names" if len(names) > 1 else "1 name"
+    out = [f"# {what}: {count}, NUL-separated (`{shown}`), packed 8 bytes a word."]
     line = "    "
     rows = []
     for k, w in enumerate(words):
@@ -2030,8 +2032,411 @@ def rc_map_docs(maps):
     return docs
 
 
+# ── pharmacology (M2b) ──
+#
+# pharmacology.rs read as text. Part 1: `hill_equation`, DrugMechanism, ReceptorBinding and TransporterBinding, the
+# private Absorption (its four kinds, `relative_concentration`, and the `solve_rate_ratio` Newton solve, transcribed
+# with its iteration count, as probe P4 did), and the private TransmitterTarget maps with `mean_availability`. Binary64
+# (D1), `exp`, `ln` and `pow` correctly rounded (MPFR), in the source's operation order.
+
+LN_2 = float.fromhex("0x1.62e42fefa39efp-1")  # core::f64::consts::LN_2: D1 makes f32's LN_2 the f64 constant
+
+
+def ph_src():
+    return rs.module_src("pharmacology")
+
+
+def ph_enum(name):
+    """The variants of pharmacology.rs's (pub or private) `enum <name>`, in declaration order."""
+    body = rs.block(ph_src(), rf"(?:pub )?enum {name}\b[^{{]*\{{")
+    return re.findall(r"^\s*([A-Z]\w*)\b", body[1:-1], re.M)
+
+
+def ph_absorption_kinds():
+    """Absorption's variants and each one's fields: [(name, [field, ...])], in declaration order."""
+    body = rs.block(ph_src(), r"enum Absorption\b[^{]*\{")
+    return [(n, re.findall(r"(\w+):", fs)) for n, fs in re.findall(r"^\s*([A-Z]\w*)\s*\{([^}]*)\}", body[1:-1], re.M)]
+
+
+def ph_targets():
+    """TransmitterTarget's variants: the neurotransmitter profile's twelve transmitters in order, as transmitter_mut
+    maps them (checked), so a target indexes the profile's transmitter table."""
+    vs = ph_enum("TransmitterTarget")
+    if [snake(v) for v in vs] != NT_TRANSMITTERS:
+        raise SystemExit("gen: TransmitterTarget is not the profile's transmitters in order")
+    arms = re.findall(r"TransmitterTarget::(\w+) => &mut nt\.(\w+)", rs.fn_body(ph_src(), "transmitter_mut"))
+    if arms != [(v, snake(v)) for v in vs]:
+        raise SystemExit("gen: transmitter_mut does not map each target to its own transmitter")
+    return vs
+
+
+def ph_receptor_transmitter():
+    """receptor_to_transmitter as a table: each ReceptorSubtype's target index, in subtype order."""
+    targets = ph_targets()
+    out = {}
+    body = rs.fn_body(ph_src(), "receptor_to_transmitter")
+    for lhs, tgt in re.findall(r"((?:ReceptorSubtype::\w+\s*\|?\s*)+)=>\s*\{?\s*TransmitterTarget::(\w+)", body):
+        for v in re.findall(r"ReceptorSubtype::(\w+)", lhs):
+            if v in out:
+                raise SystemExit(f"gen: receptor_to_transmitter maps {v} twice")
+            out[v] = targets.index(tgt)
+    if sorted(out) != sorted(rc_subtypes()):
+        raise SystemExit("gen: receptor_to_transmitter does not cover ReceptorSubtype")
+    return [out[v] for v in rc_subtypes()]
+
+
+def ph_transmitter_receptors():
+    """transmitter_receptors as lists: each target's receptor subtypes (by value), [] where the source's `_` arm
+    gives none."""
+    targets = ph_targets()
+    vs = rc_subtypes()
+    body = rs.fn_body(ph_src(), "transmitter_receptors")
+    if not re.search(r"_ => &\[\]", body):
+        raise SystemExit("gen: transmitter_receptors has no empty `_` arm")
+    out = [[] for _ in targets]
+    for tgt, lst in re.findall(r"TransmitterTarget::(\w+) => &\[([^\]]*)\]", body):
+        out[targets.index(tgt)] = [vs.index(v) for v in re.findall(r"ReceptorSubtype::(\w+)", lst)]
+    return out
+
+
+def ph_transporter_transmitter():
+    """transporter_to_transmitter as a table, in TransporterType order."""
+    targets = ph_targets()
+    arms = dict(re.findall(r"TransporterType::(\w+) => TransmitterTarget::(\w+)",
+                           rs.fn_body(ph_src(), "transporter_to_transmitter")))
+    ts = rc_enum("TransporterType")
+    if sorted(arms) != sorted(ts):
+        raise SystemExit("gen: transporter_to_transmitter does not cover TransporterType")
+    return [targets.index(arms[t]) for t in ts]
+
+
+def ph_hill(c, ec50, n, emax):
+    """hill_equation: emax / (1 + (ec50/c)^n), 0 unless c > 0 and ec50 > 0."""
+    if not (c > 0.0 and ec50 > 0.0):
+        return 0.0
+    return fdiv(emax, 1.0 + mpfr_ref.pow(fdiv(ec50, c), n))
+
+
+def ph_solve(x):
+    """solve_rate_ratio: (r, the number of loop entries, at most 30)."""
+    two_x = fdiv(2.0, x)
+    r = two_x * rmax(mpfr_ref.log(two_x), 1.0)
+    k = 0
+    while k < 30:
+        k += 1
+        fv = mpfr_ref.log(r) - x * (r - 1.0)
+        fp = fdiv(1.0, r) - x
+        if fp >= 0.0:
+            break
+        nxt = r - fdiv(fv, fp)
+        if nxt != nxt or nxt <= 1.0:
+            break
+        done = abs(nxt - r) <= 1e-6 * r
+        r = nxt
+        if done:
+            break
+    return r, k
+
+
+def ph_absorption(tmax, half_life):
+    """Absorption::new: (kind, a, b, c): 0 Bateman (ka, ke, norm), 1 Coincident (tmax), 2 Instant (ke),
+    3 RampThenGone (tmax); the port's unused payload words are 0.0."""
+    if not (half_life > 0.0 and math.isfinite(half_life)):
+        return (3, tmax, 0.0, 0.0)
+    ke = fdiv(LN_2, half_life)
+    if not (tmax > 0.0 and math.isfinite(tmax)):
+        return (2, ke, 0.0, 0.0)
+    x = ke * tmax
+    if x >= 0.98:
+        return (1, fdiv(1.0, ke), 0.0, 0.0)
+    r, _ = ph_solve(x)
+    ka = r * ke
+    peak = mpfr_ref.exp(-ke * tmax) - mpfr_ref.exp(-ka * tmax)
+    if peak > 0.0 and math.isfinite(peak):
+        return (0, ka, ke, fdiv(1.0, peak))
+    return (1, fdiv(1.0, ke), 0.0, 0.0)
+
+
+def ph_rel_conc(ab, t):
+    """Absorption::relative_concentration: in 0..=1, 0 for a non-finite value."""
+    kind, a, b, c = ab
+    if kind == 0:
+        v = c * (mpfr_ref.exp(-b * t) - mpfr_ref.exp(-a * t))
+    elif kind == 1:
+        x = fdiv(t, a)
+        v = x * mpfr_ref.exp(1.0 - x)
+    elif kind == 2:
+        v = mpfr_ref.exp(-a * t)
+    elif t < a:
+        v = fdiv(t, a)
+    elif t <= a:
+        v = 1.0
+    else:
+        v = 0.0
+    return rclamp(v, 0.0, 1.0) if math.isfinite(v) else 0.0
+
+
+def ph_absorption_value(ab):
+    name, fields = ph_absorption_kinds()[ab[0]]
+    return ("struct", name, [(fl, ("f64", x)) for fl, x in zip(fields, ab[1:])])
+
+
+def ph_mean_availability(map_flat, target):
+    """mean_availability: the mean of the target's receptors' availability (an f32 `sum`, folded from -0.0 as std
+    folds a float sum), 1.0 with none."""
+    subs = ph_transmitter_receptors()[target]
+    if not subs:
+        return 1.0
+    s = -0.0
+    for sub in subs:
+        s = s + map_flat[6 * sub]
+    return fdiv(s, float(len(subs)))
+
+
+def ph_rb_fields():
+    return rs.struct_names(ph_src(), "ReceptorBinding")
+
+
+def ph_tb_fields():
+    return rs.struct_names(ph_src(), "TransporterBinding")
+
+
+def ph_rb_json(rb):
+    """A ReceptorBinding [receptor, ec50, hill_coeff, emax, mechanism] as serde_json writes it."""
+    vs, ms = rc_subtypes(), ph_enum("DrugMechanism")
+    vals = [f'"{vs[rb[0]]}"', rs.json_f64(rb[1]), rs.json_f64(rb[2]), rs.json_f64(rb[3]), f'"{ms[rb[4]]}"']
+    return "{" + ",".join(f'"{k}":{v}' for k, v in zip(ph_rb_fields(), vals)) + "}"
+
+
+def ph_tb_json(tb):
+    ts = rc_enum("TransporterType")
+    vals = [f'"{ts[tb[0]]}"'] + [rs.json_f64(x) for x in tb[1:]]
+    return "{" + ",".join(f'"{k}":{v}' for k, v in zip(ph_tb_fields(), vals)) + "}"
+
+
+def ph_rb_value(rb):
+    vs, ms = rc_subtypes(), ph_enum("DrugMechanism")
+    vals = [("unit", vs[rb[0]]), ("f64", rb[1]), ("f64", rb[2]), ("f64", rb[3]), ("unit", ms[rb[4]])]
+    return ("struct", "ReceptorBinding", list(zip(ph_rb_fields(), vals)))
+
+
+def ph_tb_value(tb):
+    vals = [("unit", rc_enum("TransporterType")[tb[0]])] + [("f64", x) for x in tb[1:]]
+    return ("struct", "TransporterBinding", list(zip(ph_tb_fields(), vals)))
+
+
+def serde_mixed(v, spec):
+    """serde's derive on a struct of (name, reader) fields, none with a default: by name from an object, or by
+    position from an array of exactly that many elements."""
+    names = [n for n, _ in spec]
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = {}
+        for k, val in v[1]:
+            if not utf8_ok(k):
+                raise ValueError("key not UTF-8")
+            if k in names:
+                if k in got:
+                    raise ValueError(f"duplicate field {k}")
+                got[k] = val
+        return [rd(got[n]) if n in got else rd(MISSING) for n, rd in spec]
+    if isinstance(v, list) and len(v) == len(spec):
+        return [rd(x) for (_, rd), x in zip(spec, v)]
+    raise ValueError("not a struct")
+
+
+class _Missing:
+    pass
+
+
+MISSING = _Missing()
+
+
+def ph_reader(kind):
+    def rd(x):
+        if x is MISSING:
+            raise ValueError("missing field")
+        if kind == "f64":
+            return serde_f64(x)
+        return serde_unit(x, kind)
+    return rd
+
+
+def serde_rb(v):
+    return serde_mixed(v, list(zip(ph_rb_fields(), [ph_reader(rc_subtypes())] + [ph_reader("f64")] * 3
+                                   + [ph_reader(ph_enum("DrugMechanism"))])))
+
+
+def serde_tb(v):
+    return serde_mixed(v, list(zip(ph_tb_fields(), [ph_reader(rc_enum("TransporterType"))] + [ph_reader("f64")] * 3)))
+
+
+def pharmacology_data():
+    """src/pharmacology_data.cyr: pharmacology.rs's name lists and the tables of its private maps, from the source."""
+    out = ["# mastishk — pharmacology data: names and maps, read from pharmacology.rs", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Name lists are NUL-separated in declaration order, as tables of a string literal's bytes (little-endian",
+           "# words), as src/receptor_data.cyr's are. The maps are the private `match` functions' arms as tables, each",
+           "# indexed by its argument's value. tests/golden/pharmacology.tsv pins every entry.", ""]
+    out += cyr_names("_MSK_DRUG_MECHANISM_NAMES", ph_enum("DrugMechanism"), "Rust: DrugMechanism's variants")
+    out += cyr_names("_MSK_RECEPTOR_BINDING_FIELDS", ph_rb_fields(), "Rust: ReceptorBinding's fields")
+    out += cyr_names("_MSK_TRANSPORTER_BINDING_FIELDS", ph_tb_fields(), "Rust: TransporterBinding's fields")
+    kinds = ph_absorption_kinds()
+    out += cyr_names("_MSK_ABSORPTION_NAMES", [n for n, _ in kinds], "Rust: the private Absorption's variants")
+    for n, fields in kinds:
+        out += cyr_names(f"_MSK_ABSORPTION_{snake(n).upper()}_FIELDS", fields, f"Rust: Absorption::{n}'s fields")
+    rt = ph_receptor_transmitter()
+    out += ["# Rust: receptor_to_transmitter, each ReceptorSubtype's TransmitterTarget (the profile's transmitter index).",
+            f"var _MSK_RECEPTOR_TRANSMITTER: i64[{len(rt)}] = {{ {', '.join(map(str, rt))} }};", ""]
+    tr = ph_transmitter_receptors()
+    width = max(len(x) for x in tr)
+    out += ["# Rust: transmitter_receptors, each TransmitterTarget's receptor count, then its subtypes in rows of "
+            f"{width}.",
+            f"var _MSK_TRANSMITTER_RECEPTOR_COUNT: i64[{len(tr)}] = {{ {', '.join(str(len(x)) for x in tr)} }};",
+            f"var _MSK_TRANSMITTER_RECEPTORS: i64[{len(tr) * width}] = {{",
+            "    " + ", ".join(str(v) for x in tr for v in x + [0] * (width - len(x))), "};",
+            f"const _MSK_TRANSMITTER_RECEPTORS_WIDTH = {width};", ""]
+    tt = ph_transporter_transmitter()
+    out += ["# Rust: transporter_to_transmitter, each TransporterType's TransmitterTarget.",
+            f"var _MSK_TRANSPORTER_TRANSMITTER: i64[{len(tt)}] = {{ {', '.join(map(str, tt))} }};"]
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def pharmacology_rows():
+    """pharmacology.rs (M2b part 1): hill_equation, DrugMechanism, ReceptorBinding and TransporterBinding (serde,
+    Debug), the private Absorption (new, relative_concentration, solve_rate_ratio with its iteration count, Debug)
+    and the private TransmitterTarget maps with mean_availability. Class C where `exp`, `ln` or `pow` runs, A
+    elsewhere."""
+    m = g.Module("pharmacology")
+    rng = Rng(0x70686131)  # "pha1"
+    vs = rc_subtypes()
+    ts = rc_enum("TransporterType")
+    ms = ph_enum("DrugMechanism")
+    # hill_equation: the guard's edges, the overflow the source's form avoids, the tests' cases, seeded values.
+    cs = [0.0, -0.0, SUB, 1e-300, 0.05, 0.3, 0.5, 1.0, 2.0, 10.0, 1e30, MAX, INF, -0.5, NAN]
+    ec50s = [0.0, 0.08, 0.1, 0.5, 1e-300, INF, -0.1, NAN]
+    ns = [0.0, 1.0, 1.5, 4.0, -1.0, 0.5, NAN]
+    for c in cs:
+        for ec in ec50s:
+            for n in ns:
+                for emax in (1.0, 0.9):
+                    m.row("pharmacology::hill_equation", "C", [f(c), f(ec), f(n), f(emax)], [f(ph_hill(c, ec, n, emax))])
+    for _ in range(300):
+        c, ec = rng.log_uniform(-4, 1), rng.log_uniform(-3, 0)
+        n, emax = rng.uniform(0.5, 4.0), rng.unit()
+        m.row("pharmacology::hill_equation", "C", [f(c), f(ec), f(n), f(emax)], [f(ph_hill(c, ec, n, emax))])
+    # The enums and the binding structs.
+    for k, v in enumerate(ms):
+        m.row("pharmacology::DrugMechanism::debug", "A", [g.e("DrugMechanism", v), i(k)], [g.s(v), g.s(v)])
+        m.row("pharmacology::DrugMechanism::to_json", "A", [g.e("DrugMechanism", v), i(k)], [g.s(f'"{v}"')])
+    for doc in rc_unit_docs(ms):
+        k = rc_try(lambda x: serde_unit(x, ms), doc)
+        m.row("pharmacology::DrugMechanism::from_json", "A", [g.sb(doc)], [g.err("Deserialize") if k is None else i(k)])
+    rbs = [[7, 0.15, 1.2, 0.8, 2], [2, 0.15, 1.5, 0.6, 5], [4, 0.045, 1.5, 0.6, 5], [3, 0.2, 1.0, 0.9, 0],
+           [18, -0.0, NAN, INF, 1], [16, 1e-7, 1e16, SUB, 4], [10, 0.3, 2.0, 0.5, 3]]
+    tbs = [[0, 0.1, 1.5, 0.85], [1, 0.12, 1.5, 0.85], [2, 0.085, 1.3, 0.75], [0, -0.0, NAN, 1e-300]]
+
+    def rb_in(rb):
+        return [g.e("ReceptorSubtype", vs[rb[0]]), i(rb[0]), f(rb[1]), f(rb[2]), f(rb[3]),
+                g.e("DrugMechanism", ms[rb[4]]), i(rb[4])]
+
+    def tb_in(tb):
+        return [g.e("TransporterType", ts[tb[0]]), i(tb[0])] + [f(x) for x in tb[1:]]
+
+    for rb in rbs:
+        m.row("pharmacology::ReceptorBinding::to_json", "A", rb_in(rb), [g.s(ph_rb_json(rb))])
+        val = ph_rb_value(rb)
+        m.row("pharmacology::ReceptorBinding::debug", "A", rb_in(rb),
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    for tb in tbs:
+        m.row("pharmacology::TransporterBinding::to_json", "A", tb_in(tb), [g.s(ph_tb_json(tb))])
+        val = ph_tb_value(tb)
+        m.row("pharmacology::TransporterBinding::debug", "A", tb_in(tb),
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    rb_docs = [ph_rb_json(rb).encode() for rb in rbs if all(math.isfinite(x) for x in rb[1:4])]
+    rb_docs += [b'["GabaA",0.15,1.2,0.8,"PositiveAllostericModulator"]', b'["GabaA",0.15,1.2,0.8]',
+                b'{"receptor":"GabaA","ec50":0.15,"hill_coeff":1.2,"emax":0.8}',
+                b'{"receptor":"gabaA","ec50":0.15,"hill_coeff":1.2,"emax":0.8,"mechanism":"Agonist"}',
+                b'{"receptor":{"D2":null},"ec50":0.2,"hill_coeff":1,"emax":0.9,"mechanism":{"Antagonist":null}}',
+                b'{"mechanism":"Releaser","emax":0.60000002,"hill_coeff":1.5,"ec50":0.045,"receptor":"Alpha1","x":1}',
+                b'{"receptor":7,"ec50":0.15,"hill_coeff":1.2,"emax":0.8,"mechanism":"Agonist"}',
+                b'{"receptor":"GabaA","ec50":null,"hill_coeff":1.2,"emax":0.8,"mechanism":"Agonist"}',
+                b'{"receptor":"GabaA","ec50":0.1,"ec50":0.2,"hill_coeff":1.2,"emax":0.8,"mechanism":"Agonist"}',
+                b"{}", b"[]", b"null"]
+    for doc in rb_docs:
+        out = rc_try(serde_rb, doc)
+        m.row("pharmacology::ReceptorBinding::from_json", "A", [g.sb(doc)],
+              [g.err("Deserialize")] if out is None else [i(out[0]), f(out[1]), f(out[2]), f(out[3]), i(out[4])])
+    tb_docs = [ph_tb_json(tb).encode() for tb in tbs if all(math.isfinite(x) for x in tb[1:])]
+    tb_docs += [b'["Dat",0.12,1.5,0.85]', b'["Dat",0.12,1.5]', b'{"transporter":"Sert","ec50":0.1,"hill_coeff":1.5}',
+                b'{"transporter":"SERT","ec50":0.1,"hill_coeff":1.5,"emax":0.85}',
+                b'{"transporter":{"Net":null},"ec50":0.1,"hill_coeff":1.3,"emax":0.7,"extra":[]}',
+                b'{"transporter":"Net","ec50":"0.1","hill_coeff":1.3,"emax":0.7}', b"{}", b'"Sert"']
+    for doc in tb_docs:
+        out = rc_try(serde_tb, doc)
+        m.row("pharmacology::TransporterBinding::from_json", "A", [g.sb(doc)],
+              [g.err("Deserialize")] if out is None else [i(out[0])] + [f(x) for x in out[1:]])
+    # solve_rate_ratio: P4's edges and seeded families, the iteration count with the root.
+    xs = [0.0, -0.0, 0.5, 0.98, 0.99, 0.999999, 1.0, 1.5, -1.0, 0.000001, 0.1, 0.25, 0.75, 0.9, 0.0000000001, 2.0,
+          NAN, INF, 1e-4, 0.035, 0.0945, 0.46, 0.97, next_down(0.98), SUB, MAX]
+    xs += [rng.unit() for _ in range(150)] + [rng.log_uniform(-9, -1) for _ in range(60)]
+    xs += [1.0 - rng.log_uniform(-12, -1) for _ in range(60)] + [rng.uniform(0.98, 1.0) for _ in range(30)]
+    for x in xs:
+        r, k = ph_solve(x)
+        m.row("pharmacology::solve_rate_ratio", "C", [f(x)], [f(r), i(k)])
+    # Absorption::new over every branch, then relative_concentration across each kind's time course.
+    pairs = [(21600.0, 432000.0), (21600.0, 93600.0), (4500.0, 172800.0), (5400.0, 39600.0), (10800.0, 36000.0),
+             (7200.0, 10800.0), (10.0, 100.0), (60.0, 600.0), (10000.0, 3600.0), (0.0, 3600.0), (-0.0, 3600.0),
+             (100.0, 0.0), (NAN, 10.0), (1.0, 1.0), (21600.0, NAN), (21600.0, INF), (INF, 3600.0), (-5.0, 3600.0),
+             (3600.0, -1.0), (SUB, 3600.0), (3600.0, SUB), (MAX, MAX), (1e-300, 1e300), (5000.0, 5000.0 / 0.98 * LN_2),
+             (0.98 * 3600.0 / LN_2, 3600.0), (100.0, 1e300)]
+    pairs += [(rng.log_uniform(0, 5), rng.log_uniform(1, 6)) for _ in range(40)]
+    for tmax, hl in pairs:
+        ab = ph_absorption(tmax, hl)
+        m.row("pharmacology::Absorption::new", "C", [f(tmax), f(hl)], [i(ab[0])] + [f(x) for x in ab[1:]])
+        ts_ = [0.0, -0.0, 1.0, 0.5 * tmax, tmax, next_down(tmax), next_up(tmax), 1.1 * tmax, 0.9 * tmax, 3.0 * hl,
+               10.0 * hl, 1e9, MAX, INF, -1.0, NAN] if math.isfinite(tmax) and math.isfinite(hl) else [
+            0.0, 1.0, 100.0, 1e9, MAX, INF, -1.0, NAN]
+        for t in ts_:
+            m.row("pharmacology::Absorption::relative_concentration", "C", [f(tmax), f(hl), f(t)],
+                  [f(ph_rel_conc(ab, t))])
+    for tmax, hl in pairs[:12]:
+        ab = ph_absorption(tmax, hl)
+        val = ph_absorption_value(ab)
+        m.row("pharmacology::Absorption::debug", "A", [f(tmax), f(hl)],
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    # The private maps, and mean_availability over seeded receptor maps.
+    targets = ph_targets()
+    for k, v in enumerate(vs):
+        m.row("pharmacology::receptor_to_transmitter", "A", [g.e("ReceptorSubtype", v), i(k)],
+              [i(ph_receptor_transmitter()[k])], targets[ph_receptor_transmitter()[k]])
+    for k, tgt in enumerate(targets):
+        subs = ph_transmitter_receptors()[k]
+        m.row("pharmacology::transmitter_receptors", "A", [g.e("TransmitterTarget", tgt), i(k)],
+              [g.v(len(subs))] + [i(s) for s in subs])
+    for k, t in enumerate(ts):
+        tt = ph_transporter_transmitter()[k]
+        m.row("pharmacology::transporter_to_transmitter", "A", [g.e("TransporterType", t), i(k)], [i(tt)],
+              targets[tt])
+    dflt = rc_map_default_flat()
+    zero_map = list(dflt)
+    for sub in (0, 1, 15):
+        zero_map[6 * sub] = -0.0
+    maps = [dflt, zero_map]
+    for _ in range(6):
+        mp = list(dflt)
+        for sub in range(len(vs)):
+            mp[6 * sub] = rng.uniform(0.0, 1.5)
+        maps.append(mp)
+    for mp in maps:
+        for k, tgt in enumerate(targets):
+            m.row("pharmacology::mean_availability", "A", [f(x) for x in mp] + [g.e("TransmitterTarget", tgt), i(k)],
+                  [f(ph_mean_availability(mp, k))])
+    return m
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
-           ("receptor", receptor_rows)]
+           ("receptor", receptor_rows), ("pharmacology", pharmacology_rows)]
 
 
 def outputs():
@@ -2043,6 +2448,7 @@ def outputs():
     out["src/constants.cyr"] = constants_data()
     out["src/neurotransmitter_data.cyr"] = neurotransmitter_data()
     out["src/receptor_data.cyr"] = receptor_data()
+    out["src/pharmacology_data.cyr"] = pharmacology_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

@@ -56,7 +56,9 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
 | `src/neurotransmitter_data.cyr` | 37 consts | `NeurotransmitterProfile::default()`'s values, read from its literal and its three serde default functions |
 | `tests/golden/receptor.tsv` | 7,633 | M2a parts 2 and 3: TransporterType and ReceptorSubtype (each variant's Debug and serde text, 78 documents read, cross-checked by `json_xcheck.py` against pravash's 20 serde_json recordings of unit enums), ReceptorState's `new` and `tick` with `relax`, `time_to_reach` and the EMA factor alone (class C at 0 ulp: `exp` and `ln` by MPFR), seven trajectories (class T), ReceptorOccupancies' Default, `get`, `add` and `net_of`, ReceptorMap's Default, `get`, `get_mut`, `is_quiescent` and `tick_all` (class C) with three trajectories, and every type's documents and Debug text |
 | `src/receptor_data.cyr` | 4 lists, 77 consts | receptor.rs's variant and field names, read from the source, as tables of a string literal's bytes; ReceptorMap::default()'s 76 values from its literal and its ten serde default functions, and the count of its required fields |
-| `tests/golden/modules.txt` | 8 | The module list the harness reads |
+| `tests/golden/pharmacology.tsv` | 3,634 | M2b part 1: `hill_equation` (class C: `pow` by MPFR), DrugMechanism, ReceptorBinding and TransporterBinding (serde and Debug), the private Absorption (`new`, `relative_concentration`, Debug) and `solve_rate_ratio` with its iteration count (class C: `exp` and `ln` by MPFR), the private transmitter maps and `mean_availability` |
+| `src/pharmacology_data.cyr` | 8 lists, 5 tables | pharmacology.rs's variant and field names, and its private `match` maps (`receptor_to_transmitter`, `transmitter_receptors`, `transporter_to_transmitter`) as tables, each checked to cover its enum |
+| `tests/golden/modules.txt` | 9 | The module list the harness reads |
 | `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
 | `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
 

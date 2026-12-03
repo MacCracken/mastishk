@@ -55,6 +55,12 @@ TYPES = {
     "ReceptorState": ("MskReceptorState", "receptor_state"),
     "ReceptorOccupancies": ("MskReceptorOccupancies", "receptor_occupancies"),
     "ReceptorMap": ("MskReceptorMap", "receptor_map"),
+    "DrugMechanism": ("MskDrugMechanism", "drug_mechanism"),
+    "ReceptorBinding": ("MskReceptorBinding", "receptor_binding"),
+    "TransporterBinding": ("MskTransporterBinding", "transporter_binding"),
+    "DrugProfile": ("MskDrugProfile", "drug_profile"),
+    "ActiveDrug": ("MskActiveDrug", "active_drug"),
+    "PharmacologyState": ("MskPharmacologyState", "pharmacology_state"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {

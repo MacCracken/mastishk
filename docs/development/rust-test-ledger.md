@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 40 ported; 32 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 47 ported; 25 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -24,13 +24,13 @@
 | `src/hpa.rs` | 17 | 0 | 0 | 17 (M3) |
 | `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
-| `src/pharmacology.rs` | 31 | 0 | 0 | 31 (M2b) |
+| `src/pharmacology.rs` | 31 | 7 | 0 | 24 (M2b) |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 6 | 0 | 1 (M2b), 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **40** | **0** | |
+| **Total** | **325** | **47** | **0** | |
 
 ## Where each is ported
 
@@ -51,6 +51,13 @@
 | `src/neurotransmitter.rs` `test_tick_toward_baseline` | `tests/neurotransmitter.tcyr` `tick_toward_baseline` |
 | `src/neurotransmitter.rs` `test_transmitter_at_baseline` | `tests/neurotransmitter.tcyr` `transmitter_at_baseline` |
 | `src/neurotransmitter.rs` `test_zero_dt_is_noop` | `tests/neurotransmitter.tcyr` `zero_dt_is_noop` |
+| `src/pharmacology.rs` `test_hill_equation_at_ec50` | `tests/pharmacology.tcyr` `hill_at_ec50` |
+| `src/pharmacology.rs` `test_hill_equation_high_concentration` | `tests/pharmacology.tcyr` `hill_high_concentration` |
+| `src/pharmacology.rs` `test_hill_equation_matches_classic_form_and_never_nan` | `tests/pharmacology.tcyr` `hill_matches_classic_form` |
+| `src/pharmacology.rs` `test_hill_equation_steep_curve` | `tests/pharmacology.tcyr` `hill_steep_curve` |
+| `src/pharmacology.rs` `test_hill_equation_zero_concentration` | `tests/pharmacology.tcyr` `hill_zero_concentration` |
+| `src/pharmacology.rs` `test_pk_degenerate_profiles` | `tests/pharmacology.tcyr` `pk_degenerate_profiles` |
+| `src/pharmacology.rs` `test_solve_rate_ratio` | `tests/pharmacology.tcyr` `solve_rate_ratio` |
 | `src/receptor.rs` `test_antagonist_upregulates_above_baseline` | `tests/receptor.tcyr` `antagonist_upregulates_above_baseline` |
 | `src/receptor.rs` `test_availability_clamped` | `tests/receptor.tcyr` `availability_clamped` |
 | `src/receptor.rs` `test_crossing_baseline_within_one_step` | `tests/receptor.tcyr` `crossing_baseline_within_one_step` |

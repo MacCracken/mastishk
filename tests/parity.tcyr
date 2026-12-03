@@ -31,6 +31,9 @@
 #   and the private relax, time_to_reach and occupancy_ema_alpha), ReceptorOccupancies (Default, get, add, net_of),
 #   ReceptorMap (Default, get, get_mut, is_quiescent, tick_all), their serde documents and Debug text; the ticks and
 #   their pieces class C (0 ulp), trajectories class T, the rest A;
+# - `pharmacology` rows (M2b part 1): hill_equation, DrugMechanism, ReceptorBinding and TransporterBinding (serde,
+#   Debug), the private Absorption (new, relative_concentration, the solve with its iteration count, Debug) and the
+#   private transmitter maps with mean_availability; `exp`, `ln` and `pow` class C (0 ulp), the rest A;
 # - `math` rows: classes A and B on the builtins (abs, ceil), unary minus and src/mathx.cyr's Rust-semantics helpers;
 #   class C (exp, ln, cos, powf) on src/crmath.cyr's correctly rounded primitives (vendored from kimiya 2.0.1), at
 #   0 ulp (ADR 003). The stdlib's counterparts run as ungated shadow lines (port-parity.md §0, §2).
@@ -50,6 +53,8 @@ include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
 include "src/receptor_data.cyr"
 include "src/receptor.cyr"
+include "src/pharmacology_data.cyr"
+include "src/pharmacology.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -1040,6 +1045,192 @@ fn _par_receptor_read(fp, fl): i64 {
     return 1;
 }
 
+# ── pharmacology rows ───────────────────────────────────────────────────────────────
+# src/pharmacology.cyr (M2b part 1). A binding is its words in field order, its enums by value; an Absorption is its
+# kind and three payload words.
+
+var _par_rb[40];
+var _par_ab[32];
+
+# Fills the binding at `w` from row inputs: a ReceptorBinding (e:, i:, three f:, e:, i:) or a TransporterBinding
+# (e:, i:, three f:).
+fn _par_load_binding(w, receptor) {
+    store64(w, _par_in(1));
+    _par_load_words(w + 8, 2, 3);
+    if (receptor == 1) { store64(w + 32, _par_in(6)); }
+    return 0;
+}
+
+# The pharmacology rows.
+fn _par_pharmacology(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "pharmacology::hill_equation") == 1 && n == 4) {
+        var c: f64 = _par_in(0);
+        var ec: f64 = _par_in(1);
+        var hc: f64 = _par_in(2);
+        var em: f64 = _par_in(3);
+        var r: f64 = msk_hill_equation(c, ec, hc, em);
+        _par_got_f(r);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::solve_rate_ratio") == 1 && n == 1) {
+        var kw[8];
+        var x: f64 = _par_in(0);
+        var r2: f64 = _msk_solve_rate_ratio_n(x, &kw);
+        _par_got_f(r2);
+        _par_got_i(load64(&kw));
+        return 1;
+    }
+    var ab = &_par_ab;
+    if (_par_eq(fp, fl, "pharmacology::Absorption::new") == 1 && n == 2) {
+        memset(ab, 255, 32);
+        var tm: f64 = _par_in(0);
+        var hl: f64 = _par_in(1);
+        _msk_absorption_new(ab, tm, hl);
+        _par_got_i(load64(ab));
+        _par_got_words(ab + 8, 3);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::Absorption::relative_concentration") == 1 && n == 3) {
+        var tm2: f64 = _par_in(0);
+        var hl2: f64 = _par_in(1);
+        var t: f64 = _par_in(2);
+        _msk_absorption_new(ab, tm2, hl2);
+        var rc: f64 = _msk_absorption_relative_concentration(ab, t);
+        _par_got_f(rc);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::receptor_to_transmitter") == 1 && n == 2) {
+        _par_got_i(_msk_receptor_to_transmitter(_par_in(1)));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::transporter_to_transmitter") == 1 && n == 2) {
+        _par_got_i(_msk_transporter_to_transmitter(_par_in(1)));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::transmitter_receptors") == 1 && n == 2) {
+        var tg = _par_in(1);
+        var cnt = _msk_transmitter_receptor_count(tg);
+        _par_got_seq(cnt);
+        var j = 0;
+        while (j < cnt) {
+            _par_got_i(_msk_transmitter_receptor_at(tg, j));
+            j = j + 1;
+        }
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::mean_availability") == 1 && n == 116) {
+        _par_load_words(&_par_rcm, 0, 114);
+        var ma: f64 = _msk_mean_availability(&_par_rcm, _par_in(115));
+        _par_got_f(ma);
+        return 1;
+    }
+    return _par_pharmacology_text(fp, fl);
+}
+
+# The pharmacology serde and Debug rows.
+fn _par_pharmacology_text(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    var rb = &_par_rb;
+    if (_par_eq(fp, fl, "pharmacology::DrugMechanism::to_json") == 1 && n == 2) {
+        var t, v = msk_drug_mechanism_to_json(sb, _par_in(1));
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var is_rb = 0;
+    if (_par_eq(fp, fl, "pharmacology::ReceptorBinding::to_json") == 1 && n == 7) { is_rb = 1; }
+    if (_par_eq(fp, fl, "pharmacology::TransporterBinding::to_json") == 1 && n == 5) { is_rb = 2; }
+    if (is_rb != 0) {
+        _par_load_binding(rb, is_rb);
+        var e = 0;
+        if (is_rb == 1) {
+            var t2, v2 = msk_receptor_binding_to_json(sb, rb);
+            e = is_err_result(t2);
+        } else {
+            var t3, v3 = msk_transporter_binding_to_json(sb, rb);
+            e = is_err_result(t3);
+        }
+        if (e == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var dk = 0;
+    if (_par_eq(fp, fl, "pharmacology::DrugMechanism::debug") == 1 && n == 2) { dk = 1; }
+    if (_par_eq(fp, fl, "pharmacology::ReceptorBinding::debug") == 1 && n == 7) { dk = 2; }
+    if (_par_eq(fp, fl, "pharmacology::TransporterBinding::debug") == 1 && n == 5) { dk = 3; }
+    if (_par_eq(fp, fl, "pharmacology::Absorption::debug") == 1 && n == 2) { dk = 4; }
+    if (dk != 0) {
+        if (dk == 2) { _par_load_binding(rb, 1); }
+        if (dk == 3) { _par_load_binding(rb, 2); }
+        if (dk == 4) {
+            var tm: f64 = _par_in(0);
+            var hl: f64 = _par_in(1);
+            _msk_absorption_new(&_par_ab, tm, hl);
+        }
+        var alt = 0;
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var e2 = 0;
+            if (dk == 1) {
+                var t4, v4 = msk_drug_mechanism_debug(a, sb, alt, _par_in(1));
+                e2 = is_err_result(t4);
+            } elif (dk == 2) {
+                var t5, v5 = msk_receptor_binding_debug(a, sb, alt, rb);
+                e2 = is_err_result(t5);
+            } elif (dk == 3) {
+                var t6, v6 = msk_transporter_binding_debug(a, sb, alt, rb);
+                e2 = is_err_result(t6);
+            } else {
+                e2 = 0 - _msk_absorption_dbg(a, sb, alt, 0, &_par_ab);
+            }
+            if (e2 != 0) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    return _par_pharmacology_read(fp, fl);
+}
+
+# The pharmacology reader rows: a document in, the value or E:Deserialize out.
+fn _par_pharmacology_read(fp, fl): i64 {
+    var kind = 0;
+    if (_par_eq(fp, fl, "pharmacology::DrugMechanism::from_json") == 1) { kind = 1; }
+    if (_par_eq(fp, fl, "pharmacology::ReceptorBinding::from_json") == 1) { kind = 2; }
+    if (_par_eq(fp, fl, "pharmacology::TransporterBinding::from_json") == 1) { kind = 3; }
+    if (kind == 0 || _par_in_n != 1) { return 0; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var lw[8];
+    var dp = _par_in_bytes(0, &lw);
+    if (dp == 0) { return 0 - 1; }
+    var len = load64(&lw);
+    var w = &_par_rb;
+    var t = 0;
+    var v = 0;
+    if (kind == 1) {
+        t, v = msk_drug_mechanism_from_json_a(_par_jarena, dp, len, w);
+    } elif (kind == 2) {
+        t, v = msk_receptor_binding_from_json_a(_par_jarena, dp, len, w);
+    } else {
+        t, v = msk_transporter_binding_from_json_a(_par_jarena, dp, len, w);
+    }
+    if (is_err_result(t) == 1) {
+        _par_got_err(v);
+        return 1;
+    }
+    _par_got_i(load64(w));
+    if (kind == 1) { return 1; }
+    _par_got_words(w + 8, 3);
+    if (kind == 2) { _par_got_i(load64(w + 32)); }
+    return 1;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -1053,6 +1244,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "debug") == 1) { return _par_debug(fp, fl); }
     if (_par_eq(mp, ml, "neurotransmitter") == 1) { return _par_neurotransmitter(fp, fl); }
     if (_par_eq(mp, ml, "receptor") == 1) { return _par_receptor(fp, fl); }
+    if (_par_eq(mp, ml, "pharmacology") == 1) { return _par_pharmacology(fp, fl); }
     return 0;
 }
 

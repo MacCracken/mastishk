@@ -1,0 +1,343 @@
+# mastishk — src/pharmacology.cyr: Rust 1.3.0's pharmacology tests, ported (M2b)
+# Stdlib auto-included via cyrius.cyml
+#
+# Part 1: pharmacology.rs's 7 tests on the Hill equation, the absorption-rate solve and the absorption profile, as
+# they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23; `f32::MAX` taken both as f32's value
+# and as f64's). tests/golden/pharmacology.tsv holds every function's exact values; here also what no row reaches:
+# each DrugMechanism member's name, values outside the enums, bit-exact round trips, refused allocations, and the
+# solve's iteration bound.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
+include "src/pharmacology_data.cyr"
+include "src/pharmacology.cyr"
+
+# |a − b| < tol.
+fn within(a: f64, b: f64, tol: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < tol) { return 1; }
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_hill_equation_zero_concentration
+fn hill_zero_concentration() {
+    test_group("pharmacology: test_hill_equation_zero_concentration");
+    var h: f64 = msk_hill_equation(0.0, 0.5, 1.0, 1.0);
+    assert_eq(within(h, 0.0, _MSK_GUARD_EPSILON), 1, "no concentration, no effect");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_hill_equation_at_ec50
+fn hill_at_ec50() {
+    test_group("pharmacology: test_hill_equation_at_ec50");
+    var h: f64 = msk_hill_equation(0.5, 0.5, 1.0, 1.0);
+    assert_eq(within(h, 0.5, 0.01), 1, "emax / 2 at ec50");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_hill_equation_high_concentration
+fn hill_high_concentration() {
+    test_group("pharmacology: test_hill_equation_high_concentration");
+    var h: f64 = msk_hill_equation(10.0, 0.5, 1.0, 1.0);
+    assert(h > 0.9, "near emax far above ec50");
+    return 0;
+}
+
+# The classic form c^n / (ec50^n + c^n), as the Rust test computes it.
+fn classic(c: f64, ec50: f64, n: f64): f64 {
+    var cn: f64 = _msk_km_cr_pow(c, n);
+    var en: f64 = _msk_km_cr_pow(ec50, n);
+    var d: f64 = en + cn;
+    var r: f64 = cn / d;
+    return r;
+}
+
+# rust src/pharmacology.rs: test_hill_equation_matches_classic_form_and_never_nan
+fn hill_matches_classic_form() {
+    test_group("pharmacology: test_hill_equation_matches_classic_form_and_never_nan");
+    var h1: f64 = msk_hill_equation(0.3, 0.5, 1.0, 1.0);
+    var c1: f64 = classic(0.3, 0.5, 1.0);
+    assert_eq(within(h1, c1, 0.000001), 1, "(0.3, 0.5, 1.0)");
+    var h2: f64 = msk_hill_equation(0.05, 0.1, 1.5, 1.0);
+    var c2: f64 = classic(0.05, 0.1, 1.5);
+    assert_eq(within(h2, c2, 0.000001), 1, "(0.05, 0.1, 1.5)");
+    var h3: f64 = msk_hill_equation(2.0, 0.08, 1.8, 1.0);
+    var c3: f64 = classic(2.0, 0.08, 1.8);
+    assert_eq(within(h3, c3, 0.000001), 1, "(2.0, 0.08, 1.8)");
+    var big: f64 = 0x46293E5939A08CEA;
+    var v: f64 = msk_hill_equation(big, 0.5, 4.0, 0.9);
+    assert_eq(within(v, 0.9, 0.000001), 1, "c = 1e30: emax, where the classic form overflows in f32");
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    var hn: f64 = msk_hill_equation(nan, 0.5, 1.0, 1.0);
+    assert_eq(within(hn, 0.0, _MSK_GUARD_EPSILON), 1, "a NaN concentration gives 0, not NaN");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_hill_equation_steep_curve
+fn hill_steep_curve() {
+    test_group("pharmacology: test_hill_equation_steep_curve");
+    var shallow: f64 = msk_hill_equation(0.3, 0.5, 1.0, 1.0);
+    var steep: f64 = msk_hill_equation(0.3, 0.5, 3.0, 1.0);
+    assert(steep < shallow, "below ec50 a steeper curve gives less");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_pk_degenerate_profiles
+fn pk_degenerate_profiles() {
+    test_group("pharmacology: test_pk_degenerate_profiles");
+    var ab: _MskAbsorption;
+    _msk_absorption_new(&ab, 10000.0, 3600.0);
+    assert_eq(ab.kind, _MSK_ABSORPTION_COINCIDENT, "Tmax beyond 1/ke: the coincident limit");
+    var t_peak: f64 = 3600.0 / _MSK_LN_2;
+    var c1: f64 = _msk_absorption_relative_concentration(&ab, t_peak);
+    assert_eq(within(c1, 1.0, 0.0001), 1, "peak 1 at 1/ke");
+    _msk_absorption_new(&ab, 0.0, 3600.0);
+    var c2: f64 = _msk_absorption_relative_concentration(&ab, 0.0);
+    assert_eq(within(c2, 1.0, 0.000001), 1, "no absorption phase: 1 at t = 0");
+    var c3: f64 = _msk_absorption_relative_concentration(&ab, 3600.0);
+    assert_eq(within(c3, 0.5, 0.0001), 1, "and 0.5 after one half-life");
+    _msk_absorption_new(&ab, 100.0, 0.0);
+    var c4: f64 = _msk_absorption_relative_concentration(&ab, 50.0);
+    assert_eq(within(c4, 0.5, 0.000001), 1, "invalid half-life: half way up the ramp");
+    var c5: f64 = _msk_absorption_relative_concentration(&ab, 101.0);
+    assert(c5 < _MSK_GUARD_EPSILON, "then gone");
+    var ts[40];
+    store64(&ts + 8, 0x3FF0000000000000);
+    store64(&ts + 16, 0x41CDCD6500000000);
+    store64(&ts + 24, 0x47EFFFFFE0000000);
+    store64(&ts + 32, 0x7FEFFFFFFFFFFFFF);
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    var ok = 1;
+    var i = 0;
+    while (i < 5) {
+        var t: f64 = load64(&ts + 8 * i);
+        var j = 0;
+        while (j < 3) {
+            if (j == 0) { _msk_absorption_new(&ab, 21600.0, 432000.0); }
+            if (j == 1) { _msk_absorption_new(&ab, 1.0, 1.0); }
+            if (j == 2) { _msk_absorption_new(&ab, nan, 10.0); }
+            var c: f64 = _msk_absorption_relative_concentration(&ab, t);
+            if (c >= 0.0 && c <= 1.0) {} else { ok = 0; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    assert_eq(ok, 1, "always in 0..=1, at t = 0, 1, 1e9 and f32's and f64's MAX");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_solve_rate_ratio
+fn solve_rate_ratio() {
+    test_group("pharmacology: test_solve_rate_ratio");
+    var xs[48];
+    store64(&xs, 0x3F1A36E2EB1C432D);
+    var x1: f64 = 0.035;
+    var x2: f64 = 0.0945;
+    var x3: f64 = 0.46;
+    var x4: f64 = 0.9;
+    var x5: f64 = 0.97;
+    store64(&xs + 8, x1);
+    store64(&xs + 16, x2);
+    store64(&xs + 24, x3);
+    store64(&xs + 32, x4);
+    store64(&xs + 40, x5);
+    var ok = 1;
+    var k = 0;
+    while (k < 6) {
+        var x: f64 = load64(&xs + 8 * k);
+        var r: f64 = _msk_solve_rate_ratio(x);
+        if (r > 1.0) {} else { ok = 0; }
+        var l: f64 = _msk_km_cr_ln(r);
+        var rm1: f64 = r - 1.0;
+        var q: f64 = l / rm1;
+        var m: f64 = _msk_max(x, 0.01);
+        var tol: f64 = 0.0001 * m;
+        if (within(q, x, tol) == 0) { ok = 0; }
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "r > 1 and ln(r) / (r - 1) = x for the six x");
+    return 0;
+}
+
+# The Rust doc comment's bound: at most 9 Newton steps for x ≤ 0.98, over 10,000 x across (0, 0.98].
+fn solve_iteration_bound() {
+    test_group("pharmacology: the solve takes at most 9 steps for x <= 0.98");
+    var kw[8];
+    var worst = 0;
+    var step: f64 = 0.98 / 10000.0;
+    var x: f64 = step;
+    var k = 0;
+    while (k < 10000) {
+        var r: f64 = _msk_solve_rate_ratio_n(x, &kw);
+        if (load64(&kw) > worst) { worst = load64(&kw); }
+        x = x + step;
+        k = k + 1;
+    }
+    assert(worst <= 9, "at most 9");
+    assert(worst >= 1, "and at least one");
+    return 0;
+}
+
+# 1 if C string `got` is the C string `want`.
+fn is(got, want) {
+    var n = strlen(want);
+    if (strlen(got) != n) { return 0; }
+    return memeq(got, want, n);
+}
+
+# Each DrugMechanism member names its Rust variant; values outside the enums map to nothing.
+fn enum_names_and_maps() {
+    test_group("pharmacology: DrugMechanism's names, the maps outside their enums");
+    assert_eq(is(msk_drug_mechanism_name(MSK_DRUG_MECHANISM_AGONIST), "Agonist"), 1, "Agonist");
+    assert_eq(is(msk_drug_mechanism_name(MSK_DRUG_MECHANISM_ANTAGONIST), "Antagonist"), 1, "Antagonist");
+    var pam = msk_drug_mechanism_name(MSK_DRUG_MECHANISM_POSITIVE_ALLOSTERIC_MODULATOR);
+    assert_eq(is(pam, "PositiveAllostericModulator"), 1, "PositiveAllostericModulator");
+    var ri = msk_drug_mechanism_name(MSK_DRUG_MECHANISM_REUPTAKE_INHIBITOR);
+    assert_eq(is(ri, "ReuptakeInhibitor"), 1, "ReuptakeInhibitor");
+    var pa = msk_drug_mechanism_name(MSK_DRUG_MECHANISM_PARTIAL_AGONIST);
+    assert_eq(is(pa, "PartialAgonist"), 1, "PartialAgonist");
+    assert_eq(is(msk_drug_mechanism_name(MSK_DRUG_MECHANISM_RELEASER), "Releaser"), 1, "Releaser");
+    assert_eq(MSK_DRUG_MECHANISM_RELEASER + 1, MSK_DRUG_MECHANISM_COUNT, "the count follows the last member");
+    assert_eq(is(msk_drug_mechanism_name(MSK_DRUG_MECHANISM_COUNT), "Unknown"), 1, "6 is no mechanism");
+    assert_eq(_msk_receptor_to_transmitter(MSK_RECEPTOR_SUBTYPE_COUNT), 0 - 1, "receptor 19: no transmitter");
+    assert_eq(_msk_transporter_to_transmitter(0 - 1), 0 - 1, "transporter -1: no transmitter");
+    assert_eq(_msk_transmitter_receptor_count(12), 0, "target 12: no receptors");
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    var gaba: *MskTransmitterState = _msk_transmitter_at(&nt, _MSK_TRANSMITTER_TARGET_GABA);
+    assert_eq(gaba, &nt + _MSK_NTP_GABA, "a target's transmitter is the profile's own");
+    return 0;
+}
+
+# 1 when the `n` words at `a` and `b` hold the same bits.
+fn same_words(a, b, n) {
+    var k = 0;
+    while (k < n) {
+        if (load64(a + 8 * k) != load64(b + 8 * k)) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Each binding's document reads back bit for bit, and every mechanism and transporter round-trips.
+fn round_trips() {
+    test_group("pharmacology: serde round trips");
+    var sb = str_builder_new();
+    var rb: MskReceptorBinding;
+    rb.receptor = MSK_RECEPTOR_SUBTYPE_NICOTINIC_A7;
+    rb.ec50 = 0.045;
+    var nz: f64 = -0.0;
+    rb.hill_coeff = nz;
+    rb.mechanism = MSK_DRUG_MECHANISM_PARTIAL_AGONIST;
+    var rw = &rb;
+    store64(rw + 24, 1);
+    var t, v = msk_receptor_binding_to_json(sb, &rb);
+    var back: MskReceptorBinding;
+    var t2, v2 = msk_receptor_binding_from_json(load64(sb), load64(sb + 8), &back);
+    assert_eq(is_err_result(t2), 0, "a ReceptorBinding reads");
+    assert_eq(same_words(&rb, &back, 5), 1, "bit for bit");
+    var tb: MskTransporterBinding;
+    tb.transporter = MSK_TRANSPORTER_TYPE_NET;
+    tb.ec50 = 0.085;
+    tb.hill_coeff = 1.3;
+    tb.emax = 0.75;
+    store64(sb + 8, 0);
+    var t3, v3 = msk_transporter_binding_to_json(sb, &tb);
+    var tback: MskTransporterBinding;
+    var t4, v4 = msk_transporter_binding_from_json(load64(sb), load64(sb + 8), &tback);
+    assert_eq(is_err_result(t4), 0, "a TransporterBinding reads");
+    assert_eq(same_words(&tb, &tback, 4), 1, "bit for bit");
+    var kw[8];
+    var ok = 1;
+    var k = 0;
+    while (k < MSK_DRUG_MECHANISM_COUNT) {
+        store64(sb + 8, 0);
+        var t5, v5 = msk_drug_mechanism_to_json(sb, k);
+        var t6, v6 = msk_drug_mechanism_from_json(load64(sb), load64(sb + 8), &kw);
+        if (is_err_result(t6) == 1 || load64(&kw) != k) { ok = 0; }
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "every DrugMechanism");
+    var bad = "{\"receptor\":\"D2\",\"ec50\":0.2,\"hill_coeff\":1.0,\"emax\":0.9,\"mechanism\":\"Inverse\"}";
+    var t7, v7 = msk_receptor_binding_from_json(bad, strlen(bad), &back);
+    assert_eq(v7, MSK_ERR_DESERIALIZE, "an unknown mechanism is refused");
+    assert_eq(same_words(&rb, &back, 5), 1, "and *out is untouched");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: each writer that needs
+# more room returns Err(MSK_ERR_OUT_OF_MEMORY), never exits, and never writes past the buffer.
+fn refused_growth() {
+    test_group("pharmacology: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var rb: MskReceptorBinding;
+    rb.receptor = MSK_RECEPTOR_SUBTYPE_GABA_A;
+    rb.ec50 = 0.15;
+    rb.hill_coeff = 1.2;
+    rb.emax = 0.8;
+    rb.mechanism = MSK_DRUG_MECHANISM_POSITIVE_ALLOSTERIC_MODULATOR;
+    var t, v = msk_receptor_binding_to_json_a(a, sb, &rb);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "ReceptorBinding to_json");
+    var t2, v2 = msk_receptor_binding_debug(a, sb, 1, &rb);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "ReceptorBinding debug");
+    var tb: MskTransporterBinding;
+    tb.transporter = MSK_TRANSPORTER_TYPE_SERT;
+    tb.ec50 = 0.1;
+    tb.hill_coeff = 1.5;
+    tb.emax = 0.85;
+    var t3, v3 = msk_transporter_binding_to_json_a(a, sb, &tb);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "TransporterBinding to_json");
+    var t4, v4 = msk_transporter_binding_debug(a, sb, 0, &tb);
+    assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "TransporterBinding debug");
+    store64(sb + 8, 0);
+    var t5, v5 = msk_drug_mechanism_debug(a, sb, 0, MSK_DRUG_MECHANISM_POSITIVE_ALLOSTERIC_MODULATOR);
+    assert_eq(v5, MSK_ERR_OUT_OF_MEMORY, "a 27-byte mechanism name");
+    assert_eq(load64(sb + 8), 0, "a name is all or nothing");
+    var ab: _MskAbsorption;
+    _msk_absorption_new(&ab, 5400.0, 39600.0);
+    assert_eq(_msk_absorption_dbg(a, sb, 0, 0, &ab), 0 - 1, "an Absorption's Debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# Runs the pharmacology suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    hill_zero_concentration();
+    hill_at_ec50();
+    hill_high_concentration();
+    hill_matches_classic_form();
+    hill_steep_curve();
+    pk_degenerate_profiles();
+    solve_rate_ratio();
+    solve_iteration_bound();
+    enum_names_and_maps();
+    round_trips();
+    refused_growth();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

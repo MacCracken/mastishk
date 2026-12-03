@@ -1,0 +1,578 @@
+# pharmacology.cyr — pharmacology: drug profiles, pharmacokinetics, dose-response, neurotransmitter coupling (Rust
+# 1.3.0's `pharmacology.rs`, M2b).
+#
+# Models drug compounds interacting with receptor subtypes to modify neurotransmitter dynamics: reuptake inhibitors
+# (SSRIs, stimulants), receptor agonists and antagonists, partial agonists, releasing agents and positive allosteric
+# modulators (benzodiazepines).
+#
+# Part 1 (this part): the Hill dose-response curve, DrugMechanism, the two binding types, the private absorption
+# profile (its four kinds and the Newton solve for the absorption rate), and the private maps from receptors and
+# transporters to the transmitter they act on.
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp`, `ln` and `pow` are the correctly rounded `_msk_km_cr_*`
+# (ADR 003). Each function is transcribed in the source's operation order. The name lists and the maps' tables come
+# from src/pharmacology_data.cyr, generated from the source; the constants from src/constants.cyr.
+
+# ── the Hill equation ──
+
+# The Hill dose-response curve: the effect (0..emax) at `concentration`, with half-maximal concentration `ec50` and
+# steepness `hill_coeff`. Evaluated as emax / (1 + (ec50 / c)^n), algebraically emax·cⁿ / (ec50ⁿ + cⁿ) with one `pow`
+# and no inf/inf when cⁿ overflows. 0 unless concentration and ec50 are both above 0 (NaN included). Mirrors
+# `hill_equation`.
+#must_use
+#pure
+fn msk_hill_equation(concentration: f64, ec50: f64, hill_coeff: f64, emax: f64): f64 {
+    if (concentration > 0.0 && ec50 > 0.0) {
+        var q: f64 = ec50 / concentration;
+        var p: f64 = _msk_km_cr_pow(q, hill_coeff);
+        var d: f64 = 1.0 + p;
+        var r: f64 = emax / d;
+        return r;
+    }
+    return 0.0;
+}
+
+# ── DrugMechanism (ADR 002 row 9) ──
+
+# How a drug acts at a receptor. Mirrors `DrugMechanism`:
+# - Agonist: activates the receptor, increasing downstream signaling;
+# - Antagonist: blocks the receptor, reducing downstream signaling;
+# - PositiveAllostericModulator: enhances the endogenous ligand's effect without direct activation (benzodiazepines
+#   on GABA-A);
+# - ReuptakeInhibitor: blocks the reuptake transporter (receptor-keyed; transporter bindings are preferred);
+# - PartialAgonist: activates the receptor up to a ceiling below full agonism, so it is an agonist at low endogenous
+#   tone and a functional antagonist at high tone (buspirone, buprenorphine, aripiprazole);
+# - Releaser: drives transporter-mediated efflux of the transmitter (amphetamine class); the binding's receptor only
+#   selects the transmitter.
+enum MskDrugMechanism {
+    MSK_DRUG_MECHANISM_AGONIST = 0;
+    MSK_DRUG_MECHANISM_ANTAGONIST = 1;
+    MSK_DRUG_MECHANISM_POSITIVE_ALLOSTERIC_MODULATOR = 2;
+    MSK_DRUG_MECHANISM_REUPTAKE_INHIBITOR = 3;
+    MSK_DRUG_MECHANISM_PARTIAL_AGONIST = 4;
+    MSK_DRUG_MECHANISM_RELEASER = 5;
+}
+
+# The number of DrugMechanism variants: every value is in 0 .. MSK_DRUG_MECHANISM_COUNT - 1.
+const MSK_DRUG_MECHANISM_COUNT = 6;
+
+# A mechanism's Rust variant name (`"Releaser"`), its Debug and serde text, or "Unknown" for a value that is no
+# variant.
+#must_use
+fn msk_drug_mechanism_name(k): cstring {
+    return _msk_name_at(&_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, k);
+}
+
+# ── the binding types ──
+
+# A drug's binding at one receptor subtype: the receptor (a ReceptorSubtype), the half-maximal effective
+# concentration (normalized 0..1), the Hill coefficient, the maximal effect (0..1), and the mechanism (a
+# DrugMechanism). Mirrors `ReceptorBinding`.
+struct MskReceptorBinding {
+    receptor: i64;
+    ec50: f64;
+    hill_coeff: f64;
+    emax: f64;
+    mechanism: i64;
+}
+
+# A drug's binding at one reuptake transporter: the transporter (a TransporterType), the half-maximal effective
+# concentration, the Hill coefficient, and the maximal reuptake inhibition (0..1). Mirrors `TransporterBinding`.
+struct MskTransporterBinding {
+    transporter: i64;
+    ec50: f64;
+    hill_coeff: f64;
+    emax: f64;
+}
+
+#assert sizeof(MskReceptorBinding) == 40, "MskReceptorBinding: two enum words and three f64s";
+#assert sizeof(MskTransporterBinding) == 32, "MskTransporterBinding: an enum word and three f64s";
+
+# ── Absorption (private) ──
+
+# The plasma concentration's time course, relative to its peak, for one profile: a tagged struct for Rust's private
+# data-carrying `Absorption` (ADR 002 row 10's form), its kind and up to three payload words (unused ones 0.0):
+# - Bateman { ka, ke, norm }: norm·(e^(−ke·t) − e^(−ka·t)), ka solved so the peak falls at Tmax;
+# - Coincident { tmax }: the ka = ke limit, (t/T)·e^(1 − t/T), when the requested Tmax is at or beyond 1/ke, the
+#   longest first-order kinetics can give for that half-life;
+# - Instant { ke }: no absorption phase (Tmax ≤ 0), e^(−ke·t);
+# - RampThenGone { tmax }: no valid half-life: a linear rise to the peak at Tmax, then eliminated.
+struct _MskAbsorption {
+    kind: i64;
+    a: f64;
+    b: f64;
+    c: f64;
+}
+
+# The kinds, in Rust's declaration order.
+const _MSK_ABSORPTION_BATEMAN = 0;
+const _MSK_ABSORPTION_COINCIDENT = 1;
+const _MSK_ABSORPTION_INSTANT = 2;
+const _MSK_ABSORPTION_RAMP_THEN_GONE = 3;
+const _MSK_ABSORPTION_KINDS = 4;
+
+# Solves ln(r) = x·(r − 1) for r > 1 given 0 < x < 1 (r = ka/ke) by Newton's method from above the root, which
+# converges monotonically (the function is concave): at most 30 steps, 9 for x ≤ 0.98. Stores the number of loop
+# entries at `kp` unless it is 0. Mirrors the private `solve_rate_ratio`, transcribed with its caps and tests (probe
+# P4).
+#must_use
+fn _msk_solve_rate_ratio_n(x: f64, kp): f64 {
+    var two_x: f64 = 2.0 / x;
+    var l: f64 = _msk_km_cr_ln(two_x);
+    var lm: f64 = _msk_max(l, 1.0);
+    var r: f64 = two_x * lm;
+    var k = 0;
+    while (k < 30) {
+        k = k + 1;
+        var lr: f64 = _msk_km_cr_ln(r);
+        var rm1: f64 = r - 1.0;
+        var xr: f64 = x * rm1;
+        var fv: f64 = lr - xr;
+        var inv: f64 = 1.0 / r;
+        var fp: f64 = inv - x;
+        if (fp >= 0.0) { break; }
+        var q: f64 = fv / fp;
+        var next: f64 = r - q;
+        if (next != next || next <= 1.0) { break; }
+        var d: f64 = next - r;
+        var ad: f64 = f64_abs(d);
+        var tol: f64 = 0.000001 * r;
+        var done = ad <= tol;
+        r = next;
+        if (done == 1) { break; }
+    }
+    if (kp != 0) { store64(kp, k); }
+    return r;
+}
+
+# _msk_solve_rate_ratio_n without the count.
+#must_use
+fn _msk_solve_rate_ratio(x: f64): f64 {
+    var r: f64 = _msk_solve_rate_ratio_n(x, 0);
+    return r;
+}
+
+# Sets *out to kind `kind` with payload (a, b, c).
+fn _msk_absorption_set(out: *_MskAbsorption, kind, a: f64, b: f64, c: f64) {
+    out.kind = kind;
+    out.a = a;
+    out.b = b;
+    out.c = c;
+    return 0;
+}
+
+# Fills *out with the absorption profile of a drug with time to peak `tmax` and elimination half-life `half_life`
+# (seconds). ke = ln 2 / half_life. A half-life that is not finite and positive gives RampThenGone; a Tmax that is
+# not gives Instant; ke·Tmax ≥ 0.98 gives Coincident (near the double root the Bateman difference loses precision,
+# and the limit is exact there); otherwise Bateman with ka from the solve, or Coincident if its peak is not a
+# positive finite number. Mirrors the private `Absorption::new`.
+fn _msk_absorption_new(out: *_MskAbsorption, tmax: f64, half_life: f64) {
+    if (half_life > 0.0 && _msk_is_finite(half_life) == 1) {
+        var ke: f64 = _MSK_LN_2 / half_life;
+        if (tmax > 0.0 && _msk_is_finite(tmax) == 1) {
+            var x: f64 = ke * tmax;
+            var inv_ke: f64 = 1.0 / ke;
+            if (x >= 0.98) { return _msk_absorption_set(out, _MSK_ABSORPTION_COINCIDENT, inv_ke, 0.0, 0.0); }
+            var r: f64 = _msk_solve_rate_ratio(x);
+            var ka: f64 = r * ke;
+            var nke: f64 = -ke;
+            var xe: f64 = nke * tmax;
+            var e1: f64 = _msk_km_cr_exp(xe);
+            var nka: f64 = -ka;
+            var xa: f64 = nka * tmax;
+            var e2: f64 = _msk_km_cr_exp(xa);
+            var peak: f64 = e1 - e2;
+            if (peak > 0.0 && _msk_is_finite(peak) == 1) {
+                var norm: f64 = 1.0 / peak;
+                return _msk_absorption_set(out, _MSK_ABSORPTION_BATEMAN, ka, ke, norm);
+            }
+            return _msk_absorption_set(out, _MSK_ABSORPTION_COINCIDENT, inv_ke, 0.0, 0.0);
+        }
+        return _msk_absorption_set(out, _MSK_ABSORPTION_INSTANT, ke, 0.0, 0.0);
+    }
+    return _msk_absorption_set(out, _MSK_ABSORPTION_RAMP_THEN_GONE, tmax, 0.0, 0.0);
+}
+
+# The concentration relative to the peak at time `t` after administration, clamped to 0..=1, and 0 for a value
+# that is not finite. Mirrors the private `Absorption::relative_concentration`.
+#must_use
+fn _msk_absorption_relative_concentration(p: *_MskAbsorption, t: f64): f64 {
+    var c: f64 = 0.0;
+    var kind = p.kind;
+    if (kind == _MSK_ABSORPTION_BATEMAN) {
+        var nke: f64 = -p.b;
+        var xe: f64 = nke * t;
+        var e1: f64 = _msk_km_cr_exp(xe);
+        var nka: f64 = -p.a;
+        var xa: f64 = nka * t;
+        var e2: f64 = _msk_km_cr_exp(xa);
+        var d: f64 = e1 - e2;
+        c = p.c * d;
+    } elif (kind == _MSK_ABSORPTION_COINCIDENT) {
+        var x: f64 = t / p.a;
+        var one_m: f64 = 1.0 - x;
+        var e: f64 = _msk_km_cr_exp(one_m);
+        c = x * e;
+    } elif (kind == _MSK_ABSORPTION_INSTANT) {
+        var nk: f64 = -p.a;
+        var xi: f64 = nk * t;
+        var ei: f64 = _msk_km_cr_exp(xi);
+        c = ei;
+    } elif (t < p.a) {
+        c = t / p.a;
+    } elif (t <= p.a) {
+        c = 1.0;
+    }
+    if (_msk_is_finite(c) == 1) {
+        var cl: f64 = _msk_clamp(c, 0.0, 1.0);
+        return cl;
+    }
+    return 0.0;
+}
+
+# ── TransmitterTarget (private) ──
+
+# Which transmitter a receptor or transporter acts on: the neurotransmitter profile's twelve transmitters, in the
+# profile's order (scripts/oracle/gen.py checks it), so a target indexes the profile's transmitter offsets
+# (_MSK_NTP_TRANSMITTERS) and the effect ledger. Mirrors the private `TransmitterTarget`.
+enum _MskTransmitterTarget {
+    _MSK_TRANSMITTER_TARGET_SEROTONIN = 0;
+    _MSK_TRANSMITTER_TARGET_DOPAMINE = 1;
+    _MSK_TRANSMITTER_TARGET_NOREPINEPHRINE = 2;
+    _MSK_TRANSMITTER_TARGET_GABA = 3;
+    _MSK_TRANSMITTER_TARGET_GLUTAMATE = 4;
+    _MSK_TRANSMITTER_TARGET_OXYTOCIN = 5;
+    _MSK_TRANSMITTER_TARGET_ENDORPHINS = 6;
+    _MSK_TRANSMITTER_TARGET_ACETYLCHOLINE = 7;
+    _MSK_TRANSMITTER_TARGET_BDNF = 8;
+    _MSK_TRANSMITTER_TARGET_HISTAMINE = 9;
+    _MSK_TRANSMITTER_TARGET_ENDOCANNABINOID = 10;
+    _MSK_TRANSMITTER_TARGET_OREXIN = 11;
+}
+
+# The transmitter receptor `subtype` primarily modulates, or -1 for a value that is no ReceptorSubtype. Mirrors the
+# private `receptor_to_transmitter` (its table generated from the match).
+#must_use
+#pure
+fn _msk_receptor_to_transmitter(subtype): i64 {
+    if (subtype < 0 || subtype >= MSK_RECEPTOR_SUBTYPE_COUNT) { return 0 - 1; }
+    return load64(&_MSK_RECEPTOR_TRANSMITTER + 8 * subtype);
+}
+
+# The number of receptor subtypes transmitter `target` acts through (for indirect agonism): 3, 2, 3 for serotonin,
+# dopamine and norepinephrine, 0 for the rest and for a value that is no target. Mirrors the private
+# `transmitter_receptors`' length.
+#must_use
+#pure
+fn _msk_transmitter_receptor_count(target): i64 {
+    if (target < 0 || target >= _MSK_PHARMACOLOGY_N_TRANSMITTERS) { return 0; }
+    return load64(&_MSK_TRANSMITTER_RECEPTOR_COUNT + 8 * target);
+}
+
+# The `j`th receptor subtype transmitter `target` acts through (j < _msk_transmitter_receptor_count(target)).
+# Mirrors the private `transmitter_receptors`' elements, in its order.
+#must_use
+#pure
+fn _msk_transmitter_receptor_at(target, j): i64 {
+    return load64(&_MSK_TRANSMITTER_RECEPTORS + 8 * (target * _MSK_TRANSMITTER_RECEPTORS_WIDTH + j));
+}
+
+# The transmitter `transporter` clears, or -1 for a value that is no TransporterType. Mirrors the private
+# `transporter_to_transmitter`.
+#must_use
+#pure
+fn _msk_transporter_to_transmitter(transporter): i64 {
+    if (transporter < 0 || transporter >= MSK_TRANSPORTER_TYPE_COUNT) { return 0 - 1; }
+    return load64(&_MSK_TRANSPORTER_TRANSMITTER + 8 * transporter);
+}
+
+# The transmitter state for `target` in the profile at `nt`, a pointer into it. Mirrors the private
+# `transmitter_mut`.
+#must_use
+#pure
+fn _msk_transmitter_at(nt: *MskNeurotransmitterProfile, target): *MskTransmitterState {
+    var w = nt;
+    return w + load64(&_MSK_NTP_TRANSMITTERS + 8 * target);
+}
+
+# The mean availability of the receptors transmitter `target` acts through, 1.0 when none are modeled. The sum is
+# Rust's `Iterator::sum::<f32>`, a fold from −0.0, then divided by the count. Mirrors the private
+# `mean_availability`.
+#must_use
+#pure
+fn _msk_mean_availability(map: *MskReceptorMap, target): f64 {
+    var n = _msk_transmitter_receptor_count(target);
+    if (n == 0) { return 1.0; }
+    var s: f64 = 0x8000000000000000;
+    var j = 0;
+    while (j < n) {
+        var r: *MskReceptorState = msk_receptor_map_get(map, _msk_transmitter_receptor_at(target, j));
+        s = s + r.availability;
+        j = j + 1;
+    }
+    var nf: f64 = f64_from(n);
+    var m: f64 = s / nf;
+    return m;
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends mechanism `k` as serde_json writes a DrugMechanism (`"Agonist"`), on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). A value that is no variant writes `"Unknown"`, which no reader takes.
+#must_use
+fn msk_drug_mechanism_to_json_a(a, sb, k): Result {
+    if (_msk_jw_unit(a, sb, msk_drug_mechanism_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_drug_mechanism_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_drug_mechanism_to_json(sb, k): Result {
+    return msk_drug_mechanism_to_json_a(default_alloc(), sb, k);
+}
+
+# Reads a DrugMechanism from the `n`-byte document at `buf` (`"Agonist"` or `{"Agonist":null}`), its tree on
+# allocator `a`: Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+#must_use
+fn msk_drug_mechanism_from_json_a(a, buf, n, out): Result {
+    var kw[8];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_unit(v, &_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, &kw) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "DrugMechanism", 13));
+    }
+    store64(out, load64(&kw));
+    return Ok(0);
+}
+
+# msk_drug_mechanism_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_drug_mechanism_from_json(buf, n, out): Result {
+    return msk_drug_mechanism_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends the binding at `p` as serde_json writes a ReceptorBinding: 0, or -1.
+fn _msk_receptor_binding_write(a, sb, p): i64 {
+    var w = p;
+    var name = &_MSK_RECEPTOR_BINDING_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_unit(a, sb, msk_receptor_subtype_name(load64(w)));
+    var k = 1;
+    while (k < 4) {
+        name = name + strlen(name) + 1;
+        e = e | _msk_jw_key(a, sb, name, 0);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_jw_f64(a, sb, x);
+        k = k + 1;
+    }
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_unit(a, sb, msk_drug_mechanism_name(load64(w + 32)));
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends ReceptorBinding `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_binding_to_json_a(a, sb, p: *MskReceptorBinding): Result {
+    if (_msk_receptor_binding_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_receptor_binding_to_json_a on the default allocator.
+#must_use
+fn msk_receptor_binding_to_json(sb, p: *MskReceptorBinding): Result {
+    return msk_receptor_binding_to_json_a(default_alloc(), sb, p);
+}
+
+# The ReceptorBinding at node `v` by serde's derive rules (every field required; by name, or the 5-element sequence
+# form) into the 40 bytes at `w`: 1, or 0 for a refusal.
+#must_use
+fn _msk_receptor_binding_from_node(v, w): i64 {
+    var form = _msk_jr_form(v, 5);
+    if (form == 0) { return 0; }
+    var name = &_MSK_RECEPTOR_BINDING_FIELDS;
+    var fv = _msk_jr_at(v, form, 0, name);
+    if (_msk_jr_unit(fv, &_MSK_RECEPTOR_SUBTYPE_NAMES, MSK_RECEPTOR_SUBTYPE_COUNT, w) == 0) { return 0; }
+    var k = 1;
+    while (k < 4) {
+        name = name + strlen(name) + 1;
+        if (_msk_jr_f64(_msk_jr_at(v, form, k, name), w + 8 * k) == 0) { return 0; }
+        k = k + 1;
+    }
+    name = name + strlen(name) + 1;
+    fv = _msk_jr_at(v, form, 4, name);
+    return _msk_jr_unit(fv, &_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, w + 32);
+}
+
+# Reads a ReceptorBinding from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
+# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_receptor_binding_from_json_a(a, buf, n, out: *MskReceptorBinding): Result {
+    var w[40];
+    if (_msk_receptor_binding_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorBinding", 15));
+    }
+    memcpy(out, &w, 40);
+    return Ok(0);
+}
+
+# msk_receptor_binding_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_receptor_binding_from_json(buf, n, out: *MskReceptorBinding): Result {
+    return msk_receptor_binding_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends the binding at `p` as serde_json writes a TransporterBinding: 0, or -1.
+fn _msk_transporter_binding_write(a, sb, p): i64 {
+    var w = p;
+    var name = &_MSK_TRANSPORTER_BINDING_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_unit(a, sb, msk_transporter_type_name(load64(w)));
+    var k = 1;
+    while (k < 4) {
+        name = name + strlen(name) + 1;
+        e = e | _msk_jw_key(a, sb, name, 0);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_jw_f64(a, sb, x);
+        k = k + 1;
+    }
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends TransporterBinding `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_transporter_binding_to_json_a(a, sb, p: *MskTransporterBinding): Result {
+    if (_msk_transporter_binding_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_transporter_binding_to_json_a on the default allocator.
+#must_use
+fn msk_transporter_binding_to_json(sb, p: *MskTransporterBinding): Result {
+    return msk_transporter_binding_to_json_a(default_alloc(), sb, p);
+}
+
+# The TransporterBinding at node `v` by serde's derive rules (every field required; by name, or the 4-element
+# sequence form) into the 32 bytes at `w`: 1, or 0 for a refusal.
+#must_use
+fn _msk_transporter_binding_from_node(v, w): i64 {
+    var form = _msk_jr_form(v, 4);
+    if (form == 0) { return 0; }
+    var name = &_MSK_TRANSPORTER_BINDING_FIELDS;
+    var fv = _msk_jr_at(v, form, 0, name);
+    if (_msk_jr_unit(fv, &_MSK_TRANSPORTER_TYPE_NAMES, MSK_TRANSPORTER_TYPE_COUNT, w) == 0) { return 0; }
+    var k = 1;
+    while (k < 4) {
+        name = name + strlen(name) + 1;
+        if (_msk_jr_f64(_msk_jr_at(v, form, k, name), w + 8 * k) == 0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Reads a TransporterBinding from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0)
+# with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_transporter_binding_from_json_a(a, buf, n, out: *MskTransporterBinding): Result {
+    var w[32];
+    if (_msk_transporter_binding_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "TransporterBinding", 18));
+    }
+    memcpy(out, &w, 32);
+    return Ok(0);
+}
+
+# msk_transporter_binding_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_transporter_binding_from_json(buf, n, out: *MskTransporterBinding): Result {
+    return msk_transporter_binding_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends mechanism `k` as the derive writes it, its variant name in both forms: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+# A value that is no variant writes `Unknown`.
+#must_use
+fn msk_drug_mechanism_debug(a, sb, alt, k): Result {
+    if (_msk_dbg_text(a, sb, msk_drug_mechanism_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends an enum field's `name: Variant` and the separator after it: 0, or -1.
+fn _msk_dbg_unit_field(a, sb, alt, depth, name, first, variant): i64 {
+    var e = _msk_dbg_field(a, sb, alt, depth, name, first);
+    e = e | _msk_dbg_text(a, sb, variant);
+    return e | _msk_dbg_next(a, sb, alt);
+}
+
+# Appends the f64 fields `from` .. `to` - 1 of the struct at `w`, named from `name` on in the list: 0, or -1. Returns
+# through *np the name after the last one written.
+fn _msk_dbg_f64_run(a, sb, alt, depth, w, from, to, name, np): i64 {
+    var e = 0;
+    var k = from;
+    while (k < to) {
+        e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_dbg_f64(a, sb, x);
+        e = e | _msk_dbg_next(a, sb, alt);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    store64(np, name);
+    return e;
+}
+
+# Appends ReceptorBinding `p` at `depth` as the derive writes it: 0, or -1.
+fn _msk_receptor_binding_dbg(a, sb, alt, depth, p): i64 {
+    var w = p;
+    var nw[8];
+    var name = &_MSK_RECEPTOR_BINDING_FIELDS;
+    var e = _msk_dbg_text(a, sb, "ReceptorBinding");
+    e = e | _msk_dbg_unit_field(a, sb, alt, depth, name, 1, msk_receptor_subtype_name(load64(w)));
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, w, 1, 4, name + strlen(name) + 1, &nw);
+    e = e | _msk_dbg_unit_field(a, sb, alt, depth, load64(&nw), 0, msk_drug_mechanism_name(load64(w + 32)));
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 5);
+}
+
+# Appends ReceptorBinding `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_binding_debug(a, sb, alt, p: *MskReceptorBinding): Result {
+    if (_msk_receptor_binding_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends TransporterBinding `p` at `depth` as the derive writes it: 0, or -1.
+fn _msk_transporter_binding_dbg(a, sb, alt, depth, p): i64 {
+    var w = p;
+    var nw[8];
+    var name = &_MSK_TRANSPORTER_BINDING_FIELDS;
+    var e = _msk_dbg_text(a, sb, "TransporterBinding");
+    e = e | _msk_dbg_unit_field(a, sb, alt, depth, name, 1, msk_transporter_type_name(load64(w)));
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, w, 1, 4, name + strlen(name) + 1, &nw);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 4);
+}
+
+# Appends TransporterBinding `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_transporter_binding_debug(a, sb, alt, p: *MskTransporterBinding): Result {
+    if (_msk_transporter_binding_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends the absorption profile at `p` at `depth` as the derive writes it, its variant as a struct
+# (`Bateman { ka: …, ke: …, norm: … }`): 0, or -1.
+fn _msk_absorption_dbg(a, sb, alt, depth, p): i64 {
+    var w = p;
+    var kind = load64(w);
+    var name = _msk_name_at(&_MSK_ABSORPTION_NAMES, _MSK_ABSORPTION_KINDS, kind);
+    if (kind == _MSK_ABSORPTION_BATEMAN) {
+        return _msk_dbg_f64_fields(a, sb, alt, depth, name, w + 8, 3, &_MSK_ABSORPTION_BATEMAN_FIELDS);
+    }
+    var fields = &_MSK_ABSORPTION_RAMP_THEN_GONE_FIELDS;
+    if (kind == _MSK_ABSORPTION_COINCIDENT) { fields = &_MSK_ABSORPTION_COINCIDENT_FIELDS; }
+    if (kind == _MSK_ABSORPTION_INSTANT) { fields = &_MSK_ABSORPTION_INSTANT_FIELDS; }
+    return _msk_dbg_f64_fields(a, sb, alt, depth, name, w + 8, 1, fields);
+}

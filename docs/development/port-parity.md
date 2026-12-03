@@ -535,3 +535,32 @@ every row).
   ns). Five receptors tick (one `exp` each) and share one `exp` for the EMA factor; the other 14 take the quiescent
   fast path.
 - **Gates:** `scripts/gates.sh` exits 0 in 316 s: 46,416 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (67 of 68). The first run failed lint and audit on one 121-column comment line in the fuzz harness, rewrapped.
+
+### 4.8 pharmacology, part 1 (M2b part 1, 2026-12-02)
+
+- **Rows:** 3,634, all ok:
+  - `hill_equation` (1,980, class C): 15 concentrations × 8 half-maximal concentrations × 7 Hill coefficients × 2
+    maxima across the guard's edges (±0, NaN, ±inf, negatives, subnormals, f64::MAX), and 300 seeded cases;
+  - `solve_rate_ratio` (326, class C), the root and the iteration count: P4's edges, the Rust test's six x, the edge
+    x = 0.98 and one ulp below it, and seeded families in (0, 1), at small x, near 1 and in [0.98, 1);
+  - `Absorption::new` (66) and `relative_concentration` (1,024), class C: every branch (Bateman for the six presets'
+    Tmax and half-lives, coincident at ke·Tmax ≥ 0.98, instant at Tmax ≤ 0 or NaN, a ramp for an invalid half-life,
+    the extremes), each across its time course, Tmax one ulp either side, and non-finite times;
+  - the enums, both bindings' documents (the sequence form, a missing field, a wrong-case or numeric variant, the
+    `{"Name":null}` form, a repeated field) and Debug text, the private maps and `mean_availability` on seeded
+    receptor maps, class A.
+- **The maps are read from the source.** `receptor_to_transmitter`, `transmitter_receptors` and
+  `transporter_to_transmitter` become tables generated from their `match` arms, each checked to cover its enum, and
+  TransmitterTarget is checked to be the profile's twelve transmitters in order, so a target indexes them.
+- **A Rust semantic pinned:** `mean_availability` sums with `Iterator::sum::<f32>()`, and current std folds a float
+  sum from −0.0 (core's `float_iter_sum_identity` test pins it; earlier releases folded from +0.0), so the port's sum
+  starts at −0.0. Only a sum of −0.0s shows it, staying −0.0; one row has one.
+- **Tests:** `tests/pharmacology.tcyr` has 46 assertions: the 5 Hill tests, `test_solve_rate_ratio` and
+  `test_pk_degenerate_profiles` as written (`f32::MAX` taken both as f32's value and as f64's), the solve's
+  documented bound (at most 9 steps for x ≤ 0.98: true over 10,000 x), DrugMechanism's names, the maps outside their
+  enums, bit-exact round trips and refused allocations.
+- **Fuzz:** 750 of 50,000 inputs read as a binding, every enum in range and every f64 finite.
+- **Benches:** `msk_hill_equation` 150 ns (one `pow`); `_msk_absorption_new` cold 543 ns (the solve and two `exp`);
+  `relative_concentration` (Bateman) 103 ns. The cache that part 2 ports makes the solve a lookup after the first
+  tick.
+- **Gates:** `scripts/gates.sh` exits 0 in 242 s: 50,050 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (84 of 85).

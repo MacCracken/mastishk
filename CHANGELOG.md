@@ -89,6 +89,21 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **pharmacology, part 1** (M2b part 1) — `src/pharmacology.cyr`, the start of `pharmacology.rs`:
+  - `msk_hill_equation`, the Hill dose-response curve, on the correctly rounded `pow`;
+  - `MskDrugMechanism`, and `MskReceptorBinding` and `MskTransporterBinding` with their serde codecs and Debug;
+  - the private absorption profile: its four kinds (Bateman, the coincident limit, instant, a ramp for an invalid
+    half-life), their relative concentration, and the Newton solve for the absorption rate, transcribed with its
+    caps and tests as probe P4 proved it;
+  - the private maps from receptor and transporter to transmitter, and `mean_availability`, whose sum folds from
+    −0.0 as std's float `Sum` does.
+- **`src/pharmacology_data.cyr`** — generated: pharmacology.rs's name lists, and its private `match` maps as tables.
+- **The pharmacology rows** — 3,634 golden rows, all ok: `hill_equation` (1,980), the solve with its iteration count
+  (326), `Absorption::new` and `relative_concentration` (1,090), all class C at 0 ulp; the enums, bindings, maps and
+  Debug text (class A).
+- **`tests/pharmacology.tcyr`** (46 assertions) — pharmacology.rs's 5 Hill tests, `test_solve_rate_ratio` and
+  `test_pk_degenerate_profiles`; the solve's documented bound (at most 9 steps for x ≤ 0.98, over 10,000 x),
+  round trips and refused allocations. The binding readers join the fuzz harness, three part-1 benches the bench file.
 - **receptor** (M2a parts 2 and 3) — `src/receptor.cyr`, the port of `receptor.rs`:
   - `MskTransporterType` and `MskReceptorSubtype`, with append-only `MSK_` members, a name, serde and Debug for each;
   - `MskReceptorState` with `new` and `tick`. The tick is transcribed exactly: the occupancy EMA, then each side of

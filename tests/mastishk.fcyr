@@ -6,8 +6,8 @@
 # writers that read a caller's bytes (Rust's Display and `{:?}` of a String, the error writers). M1 part 3a: the JSON
 # readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. M2a
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
-# ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. Each type's codec joins with its module, set_inputs
-# with its.
+# ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings. Each
+# type's codec joins with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -23,6 +23,8 @@ include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
 include "src/receptor_data.cyr"
 include "src/receptor.cyr"
+include "src/pharmacology_data.cyr"
+include "src/pharmacology.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -39,6 +41,7 @@ var _fz_receptor_doc = 0;
 var _fz_occupancy_doc = 0;
 var _fz_map_doc = 0;
 var _fz_maps = 0;
+var _fz_bindings = 0;
 var _fz_profile_doc = 0;
 
 # xorshift64*: the next pseudo-random word.
@@ -241,6 +244,20 @@ fn fuzz_receptor(v) {
         if (fz_finite(load64(&w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
         j = j + 1;
     }
+    if (_msk_jr_unit(v, &_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, &kw) == 1) {
+        if (load64(&kw) < 0 || load64(&kw) >= MSK_DRUG_MECHANISM_COUNT) { _fz_bad = _fz_bad + 1; }
+    }
+    if (_msk_receptor_binding_from_node(v, &w) == 1) {
+        _fz_bindings = _fz_bindings + 1;
+        if (load64(&w) < 0 || load64(&w) >= MSK_RECEPTOR_SUBTYPE_COUNT) { _fz_bad = _fz_bad + 1; }
+        if (load64(&w + 32) < 0 || load64(&w + 32) >= MSK_DRUG_MECHANISM_COUNT) { _fz_bad = _fz_bad + 1; }
+        if (fz_finite(load64(&w + 8)) == 0 || fz_finite(load64(&w + 24)) == 0) { _fz_bad = _fz_bad + 1; }
+    }
+    if (_msk_transporter_binding_from_node(v, &w) == 1) {
+        _fz_bindings = _fz_bindings + 1;
+        if (load64(&w) < 0 || load64(&w) >= MSK_TRANSPORTER_TYPE_COUNT) { _fz_bad = _fz_bad + 1; }
+        if (fz_finite(load64(&w + 16)) == 0) { _fz_bad = _fz_bad + 1; }
+    }
     var map[912];
     if (_msk_rcm_from_node(v, &map) == 1) {
         _fz_maps = _fz_maps + 1;
@@ -259,7 +276,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 30);
+    var seeds = alloc(8 * 32);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -315,6 +332,9 @@ fn main() {
     store64(seeds + 216, _fz_receptor_doc);
     store64(seeds + 224, _fz_occupancy_doc);
     store64(seeds + 232, _fz_map_doc);
+    var rbs = "{\"receptor\":\"GabaA\",\"ec50\":0.15,\"hill_coeff\":1.2,\"emax\":0.8,\"mechanism\":\"Agonist\"}";
+    store64(seeds + 240, rbs);
+    store64(seeds + 248, "[\"Dat\",0.12,1.5,0.85]");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -326,7 +346,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(30)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(32)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -350,6 +370,8 @@ fn main() {
     fmt_int(_fz_receptor);
     print(", as a ReceptorMap: ", 20);
     fmt_int(_fz_maps);
+    print(", as a binding: ", 16);
+    fmt_int(_fz_bindings);
     println(")");
     return 0;
 }
