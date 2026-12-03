@@ -564,3 +564,27 @@ every row).
   `relative_concentration` (Bateman) 103 ns. The cache that part 2 ports makes the solve a lookup after the first
   tick.
 - **Gates:** `scripts/gates.sh` exits 0 in 242 s: 50,050 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (84 of 85).
+
+### 4.9 pharmacology, part 2: DrugProfile, ActiveDrug, the absorption cache (M2b part 2, 2026-12-02)
+
+- **Rows:** 1,279 more, all ok (pharmacology has 4,913):
+  - the six presets, read from the source's constructors (each name, list and value), and DrugProfile's documents:
+    2.0's own, a 1.x save without `transporter_bindings`, f32 text, the sequence form (only five entries read, since
+    the defaulted field sits before two required ones), a missing or null field, a non-string name, a lone surrogate,
+    an unknown variant in a binding, a repeated field;
+  - ActiveDrug: `new` over the dose's clamp and the non-finite guard; the PK step (1,055 rows, class C) over each
+    preset's course and the degenerate kinds; nine courses (class T): each preset dosed at 0.8 for two days at 1 min,
+    and the tests' courses; `is_negligible` one ulp either side of its two thresholds; the occupancies; documents and
+    Debug text;
+  - the absorption cache: the presets' keys three times over (hits), 42 keys (the 33rd clears it), and ±0 and NaN
+    keys (compared by bits), each get's count and profile; and its Debug text, each key the port's u64 bits of an
+    f64.
+- **The cache never changes a value:** every hit returns the cold solve's bits (rows and `tests/pharmacology.tcyr`).
+- **The owned types:** `tests/pharmacology.tcyr` checks a deep clone independent of its source, `ActiveDrug::new`
+  emptying the profile it takes, a second drop doing nothing, a profile grown to a hundred bindings, and refused
+  allocations (for the name, for the first binding, for a clone) each leaving the value as it was.
+- **Tests:** 80 assertions: 12 of pharmacology.rs's 31 tests and tests/integration.rs's `test_serde_drug_profile`.
+  Surface parity with pharmacology counted: 37 of 48. Ledger: 53 of 325.
+- **Fuzz:** 652 of 50,000 inputs read as a drug, each name valid UTF-8 and each value finite, then dropped.
+- **Benches:** a warm cache lookup 75 ns (the 6th of 6 keys); an active drug's PK step 112 ns (two `exp`).
+- **Gates:** `scripts/gates.sh` exits 0 in 245 s: 51,329 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 97% (113 of 116).

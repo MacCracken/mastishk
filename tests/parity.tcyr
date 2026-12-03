@@ -31,9 +31,11 @@
 #   and the private relax, time_to_reach and occupancy_ema_alpha), ReceptorOccupancies (Default, get, add, net_of),
 #   ReceptorMap (Default, get, get_mut, is_quiescent, tick_all), their serde documents and Debug text; the ticks and
 #   their pieces class C (0 ulp), trajectories class T, the rest A;
-# - `pharmacology` rows (M2b part 1): hill_equation, DrugMechanism, ReceptorBinding and TransporterBinding (serde,
-#   Debug), the private Absorption (new, relative_concentration, the solve with its iteration count, Debug) and the
-#   private transmitter maps with mean_availability; `exp`, `ln` and `pow` class C (0 ulp), the rest A;
+# - `pharmacology` rows (M2b parts 1 and 2): hill_equation, DrugMechanism, ReceptorBinding and TransporterBinding
+#   (serde, Debug), the private Absorption (new, relative_concentration, the solve with its iteration count, Debug),
+#   the private transmitter maps with mean_availability; the six DrugProfile presets, DrugProfile's and ActiveDrug's
+#   serde and Debug, ActiveDrug's new, PK tick, is_negligible and occupancies, the absorption cache; `exp`, `ln` and
+#   `pow` class C (0 ulp), trajectories T, the rest A;
 # - `math` rows: classes A and B on the builtins (abs, ceil), unary minus and src/mathx.cyr's Rust-semantics helpers;
 #   class C (exp, ln, cos, powf) on src/crmath.cyr's correctly rounded primitives (vendored from kimiya 2.0.1), at
 #   0 ulp (ADR 003). The stdlib's counterparts run as ungated shadow lines (port-parity.md §0, §2).
@@ -49,6 +51,7 @@ include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
 include "src/debug.cyr"
+include "src/owned.cyr"
 include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
 include "src/receptor_data.cyr"
@@ -1119,6 +1122,9 @@ fn _par_pharmacology(fp, fl): i64 {
         }
         return 1;
     }
+    if (fl > 26 && memeq(fp, "pharmacology::DrugProfile::", 26) == 1) { return _par_drug(fp, fl); }
+    if (fl > 25 && memeq(fp, "pharmacology::ActiveDrug::", 25) == 1) { return _par_drug(fp, fl); }
+    if (fl > 31 && memeq(fp, "pharmacology::AbsorptionCache::", 31) == 1) { return _par_drug(fp, fl); }
     if (_par_eq(fp, fl, "pharmacology::mean_availability") == 1 && n == 116) {
         _par_load_words(&_par_rcm, 0, 114);
         var ma: f64 = _msk_mean_availability(&_par_rcm, _par_in(115));
@@ -1195,6 +1201,275 @@ fn _par_pharmacology_text(fp, fl): i64 {
         return 1;
     }
     return _par_pharmacology_read(fp, fl);
+}
+
+# A profile from row inputs at `k0` (its name s:, each list's length v: then its entries, half_life, onset_delay)
+# into *p on the freelist: the index after it, or -1.
+fn _par_load_profile(p, k0): i64 {
+    var lw[8];
+    var np = _par_in_bytes(k0, &lw);
+    if (np == 0) { return 0 - 1; }
+    var hl_at = k0 + 1;
+    var nb = _par_in(hl_at);
+    var nt_at = hl_at + 1 + 5 * nb;
+    var nt = _par_in(nt_at);
+    var end = nt_at + 1 + 4 * nt;
+    var hl: f64 = _par_in(end);
+    var od: f64 = _par_in(end + 1);
+    var t, v = msk_drug_profile_new(p, np, load64(&lw), hl, od);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var b[40];
+    var k = 0;
+    while (k < nb) {
+        var at = hl_at + 1 + 5 * k;
+        store64(&b, _par_in(at));
+        _par_load_words(&b + 8, at + 1, 3);
+        store64(&b + 32, _par_in(at + 4));
+        var t2, v2 = msk_drug_profile_add_binding(p, &b);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < nt) {
+        var at2 = nt_at + 1 + 4 * k;
+        store64(&b, _par_in(at2));
+        _par_load_words(&b + 8, at2 + 1, 3);
+        var t3, v3 = msk_drug_profile_add_transporter_binding(p, &b);
+        k = k + 1;
+    }
+    return end + 2;
+}
+
+# The profile at `p` as row outputs: its name, each list's length then its entries, half_life, onset_delay.
+fn _par_got_profile(p: *MskDrugProfile) {
+    _par_got_text(p.name, p.name_len);
+    _par_got_seq(p.n_bindings);
+    var k = 0;
+    while (k < p.n_bindings) {
+        var b = p.bindings + 40 * k;
+        _par_got_i(load64(b));
+        _par_got_words(b + 8, 3);
+        _par_got_i(load64(b + 32));
+        k = k + 1;
+    }
+    _par_got_seq(p.n_transporter_bindings);
+    k = 0;
+    while (k < p.n_transporter_bindings) {
+        var tb = p.transporter_bindings + 32 * k;
+        _par_got_i(load64(tb));
+        _par_got_words(tb + 8, 3);
+        k = k + 1;
+    }
+    var w = p;
+    _par_got_words(w + _MSK_DP_HALF_LIFE, 2);
+    return 0;
+}
+
+var _par_dp[88];
+var _par_ad[112];
+var _par_cache[1544];
+
+# The DrugProfile, ActiveDrug and absorption cache rows (M2b part 2).
+fn _par_drug(fp, fl): i64 {
+    var n = _par_in_n;
+    var dp = &_par_dp;
+    var ad = &_par_ad;
+    var k = 0;
+    var pt = 0;
+    var pv = 0;
+    if (_par_eq(fp, fl, "pharmacology::DrugProfile::ssri_fluoxetine") == 1) {
+        pt, pv = msk_drug_profile_ssri_fluoxetine(dp);
+    } elif (_par_eq(fp, fl, "pharmacology::DrugProfile::ssri_sertraline") == 1) {
+        pt, pv = msk_drug_profile_ssri_sertraline(dp);
+    } elif (_par_eq(fp, fl, "pharmacology::DrugProfile::benzodiazepine_diazepam") == 1) {
+        pt, pv = msk_drug_profile_benzodiazepine_diazepam(dp);
+    } elif (_par_eq(fp, fl, "pharmacology::DrugProfile::benzodiazepine_alprazolam") == 1) {
+        pt, pv = msk_drug_profile_benzodiazepine_alprazolam(dp);
+    } elif (_par_eq(fp, fl, "pharmacology::DrugProfile::stimulant_amphetamine") == 1) {
+        pt, pv = msk_drug_profile_stimulant_amphetamine(dp);
+    } elif (_par_eq(fp, fl, "pharmacology::DrugProfile::stimulant_methylphenidate") == 1) {
+        pt, pv = msk_drug_profile_stimulant_methylphenidate(dp);
+    } else {
+        pt = 0 - 1;
+    }
+    if (pt != 0 - 1) {
+        if (is_err_result(pt) == 1) { return 0 - 1; }
+        _par_got_profile(dp);
+        msk_drug_profile_drop(dp);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::ActiveDrug::new") == 1 && n == 1) {
+        var t0, v0 = msk_drug_profile_ssri_sertraline(dp);
+        var dose: f64 = _par_in(0);
+        msk_active_drug_new(ad, dp, dose);
+        _par_got_words(ad + _MSK_DP_SIZE, 3);
+        msk_active_drug_drop(ad);
+        return 1;
+    }
+    var is_pk = _par_eq(fp, fl, "pharmacology::ActiveDrug::tick_pk");
+    var is_pkn = _par_eq(fp, fl, "pharmacology::ActiveDrug::tick_pk_n");
+    if ((is_pk == 1 || is_pkn == 1) && n == 5) {
+        var od: f64 = _par_in(0);
+        var hl: f64 = _par_in(1);
+        var t1, v1 = msk_drug_profile_new(dp, "x", 1, hl, od);
+        var d2: f64 = _par_in(2);
+        msk_active_drug_new(ad, dp, d2);
+        store64(ad + _MSK_DP_SIZE + 16, _par_in(2));
+        if (is_pk == 1) {
+            store64(ad + _MSK_DP_SIZE + 8, _par_in(3));
+            var dt: f64 = _par_in(4);
+            _msk_active_drug_tick_pk(ad, dt);
+        } else {
+            var dt2: f64 = _par_in(3);
+            var steps = _par_in(4);
+            while (k < steps) {
+                _msk_active_drug_tick_pk(ad, dt2);
+                k = k + 1;
+            }
+        }
+        _par_got_words(ad + _MSK_DP_SIZE, 2);
+        msk_active_drug_drop(ad);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::ActiveDrug::is_negligible") == 1 && n == 3) {
+        store64(ad + _MSK_DP_ONSET_DELAY, _par_in(0));
+        store64(ad + _MSK_DP_SIZE + 8, _par_in(1));
+        store64(ad + _MSK_DP_SIZE, _par_in(2));
+        _par_got_i(msk_active_drug_is_negligible(ad));
+        return 1;
+    }
+    var is_oa = _par_eq(fp, fl, "pharmacology::ActiveDrug::occupancy_at");
+    var is_ot = _par_eq(fp, fl, "pharmacology::ActiveDrug::occupancy_at_transporter");
+    if ((is_oa == 1 || is_ot == 1) && n == 4) {
+        store64(ad + _MSK_DP_SIZE, _par_in(0));
+        var b[40];
+        store64(&b, 0);
+        _par_load_words(&b + 8, 1, 3);
+        var o: f64 = 0.0;
+        if (is_oa == 1) {
+            o = msk_active_drug_occupancy_at(ad, &b);
+        } else {
+            o = msk_active_drug_occupancy_at_transporter(ad, &b);
+        }
+        _par_got_f(o);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::AbsorptionCache::debug") == 1) {
+        var cd = &_par_cache;
+        _msk_absorption_cache_clear(cd);
+        var abd[32];
+        while (2 * k + 1 < n) {
+            store64(dp + _MSK_DP_ONSET_DELAY, _par_in(2 * k));
+            store64(dp + _MSK_DP_HALF_LIFE, _par_in(2 * k + 1));
+            _msk_absorption_cache_get(cd, dp, &abd);
+            k = k + 1;
+        }
+        if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+        var alt = 0;
+        while (alt < 2) {
+            store64(_par_jsb + 8, 0);
+            if (_msk_absorption_cache_dbg(default_alloc(), _par_jsb, alt, 0, cd) != 0) { return 0 - 1; }
+            _par_got_text(load64(_par_jsb), load64(_par_jsb + 8));
+            alt = alt + 1;
+        }
+        memset(dp, 0, 88);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "pharmacology::AbsorptionCache::get") == 1) {
+        var c = &_par_cache;
+        _msk_absorption_cache_clear(c);
+        var ab[32];
+        while (2 * k + 1 < n) {
+            store64(dp + _MSK_DP_ONSET_DELAY, _par_in(2 * k));
+            store64(dp + _MSK_DP_HALF_LIFE, _par_in(2 * k + 1));
+            _msk_absorption_cache_get(c, dp, &ab);
+            _par_got_i(load64(c));
+            _par_got_i(load64(&ab));
+            _par_got_words(&ab + 8, 3);
+            k = k + 1;
+        }
+        memset(dp, 0, 88);
+        return 1;
+    }
+    return _par_drug_text(fp, fl);
+}
+
+# The DrugProfile and ActiveDrug serde and Debug rows.
+fn _par_drug_text(fp, fl): i64 {
+    var n = _par_in_n;
+    var dp = &_par_dp;
+    var ad = &_par_ad;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    var kind = 0;
+    if (_par_eq(fp, fl, "pharmacology::DrugProfile::to_json") == 1) { kind = 1; }
+    if (_par_eq(fp, fl, "pharmacology::DrugProfile::debug") == 1) { kind = 2; }
+    if (_par_eq(fp, fl, "pharmacology::ActiveDrug::to_json") == 1) { kind = 3; }
+    if (_par_eq(fp, fl, "pharmacology::ActiveDrug::debug") == 1) { kind = 4; }
+    if (kind != 0 && n > 1) {
+        var end = _par_load_profile(dp, 0);
+        if (end < 0) { return 0 - 1; }
+        if (kind >= 3) {
+            msk_active_drug_new(ad, dp, 0.0);
+            _par_load_words(ad + _MSK_DP_SIZE, end, 3);
+        }
+        var alt = 0;
+        var e = 0;
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            if (kind == 1) {
+                var t, v = msk_drug_profile_to_json(sb, dp);
+                e = e | is_err_result(t);
+                alt = 1;
+            } elif (kind == 2) {
+                var t2, v2 = msk_drug_profile_debug(a, sb, alt, dp);
+                e = e | is_err_result(t2);
+            } elif (kind == 3) {
+                var t3, v3 = msk_active_drug_to_json(sb, ad);
+                e = e | is_err_result(t3);
+                alt = 1;
+            } else {
+                var t4, v4 = msk_active_drug_debug(a, sb, alt, ad);
+                e = e | is_err_result(t4);
+            }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        msk_drug_profile_drop(dp);
+        msk_active_drug_drop(ad);
+        if (e != 0) { return 0 - 1; }
+        return 1;
+    }
+    var rk = 0;
+    if (_par_eq(fp, fl, "pharmacology::DrugProfile::from_json") == 1) { rk = 1; }
+    if (_par_eq(fp, fl, "pharmacology::ActiveDrug::from_json") == 1) { rk = 2; }
+    if (rk == 0 || n != 1) { return 0; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var lw[8];
+    var p = _par_in_bytes(0, &lw);
+    if (p == 0) { return 0 - 1; }
+    var t5 = 0;
+    var v5 = 0;
+    if (rk == 1) {
+        t5, v5 = msk_drug_profile_from_json_a(_par_jarena, p, load64(&lw), dp);
+    } else {
+        t5, v5 = msk_active_drug_from_json_a(_par_jarena, p, load64(&lw), ad);
+    }
+    if (is_err_result(t5) == 1) {
+        _par_got_err(v5);
+        return 1;
+    }
+    if (rk == 1) {
+        _par_got_profile(dp);
+        msk_drug_profile_drop(dp);
+    } else {
+        _par_got_profile(ad);
+        _par_got_words(ad + _MSK_DP_SIZE, 3);
+        msk_active_drug_drop(ad);
+    }
+    return 1;
 }
 
 # The pharmacology reader rows: a document in, the value or E:Deserialize out.

@@ -1,0 +1,133 @@
+# owned.cyr — the memory behind mastishk's owned types (D8, ADR 002 row 4): the allocator their buffers come from,
+# and the growable buffers that stand in for Rust's `Vec` and `String` fields.
+#
+# Rust's DrugProfile, ActiveDrug, PharmacologyState, Circuit and SpikingNetwork own heap data, and `Clone` deep-copies
+# it. Here an owned struct records the Allocator its buffers came from (`owner`), so growing, dropping and cloning
+# go back to the same one. The default owner is the freelist (lib/freelist.cyr), whose blocks free one by one:
+# `msk_freelist_alloc()` wraps it in lib/alloc.cyr's Allocator vtable, so an owned type takes any Allocator through
+# its `_a` constructor (a test's refusing one included). An allocation that is refused is an
+# Err(MSK_ERR_OUT_OF_MEMORY), never an exit. Buffers are reserved when elements are added, never in a steady-state
+# tick (D8).
+#
+# A growable buffer is three consecutive words in its struct: (pointer, length, capacity), the length and capacity
+# in elements. The helpers below take the address of the first.
+
+# The freelist Allocator's vtable, in static storage (as lib/alloc.cyr keeps default_alloc's): alloc, realloc, free,
+# reset, state.
+var _msk_freelist_vtable: i64[5];
+var _msk_freelist_ready = 0;
+
+# The freelist vtable's alloc: `size` bytes, or 0.
+fn _msk_fl_alloc(state, size): i64 {
+    return fl_alloc(size);
+}
+
+# The freelist vtable's realloc: a new block of `new_size` bytes holding the old block's first bytes, the old block
+# freed; or 0 with the old block kept.
+fn _msk_fl_realloc(state, old_ptr, old_size, new_size): i64 {
+    var p = fl_alloc(new_size);
+    if (p == 0) { return 0; }
+    if (old_ptr != 0) {
+        var n = old_size;
+        if (new_size < n) { n = new_size; }
+        if (n > 0) { memcpy(p, old_ptr, n); }
+        fl_free(old_ptr);
+    }
+    return p;
+}
+
+# The freelist vtable's free (0 is ignored).
+fn _msk_fl_free(state, ptr): i64 {
+    if (ptr != 0) { fl_free(ptr); }
+    return 0;
+}
+
+# The freelist vtable's reset: nothing (its blocks free one by one).
+fn _msk_fl_reset(state): i64 {
+    return 0;
+}
+
+# The freelist as an Allocator (lib/alloc.cyr's vtable): blocks that free one by one, the default owner of
+# mastishk's buffers. Every call returns the same Allocator.
+#must_use
+fn msk_freelist_alloc(): i64 {
+    if (_msk_freelist_ready == 0) {
+        var v = &_msk_freelist_vtable;
+        store64(v, &_msk_fl_alloc);
+        store64(v + 8, &_msk_fl_realloc);
+        store64(v + 16, &_msk_fl_free);
+        store64(v + 24, &_msk_fl_reset);
+        store64(v + 32, 0);
+        _msk_freelist_ready = 1;
+    }
+    return &_msk_freelist_vtable;
+}
+
+# The most elements a buffer holds: far past any profile or network, and small enough that no size overflows.
+const _MSK_BUF_MAX = 1073741824;
+
+# Reserves room for `need` elements of `esize` bytes in the buffer at `slot` (its pointer, length, capacity words),
+# on allocator `owner`: at least double the capacity, and at least 4. 0, or -1 with the buffer unchanged.
+#must_use
+fn _msk_buf_reserve(owner, slot, need, esize): i64 {
+    var cap = load64(slot + 16);
+    if (need <= cap) { return 0; }
+    if (need > _MSK_BUF_MAX) { return 0 - 1; }
+    var nc = 2 * cap;
+    if (nc < 4) { nc = 4; }
+    if (nc < need) { nc = need; }
+    var p = alloc_via(owner, nc * esize);
+    if (p == 0) { return 0 - 1; }
+    var old = load64(slot);
+    var len = load64(slot + 8);
+    if (len > 0) { memcpy(p, old, len * esize); }
+    if (old != 0) { free_via(owner, old); }
+    store64(slot, p);
+    store64(slot + 16, nc);
+    return 0;
+}
+
+# Appends the `esize` bytes at `elem` to the buffer at `slot` on allocator `owner`: 0, or -1 with it unchanged.
+#must_use
+fn _msk_buf_push(owner, slot, elem, esize): i64 {
+    var len = load64(slot + 8);
+    if (_msk_buf_reserve(owner, slot, len + 1, esize) != 0) { return 0 - 1; }
+    memcpy(load64(slot) + len * esize, elem, esize);
+    store64(slot + 8, len + 1);
+    return 0;
+}
+
+# Frees the buffer at `slot` on allocator `owner` and empties its three words.
+fn _msk_buf_free(owner, slot) {
+    if (load64(slot) != 0) { free_via(owner, load64(slot)); }
+    store64(slot, 0);
+    store64(slot + 8, 0);
+    store64(slot + 16, 0);
+    return 0;
+}
+
+# Copies the buffer at `src` (elements of `esize` bytes) into the empty slot at `dst` on allocator `owner`, its
+# capacity the source's length: 0, or -1 with `dst` still empty.
+#must_use
+fn _msk_buf_clone(owner, dst, src, esize): i64 {
+    store64(dst, 0);
+    store64(dst + 8, 0);
+    store64(dst + 16, 0);
+    var len = load64(src + 8);
+    if (len == 0) { return 0; }
+    if (_msk_buf_reserve(owner, dst, len, esize) != 0) { return 0 - 1; }
+    memcpy(load64(dst), load64(src), len * esize);
+    store64(dst + 8, len);
+    return 0;
+}
+
+# A copy of the `n` bytes at `p`, NUL-terminated, on allocator `owner`, or 0 when it is refused.
+#must_use
+fn _msk_bytes_dup(owner, p, n): i64 {
+    if (n < 0 || n > _MSK_BUF_MAX) { return 0; }
+    var q = alloc_via(owner, n + 1);
+    if (q == 0) { return 0; }
+    if (n > 0) { memcpy(q, p, n); }
+    store8(q + n, 0);
+    return q;
+}

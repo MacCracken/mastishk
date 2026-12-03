@@ -1,11 +1,12 @@
 # mastishk — src/pharmacology.cyr: Rust 1.3.0's pharmacology tests, ported (M2b)
 # Stdlib auto-included via cyrius.cyml
 #
-# Part 1: pharmacology.rs's 7 tests on the Hill equation, the absorption-rate solve and the absorption profile, as
-# they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23; `f32::MAX` taken both as f32's value
-# and as f64's). tests/golden/pharmacology.tsv holds every function's exact values; here also what no row reaches:
-# each DrugMechanism member's name, values outside the enums, bit-exact round trips, refused allocations, and the
-# solve's iteration bound.
+# Part 1: pharmacology.rs's 7 tests on the Hill equation, the absorption-rate solve and the absorption profile. Part
+# 2: its 5 tests on DrugProfile's presets and ActiveDrug's pharmacokinetics, and tests/integration.rs's
+# `test_serde_drug_profile`. As they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23;
+# `f32::MAX` taken both as f32's value and as f64's). tests/golden/pharmacology.tsv holds every function's exact
+# values; here also what no row reaches: each DrugMechanism member's name, values outside the enums, bit-exact round
+# trips, refused allocations, the solve's iteration bound, and the owned types' move, clone and drop.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -17,6 +18,7 @@ include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
 include "src/debug.cyr"
+include "src/owned.cyr"
 include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
 include "src/receptor_data.cyr"
@@ -320,6 +322,227 @@ fn refused_growth() {
     return 0;
 }
 
+# ── part 2: DrugProfile and ActiveDrug ──
+
+# Fills *out with preset `k` (Rust's six constructors, in source order).
+fn preset(out: *MskDrugProfile, k): i64 {
+    var t = 0;
+    var v = 0;
+    if (k == 0) { t, v = msk_drug_profile_ssri_fluoxetine(out); }
+    if (k == 1) { t, v = msk_drug_profile_ssri_sertraline(out); }
+    if (k == 2) { t, v = msk_drug_profile_benzodiazepine_diazepam(out); }
+    if (k == 3) { t, v = msk_drug_profile_benzodiazepine_alprazolam(out); }
+    if (k == 4) { t, v = msk_drug_profile_stimulant_amphetamine(out); }
+    if (k == 5) { t, v = msk_drug_profile_stimulant_methylphenidate(out); }
+    return is_err_result(t);
+}
+
+# rust src/pharmacology.rs: test_pk_absorption_phase
+fn pk_absorption_phase() {
+    test_group("pharmacology: test_pk_absorption_phase");
+    var dp: MskDrugProfile;
+    var t, v = msk_drug_profile_ssri_sertraline(&dp);
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &dp, 0.8);
+    assert(drug.plasma_concentration < _MSK_GUARD_EPSILON, "no concentration at t = 0");
+    _msk_active_drug_tick_pk(&drug, 10800.0);
+    var half: f64 = drug.plasma_concentration;
+    assert(half > 0.5 * 0.8 && half < 0.8, "well over half the peak by Tmax / 2");
+    _msk_active_drug_tick_pk(&drug, 10800.0);
+    assert_eq(within(drug.plasma_concentration, 0.8, 0.001), 1, "the dose at Tmax");
+    msk_active_drug_drop(&drug);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_pk_peak_is_at_tmax
+fn pk_peak_is_at_tmax() {
+    test_group("pharmacology: test_pk_peak_is_at_tmax");
+    var ok = 1;
+    var k = 0;
+    while (k < 6) {
+        var dp: MskDrugProfile;
+        preset(&dp, k);
+        var tmax: f64 = dp.onset_delay;
+        var ab: _MskAbsorption;
+        _msk_absorption_for_profile(&ab, &dp);
+        if (ab.kind != _MSK_ABSORPTION_BATEMAN) { ok = 0; }
+        var at: f64 = _msk_absorption_relative_concentration(&ab, tmax);
+        if (within(at, 1.0, 0.001) == 0) { ok = 0; }
+        var before: f64 = _msk_absorption_relative_concentration(&ab, 0.9 * tmax);
+        var after: f64 = _msk_absorption_relative_concentration(&ab, 1.1 * tmax);
+        if (before < at && after < at) {} else { ok = 0; }
+        msk_drug_profile_drop(&dp);
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "every preset is Bateman and peaks at its Tmax");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_pk_peak_and_elimination
+fn pk_peak_and_elimination() {
+    test_group("pharmacology: test_pk_peak_and_elimination");
+    var dp: MskDrugProfile;
+    var t, v = msk_drug_profile_benzodiazepine_alprazolam(&dp);
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &dp, 1.0);
+    _msk_active_drug_tick_pk(&drug, 5400.0);
+    assert_eq(within(drug.plasma_concentration, 1.0, 0.01), 1, "the peak at Tmax, 1.5 h");
+    _msk_active_drug_tick_pk(&drug, 39600.0);
+    assert_eq(within(drug.plasma_concentration, 0.5, 0.05), 1, "about half after one half-life, 11 h");
+    msk_active_drug_drop(&drug);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_pk_elimination_to_negligible
+fn pk_elimination_to_negligible() {
+    test_group("pharmacology: test_pk_elimination_to_negligible");
+    var dp: MskDrugProfile;
+    var t, v = msk_drug_profile_stimulant_methylphenidate(&dp);
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &dp, 0.5);
+    _msk_active_drug_tick_pk(&drug, 7200.0);
+    _msk_active_drug_tick_pk(&drug, 108000.0);
+    assert_eq(msk_active_drug_is_negligible(&drug), 1, "eliminated after about ten half-lives");
+    msk_active_drug_drop(&drug);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_preset_constructors
+fn preset_constructors() {
+    test_group("pharmacology: test_preset_constructors");
+    var ok = 1;
+    var k = 0;
+    while (k < 6) {
+        var dp: MskDrugProfile;
+        if (preset(&dp, k) != 0) { ok = 0; }
+        if (dp.name_len == 0) { ok = 0; }
+        if (dp.n_bindings == 0 && dp.n_transporter_bindings == 0) { ok = 0; }
+        if (dp.half_life > 0.0 && dp.onset_delay > 0.0) {} else { ok = 0; }
+        msk_drug_profile_drop(&dp);
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "each preset has a name, a binding, and positive times");
+    return 0;
+}
+
+# rust tests/integration.rs: test_serde_drug_profile
+fn serde_drug_profile() {
+    test_group("integration: test_serde_drug_profile");
+    var d: MskDrugProfile;
+    var t, v = msk_drug_profile_ssri_fluoxetine(&d);
+    var sb = str_builder_new();
+    var t2, v2 = msk_drug_profile_to_json(sb, &d);
+    var d2: MskDrugProfile;
+    var t3, v3 = msk_drug_profile_from_json(load64(sb), load64(sb + 8), &d2);
+    assert_eq(is_err_result(t3), 0, "it reads back");
+    assert_eq(d2.name_len == 10 && memeq(d2.name, "fluoxetine", 10) == 1, 1, "named fluoxetine");
+    assert_eq(within(d2.half_life, d.half_life, _MSK_GUARD_EPSILON), 1, "the same half-life");
+    msk_drug_profile_drop(&d);
+    msk_drug_profile_drop(&d2);
+    return 0;
+}
+
+# The owned types: a non-UTF-8 name refused, a deep clone independent of its source, a move leaving the source
+# empty, a second drop harmless, a hundred bindings, and refused allocations leaving everything as it was.
+fn ownership() {
+    test_group("pharmacology: DrugProfile and ActiveDrug own their buffers");
+    var dp: MskDrugProfile;
+    memset(&dp, 0, 88);
+    var t, v = msk_drug_profile_new(&dp, "cafÃ", 4, 100.0, 10.0);
+    assert_eq(v, MSK_ERR_INVALID_DRUG_PARAMETER, "a name that is not UTF-8 is refused");
+    assert_eq(dp.name, 0, "with *out untouched");
+    var t2, v2 = msk_drug_profile_stimulant_amphetamine(&dp);
+    var cp: MskDrugProfile;
+    var t3, v3 = msk_drug_profile_clone(&cp, &dp);
+    assert_eq(is_err_result(t3), 0, "a clone");
+    assert(cp.name != dp.name && cp.bindings != dp.bindings, "with its own buffers");
+    var b0: *MskReceptorBinding = msk_drug_profile_binding(&cp, 0);
+    b0.ec50 = 0.99;
+    var o0: *MskReceptorBinding = msk_drug_profile_binding(&dp, 0);
+    assert_eq(within(o0.ec50, 0.15, 0.000001), 1, "a change to the clone leaves the source");
+    assert_eq(msk_drug_profile_binding(&cp, 2), 0, "binding 2 of 2 is out of range");
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &cp, 0.7);
+    assert_eq(cp.name, 0, "ActiveDrug::new takes the profile: the source is empty");
+    assert_eq(drug.profile.n_bindings, 2, "and the drug holds its bindings");
+    var copy: MskActiveDrug;
+    var t4, v4 = msk_active_drug_clone(&copy, &drug);
+    assert(copy.profile.name != drug.profile.name, "an ActiveDrug clone is deep");
+    msk_active_drug_drop(&drug);
+    msk_active_drug_drop(&drug);
+    assert_eq(drug.profile.name, 0, "a second drop is harmless");
+    msk_active_drug_drop(&copy);
+    var big: MskDrugProfile;
+    var t5, v5 = msk_drug_profile_new(&big, "many", 4, 1.0, 1.0);
+    var rb: MskReceptorBinding;
+    rb.ec50 = 0.1;
+    rb.hill_coeff = 1.0;
+    rb.mechanism = MSK_DRUG_MECHANISM_AGONIST;
+    var k = 0;
+    while (k < 100) {
+        rb.receptor = k % MSK_RECEPTOR_SUBTYPE_COUNT;
+        var x: f64 = 0.01 * f64_from(k);
+        rb.emax = x;
+        var t6, v6 = msk_drug_profile_add_binding(&big, &rb);
+        k = k + 1;
+    }
+    var last: *MskReceptorBinding = msk_drug_profile_binding(&big, 99);
+    assert_eq(big.n_bindings == 100 && last.receptor == 99 % 19, 1, "a hundred bindings, the buffer grown");
+    assert_eq(within(last.emax, 0.99, 0.000001), 1, "each as added");
+    msk_drug_profile_drop(&big);
+    # Refused allocations: none for the name, then none for the first binding, then none for a clone's buffers.
+    var none = fail_after_n_allocs(0);
+    var r: MskDrugProfile;
+    memset(&r, 0, 88);
+    var t7, v7 = msk_drug_profile_new_a(none, &r, "x", 1, 1.0, 1.0);
+    assert_eq(v7, MSK_ERR_OUT_OF_MEMORY, "no room for the name: OutOfMemory");
+    assert_eq(r.name, 0, "with *out untouched");
+    var one = fail_after_n_allocs(1);
+    var t8, v8 = msk_drug_profile_new_a(one, &r, "x", 1, 1.0, 1.0);
+    assert_eq(is_err_result(t8), 0, "the name fits");
+    var t9, v9 = msk_drug_profile_add_binding(&r, &rb);
+    assert_eq(v9, MSK_ERR_OUT_OF_MEMORY, "the binding does not");
+    assert_eq(r.n_bindings, 0, "and the profile is unchanged");
+    var c2: MskDrugProfile;
+    memset(&c2, 0, 88);
+    var t10, v10 = msk_drug_profile_clone(&c2, &r);
+    assert_eq(v10, MSK_ERR_OUT_OF_MEMORY, "a clone on the spent allocator: OutOfMemory");
+    assert_eq(c2.name, 0, "with *dst untouched");
+    return 0;
+}
+
+# The cache: a hit gives the cold solve's bits, a 33rd distinct key clears it, keys compare by bits.
+fn absorption_cache() {
+    test_group("pharmacology: the absorption cache");
+    var c[1544];
+    _msk_absorption_cache_clear(&c);
+    var dp: MskDrugProfile;
+    var t, v = msk_drug_profile_benzodiazepine_alprazolam(&dp);
+    var cold: _MskAbsorption;
+    _msk_absorption_for_profile(&cold, &dp);
+    var warm: _MskAbsorption;
+    _msk_absorption_cache_get(&c, &dp, &warm);
+    _msk_absorption_cache_get(&c, &dp, &warm);
+    assert_eq(load64(&c), 1, "one entry after a miss and a hit");
+    assert_eq(memeq(&cold, &warm, 32), 1, "a hit has the cold solve's bits");
+    var k = 0;
+    while (k < 32) {
+        var od: f64 = 100.0 + f64_from(k);
+        dp.onset_delay = od;
+        _msk_absorption_cache_get(&c, &dp, &warm);
+        k = k + 1;
+    }
+    assert_eq(load64(&c), 1, "the 33rd distinct key cleared it, then went in");
+    var nz: f64 = -0.0;
+    dp.onset_delay = nz;
+    _msk_absorption_cache_get(&c, &dp, &warm);
+    dp.onset_delay = 0.0;
+    _msk_absorption_cache_get(&c, &dp, &warm);
+    assert_eq(load64(&c), 3, "-0.0 and 0.0 are two keys (their bits differ)");
+    msk_drug_profile_drop(&dp);
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -334,6 +557,14 @@ fn main() {
     enum_names_and_maps();
     round_trips();
     refused_growth();
+    pk_absorption_phase();
+    pk_peak_is_at_tmax();
+    pk_peak_and_elimination();
+    pk_elimination_to_negligible();
+    preset_constructors();
+    serde_drug_profile();
+    ownership();
+    absorption_cache();
     return assert_summary();
 }
 

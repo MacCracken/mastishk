@@ -2281,6 +2281,8 @@ def pharmacology_data():
     out += cyr_names("_MSK_DRUG_MECHANISM_NAMES", ph_enum("DrugMechanism"), "Rust: DrugMechanism's variants")
     out += cyr_names("_MSK_RECEPTOR_BINDING_FIELDS", ph_rb_fields(), "Rust: ReceptorBinding's fields")
     out += cyr_names("_MSK_TRANSPORTER_BINDING_FIELDS", ph_tb_fields(), "Rust: TransporterBinding's fields")
+    out += cyr_names("_MSK_DRUG_PROFILE_FIELDS", ph_dp_fields(), "Rust: DrugProfile's fields")
+    out += cyr_names("_MSK_ACTIVE_DRUG_FIELDS", ph_ad_fields(), "Rust: ActiveDrug's fields")
     kinds = ph_absorption_kinds()
     out += cyr_names("_MSK_ABSORPTION_NAMES", [n for n, _ in kinds], "Rust: the private Absorption's variants")
     for n, fields in kinds:
@@ -2298,7 +2300,25 @@ def pharmacology_data():
             f"const _MSK_TRANSMITTER_RECEPTORS_WIDTH = {width};", ""]
     tt = ph_transporter_transmitter()
     out += ["# Rust: transporter_to_transmitter, each TransporterType's TransmitterTarget.",
-            f"var _MSK_TRANSPORTER_TRANSMITTER: i64[{len(tt)}] = {{ {', '.join(map(str, tt))} }};"]
+            f"var _MSK_TRANSPORTER_TRANSMITTER: i64[{len(tt)}] = {{ {', '.join(map(str, tt))} }};", ""]
+    out += ["# The six DrugProfile presets, from `impl DrugProfile`'s constructors: each name, half-life and Tmax",
+            "# (seconds), and each binding's fields (an enum as its member). D1: every f32 literal is the nearest f64 of",
+            "# its decimal text.", ""]
+    vs, ts, ms = rc_subtypes(), rc_enum("TransporterType"), ph_enum("DrugMechanism")
+    for fn, pr in ph_presets():
+        P = f"MSK_DRUG_PROFILE_{fn.upper()}"
+        out += [f"# Rust: DrugProfile::{fn}()", f'var {P}_NAME = "{pr["name"]}";',
+                f"const {P}_HALF_LIFE = {cyr_value(pr['hl'])};", f"const {P}_ONSET_DELAY = {cyr_value(pr['od'])};"]
+        for k, rb in enumerate(pr["rb"]):
+            out += [f"const {P}_RB{k}_RECEPTOR = MSK_RECEPTOR_SUBTYPE_{snake(vs[rb[0]]).upper()};",
+                    f"const {P}_RB{k}_EC50 = {cyr_value(rb[1])};", f"const {P}_RB{k}_HILL_COEFF = {cyr_value(rb[2])};",
+                    f"const {P}_RB{k}_EMAX = {cyr_value(rb[3])};",
+                    f"const {P}_RB{k}_MECHANISM = MSK_DRUG_MECHANISM_{snake(ms[rb[4]]).upper()};"]
+        for k, tb in enumerate(pr["tb"]):
+            out += [f"const {P}_TB{k}_TRANSPORTER = MSK_TRANSPORTER_TYPE_{ts[tb[0]].upper()};",
+                    f"const {P}_TB{k}_EC50 = {cyr_value(tb[1])};", f"const {P}_TB{k}_HILL_COEFF = {cyr_value(tb[2])};",
+                    f"const {P}_TB{k}_EMAX = {cyr_value(tb[3])};"]
+        out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -2432,7 +2452,304 @@ def pharmacology_rows():
         for k, tgt in enumerate(targets):
             m.row("pharmacology::mean_availability", "A", [f(x) for x in mp] + [g.e("TransmitterTarget", tgt), i(k)],
                   [f(ph_mean_availability(mp, k))])
+    drug_rows(m, Rng(0x70686132))  # "pha2"
     return m
+
+
+# ── pharmacology part 2: DrugProfile, its presets, ActiveDrug, the absorption cache ──
+
+def ph_dp_fields():
+    return rs.struct_names(ph_src(), "DrugProfile")
+
+
+def ph_presets():
+    """[(constructor, profile)] from `impl DrugProfile`'s six constructors, in source order. A profile is a dict:
+    name, rb (ReceptorBindings as [receptor, ec50, hill_coeff, emax, mechanism]), tb (TransporterBindings as
+    [transporter, ec50, hill_coeff, emax]), hl (half_life), od (onset_delay)."""
+    imp = rs.block(ph_src(), r"impl DrugProfile \{")
+    vs, ts, ms = rc_subtypes(), rc_enum("TransporterType"), ph_enum("DrugMechanism")
+
+    def value(text):
+        m = re.fullmatch(r"(ReceptorSubtype|TransporterType|DrugMechanism)::(\w+)", text)
+        if m:
+            return {"ReceptorSubtype": vs, "TransporterType": ts, "DrugMechanism": ms}[m.group(1)].index(m.group(2))
+        return float(rs.eval_const(text, {}))
+
+    def vec(text, ty, names):
+        if text == "Vec::new()":
+            return []
+        m = re.fullmatch(r"vec!\[(.*)\]", text)
+        if not m:
+            raise SystemExit(f"gen: a preset's {ty} list: {text}")
+        out = []
+        for body in re.findall(rf"{ty} (\{{[^{{}}]*\}})", m.group(1)):
+            fields = rs.struct_fields(body)
+            if [k for k, _ in fields] != names:
+                raise SystemExit(f"gen: a preset's {ty} fields: {fields}")
+            out.append([value(v) for _, v in fields])
+        return out
+
+    out = []
+    for fn in re.findall(r"pub fn (\w+)\(\) -> Self", imp):
+        fields = rs.struct_fields(rs.block(rs.fn_body(imp, fn), r"Self \{"))
+        if [k for k, _ in fields] != ph_dp_fields():
+            raise SystemExit(f"gen: DrugProfile::{fn}'s fields: {fields}")
+        d = dict(fields)
+        name = re.fullmatch(r'"([^"\\]*)"\.into\(\)', d["name"])
+        out.append((fn, {"name": name.group(1), "rb": vec(d["bindings"], "ReceptorBinding", ph_rb_fields()),
+                         "tb": vec(d["transporter_bindings"], "TransporterBinding", ph_tb_fields()),
+                         "hl": value(d["half_life"]), "od": value(d["onset_delay"])}))
+    return out
+
+
+def ph_dp_tb_default():
+    """1 when DrugProfile's transporter_bindings carries `#[serde(default)]` (an absent list is empty)."""
+    body = rs.block(ph_src(), r"pub struct DrugProfile\b[^{;]*\{")
+    return re.findall(r"#\[serde\(default\)\]\s*pub (\w+):", body)
+
+
+def ph_dp_out(p):
+    """A profile as row tokens, in and out: its name, each list's length then its entries, half_life, onset_delay."""
+    toks = [g.s(p["name"]), g.v(len(p["rb"]))]
+    for rb in p["rb"]:
+        toks += [i(rb[0]), f(rb[1]), f(rb[2]), f(rb[3]), i(rb[4])]
+    toks.append(g.v(len(p["tb"])))
+    for tb in p["tb"]:
+        toks += [i(tb[0]), f(tb[1]), f(tb[2]), f(tb[3])]
+    return toks + [f(p["hl"]), f(p["od"])]
+
+
+def ph_dp_json(p):
+    rbs = ",".join(ph_rb_json(rb) for rb in p["rb"])
+    tbs = ",".join(ph_tb_json(tb) for tb in p["tb"])
+    vals = [json.dumps(p["name"], ensure_ascii=False), f"[{rbs}]", f"[{tbs}]", rs.json_f64(p["hl"]),
+            rs.json_f64(p["od"])]
+    return "{" + ",".join(f'"{k}":{v}' for k, v in zip(ph_dp_fields(), vals)) + "}"
+
+
+def ph_dp_value(p):
+    vals = [("str", p["name"]), ("list", [ph_rb_value(rb) for rb in p["rb"]]),
+            ("list", [ph_tb_value(tb) for tb in p["tb"]]), ("f64", p["hl"]), ("f64", p["od"])]
+    return ("struct", "DrugProfile", list(zip(ph_dp_fields(), vals)))
+
+
+def serde_dp(v):
+    """serde's derive on a DrugProfile node: the profile, or raises ValueError. transporter_bindings carries
+    `#[serde(default)]`: absent by name it is empty; in the sequence form it sits before two required fields, so
+    only a sequence of exactly five reads."""
+    def rd_vec(x, elem):
+        if not isinstance(x, list):
+            raise ValueError("not a sequence")
+        return [elem(e) for e in x]
+
+    readers = [serde_str, lambda x: rd_vec(x, serde_rb), lambda x: rd_vec(x, serde_tb), serde_f64, serde_f64]
+    names = ph_dp_fields()
+    defaulted = ph_dp_tb_default()
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = {}
+        for k, val in v[1]:
+            if not utf8_ok(k):
+                raise ValueError("key not UTF-8")
+            if k in names:
+                if k in got:
+                    raise ValueError(f"duplicate field {k}")
+                got[k] = val
+        vals = []
+        for n, rd in zip(names, readers):
+            if n in got:
+                vals.append(rd(got[n]))
+            elif n in defaulted:
+                vals.append([])
+            else:
+                raise ValueError(f"missing field {n}")
+    elif isinstance(v, list) and len(v) == len(names):
+        vals = [rd(x) for rd, x in zip(readers, v)]
+    else:
+        raise ValueError("not a DrugProfile")
+    return {"name": vals[0], "rb": vals[1], "tb": vals[2], "hl": vals[3], "od": vals[4]}
+
+
+def ph_ad_new(dose):
+    """ActiveDrug::new's numbers: (plasma_concentration, time_since_admin, dose); a non-finite dose is 0."""
+    return (0.0, 0.0, rclamp(dose, 0.0, 1.0) if math.isfinite(dose) else 0.0)
+
+
+def ph_tick_pk(od, hl, dose, time, dt):
+    """ActiveDrug::tick_pk_with at Absorption::new(onset_delay, half_life): (plasma, time) after."""
+    t = time + dt
+    return dose * ph_rel_conc(ph_absorption(od, hl), t), t
+
+
+def ph_ad_fields():
+    return rs.struct_names(ph_src(), "ActiveDrug")
+
+
+def ph_ad_json(p, plasma, time, dose):
+    vals = [ph_dp_json(p), rs.json_f64(plasma), rs.json_f64(time), rs.json_f64(dose)]
+    return "{" + ",".join(f'"{k}":{v}' for k, v in zip(ph_ad_fields(), vals)) + "}"
+
+
+def ph_ad_value(p, plasma, time, dose):
+    vals = [ph_dp_value(p), ("f64", plasma), ("f64", time), ("f64", dose)]
+    return ("struct", "ActiveDrug", list(zip(ph_ad_fields(), vals)))
+
+
+def serde_ad(v):
+    spec = [("profile", lambda x: x if x is not MISSING else serde_dp(None)), ("plasma_concentration", ph_reader("f64")),
+            ("time_since_admin", ph_reader("f64")), ("dose", ph_reader("f64"))]
+    vals = serde_mixed(v, spec)
+    return serde_dp(vals[0]), vals[1], vals[2], vals[3]
+
+
+def ph_cache_run(keys):
+    """AbsorptionCache::get over a sequence of (onset_delay, half_life) keys: per get, the entry count after it and
+    the profile returned. Keys compare by their bits; a miss on a full cache (32) clears it first."""
+    entries, out = [], []
+    for od, hl in keys:
+        key = (bits(od), bits(hl))
+        hit = [ab for k, ab in entries if k == key]
+        if hit:
+            ab = hit[0]
+        else:
+            ab = ph_absorption(od, hl)
+            if len(entries) >= 32:
+                entries = []
+            entries.append((key, ab))
+        out.append((len(entries), ab))
+    return out
+
+
+def drug_rows(m, rng):
+    """pharmacology.rs part 2 (M2b part 2): the six DrugProfile presets, DrugProfile's and ActiveDrug's serde and
+    Debug, ActiveDrug's new, PK tick (class C, with trajectories T), is_negligible and occupancies, and the
+    absorption cache."""
+    presets = ph_presets()
+    for fn, p in presets:
+        m.row(f"pharmacology::DrugProfile::{fn}", "A", [], ph_dp_out(p))
+    vs = rc_subtypes()
+    custom = {"name": 'test "ssri"\n\u00e9\t\u0001', "rb": [[k % len(vs), 0.1 + 0.01 * k, 1.0 + k, 0.9, k]
+                                                         for k in range(6)],
+              "tb": [[k, 0.1, 1.5, 0.85] for k in range(3)], "hl": 100.0, "od": 10.0}
+    odd = {"name": "", "rb": [[0, NAN, -0.0, INF, 4]], "tb": [], "hl": -0.0, "od": NAN}
+    profiles = [p for _, p in presets] + [custom, odd]
+    for p in profiles:
+        m.row("pharmacology::DrugProfile::to_json", "A", ph_dp_out(p), [g.s(ph_dp_json(p))])
+        val = ph_dp_value(p)
+        m.row("pharmacology::DrugProfile::debug", "A", ph_dp_out(p),
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    for doc in dp_docs(profiles):
+        out = rc_try(serde_dp, doc)
+        m.row("pharmacology::DrugProfile::from_json", "A", [g.sb(doc)],
+              [g.err("Deserialize")] if out is None else ph_dp_out(out))
+    # ActiveDrug::new: the dose's clamp and the non-finite guard.
+    for dose in (0.0, -0.0, 0.5, 1.0, 1.5, -0.5, 1e-300, NAN, INF, -INF, next_up(1.0), next_down(0.0)):
+        m.row("pharmacology::ActiveDrug::new", "A", [f(dose)], [f(x) for x in ph_ad_new(dose)])
+    # The PK tick (tick_pk_with at the profile's absorption): each preset over its course, and the degenerate kinds.
+    courses = [(p["od"], p["hl"]) for _, p in presets] + [(10.0, 100.0), (60.0, 600.0), (10000.0, 3600.0),
+                                                           (0.0, 3600.0), (100.0, 0.0), (NAN, 10.0), (1.0, 1.0)]
+    for od, hl in courses:
+        for dose in (0.8, 1.0, 0.0):
+            for time in (0.0, 0.5 * od if math.isfinite(od) else 1.0, od if math.isfinite(od) else 2.0, 3.0 * hl
+                         if math.isfinite(hl) else 3.0, 1e9):
+                for dt in (0.0, 1.0, 60.0, 3600.0, 86400.0):
+                    pl, t = ph_tick_pk(od, hl, dose, time, dt)
+                    m.row("pharmacology::ActiveDrug::tick_pk", "C", [f(od), f(hl), f(dose), f(time), f(dt)],
+                          [f(pl), f(t)])
+    for _ in range(80):
+        od, hl = rng.log_uniform(1, 5), rng.log_uniform(2, 6)
+        dose, time, dt = rng.unit(), rng.log_uniform(0, 6), rng.log_uniform(-2, 4)
+        pl, t = ph_tick_pk(od, hl, dose, time, dt)
+        m.row("pharmacology::ActiveDrug::tick_pk", "C", [f(od), f(hl), f(dose), f(time), f(dt)], [f(pl), f(t)])
+    # Trajectories (class T): each preset dosed at 0.8 and followed for two days at 1 min, then the tests' courses.
+    for od, hl, dose, dt, n in [(p["od"], p["hl"], 0.8, 60.0, 2880) for _, p in presets] + [
+            (5400.0, 39600.0, 1.0, 1.0, 5400), (7200.0, 10800.0, 0.5, 600.0, 192), (10.0, 100.0, 0.5, 1.0, 2100)]:
+        pl, t = 0.0, 0.0
+        for _ in range(n):
+            pl, t = ph_tick_pk(od, hl, dose, t, dt)
+        m.row("pharmacology::ActiveDrug::tick_pk_n", "T", [f(od), f(hl), f(dose), f(dt), i(n)], [f(pl), f(t)])
+    # is_negligible: past onset and below 0.001, each one ulp either side.
+    for od in (21600.0, 0.0, NAN):
+        for t in (0.0, od, next_up(od), 1e9, NAN):
+            for pl in (0.0, 0.001, next_down(0.001), 0.5, NAN, -0.0):
+                m.row("pharmacology::ActiveDrug::is_negligible", "A", [f(od), f(t), f(pl)],
+                      [g.b(t > od and pl < 0.001)])
+    # occupancy_at / occupancy_at_transporter: the Hill curve at the plasma concentration.
+    for _ in range(20):
+        pl, ec, n, em = rng.unit(), rng.log_uniform(-2, 0), rng.uniform(1.0, 2.0), rng.unit()
+        for fn in ("occupancy_at", "occupancy_at_transporter"):
+            m.row(f"pharmacology::ActiveDrug::{fn}", "C", [f(pl), f(ec), f(n), f(em)], [f(ph_hill(pl, ec, n, em))])
+    # ActiveDrug's documents and Debug text.
+    states = [(presets[0][1], 0.0, 0.0, 0.8), (presets[4][1], 0.43, 7200.5, 0.7), (odd, NAN, -0.0, 1e-300)]
+    for p, pl, t, d in states:
+        ins = ph_dp_out(p) + [f(pl), f(t), f(d)]
+        m.row("pharmacology::ActiveDrug::to_json", "A", ins, [g.s(ph_ad_json(p, pl, t, d))])
+        val = ph_ad_value(p, pl, t, d)
+        m.row("pharmacology::ActiveDrug::debug", "A", ins,
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    good = ph_ad_json(presets[1][1], 0.25, 3600.0, 0.5)
+    obj = json.loads(good)
+    ad_docs = [good.encode(), ph_ad_json(presets[5][1], 0.1, 1.0, 1.0).encode(),
+               json.dumps([obj["profile"], 0.25, 3600.0, 0.5], separators=(",", ":")).encode(),
+               json.dumps({k: x for k, x in obj.items() if k != "dose"}, separators=(",", ":")).encode(),
+               json.dumps({**obj, "profile": None}, separators=(",", ":")).encode(),
+               json.dumps({**obj, "dose": "0.5"}, separators=(",", ":")).encode(), b"{}", b"null"]
+    for doc in ad_docs:
+        out = rc_try(serde_ad, doc)
+        m.row("pharmacology::ActiveDrug::from_json", "A", [g.sb(doc)],
+              [g.err("Deserialize")] if out is None else ph_dp_out(out[0]) + [f(x) for x in out[1:]])
+    # The absorption cache: hits return the cold solve's bits, a 33rd key clears it, keys compare by bits.
+    keyss = [[(p["od"], p["hl"]) for _, p in presets] * 3,
+             [(float(10 + k), 1000.0 + 7.0 * k) for k in range(40)] + [(10.0, 1000.0), (49.0, 1273.0)],
+             [(0.0, 3600.0), (-0.0, 3600.0), (0.0, 3600.0), (NAN, 10.0), (NAN, 10.0), (100.0, 0.0), (100.0, -0.0)]]
+    for keys in keyss:
+        toks = []
+        for n, ab in ph_cache_run(keys):
+            toks += [i(n), i(ab[0])] + [f(x) for x in ab[1:]]
+        m.row("pharmacology::AbsorptionCache::get", "A", [f(x) for key in keys for x in key], toks)
+    # Its Debug text after a run: the derive's `AbsorptionCache { entries: [(t, h, Kind { .. }), ..] }`, each key the
+    # port's u64 bits of an f64 (Rust's are an f32's u32 bits: D1).
+    for keys in ([], keyss[0][:2], keyss[2]):
+        entries = []
+        for od, hl in keys:
+            key = (bits(od), bits(hl))
+            if key not in [k for k, _ in entries]:
+                entries.append((key, ph_absorption(od, hl)))
+        val = ("struct", "AbsorptionCache", [("entries", ("list", [
+            ("tuple", "", [("int", k[0]), ("int", k[1]), ph_absorption_value(ab)]) for k, ab in entries]))])
+        m.row("pharmacology::AbsorptionCache::debug", "A", [f(x) for key in keys for x in key] or [g.v(0)],
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+
+
+def dp_docs(profiles):
+    """DrugProfile documents: 2.0's own, a 1.x save in f32 text and without transporter_bindings, the sequence form,
+    and serde's refusals."""
+    docs = [ph_dp_json(p).encode() for p in profiles if all(math.isfinite(x) for x in (p["hl"], p["od"]))]
+    obj = json.loads(docs[4])
+
+    def dump(x):
+        return json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()
+
+    docs.append(dump({k: x for k, x in obj.items() if k != "transporter_bindings"}))
+    docs.append(b'{"name":"alprazolam","bindings":[{"receptor":"GabaA","ec50":0.1,"hill_coeff":2.0,"emax":0.9,'
+                b'"mechanism":"PositiveAllostericModulator"}],"half_life":39600.0,"onset_delay":5400.0}')
+    docs.append(b'{"name":"x","bindings":[],"transporter_bindings":[],"half_life":0.016666668,"onset_delay":1E2}')
+    seq = list(obj.values())
+    for n in (3, 4, 5, 6):
+        docs.append(dump((seq + [0.5])[:n]))
+    for drop in ("name", "bindings", "half_life", "onset_delay"):
+        docs.append(dump({k: x for k, x in obj.items() if k != drop}))
+    docs.append(dump({**obj, "name": None}))
+    docs.append(dump({**obj, "name": 7}))
+    docs.append(dump({**obj, "bindings": None}))
+    docs.append(dump({**obj, "bindings": [{"receptor": "D9", "ec50": 0.1, "hill_coeff": 1.0, "emax": 1.0,
+                                           "mechanism": "Agonist"}]}))
+    docs.append(dump({**obj, "transporter_bindings": {}}))
+    docs.append(dump({**obj, "extra": [1, {"name": 2}]}))
+    docs.append(b'{"name":"\\ud800","bindings":[],"half_life":1.0,"onset_delay":1.0}')
+    docs.append(b'{"name":"caf\\u00e9 \\ud83d\\ude00","bindings":[],"half_life":1.0,"onset_delay":1.0}')
+    docs.append(b'{"name":"a","name":"b","bindings":[],"half_life":1.0,"onset_delay":1.0}')
+    docs += [b"{}", b"[]", b"null", b'"fluoxetine"']
+    return docs
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),

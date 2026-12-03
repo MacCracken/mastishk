@@ -30,8 +30,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M2a part 3: ReceptorMap | done 2026-12-02 |
 | **M2a** | **done 2026-12-02** |
 | M2b part 1: Hill, DrugMechanism, the bindings, Absorption, the transmitter maps | done 2026-12-02 |
-| M2b part 2: DrugProfile and its presets, ActiveDrug, the absorption cache | next |
-| M2b part 3: PharmacologyState, the effect ledger, tick, the 1.1 migration | — |
+| M2b part 2: DrugProfile and its presets, ActiveDrug, the absorption cache | done 2026-12-02 |
+| M2b part 3: PharmacologyState, the effect ledger, tick, the 1.1 migration | next |
 | M3–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -254,6 +254,20 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **Benches:** `msk_hill_equation` 150 ns (one `pow`), a cold absorption solve 543 ns, a Bateman concentration 103 ns.
 - **Gates:** `scripts/gates.sh` exits 0 in 242 s: 50,050 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (84 of 85).
 
+**M2b part 2, 2026-12-02:**
+- **`src/owned.cyr`** (new, in `[lib]` after debug): `msk_freelist_alloc()` wraps lib/freelist.cyr in lib/alloc.cyr's
+  Allocator vtable; growable buffers are (pointer, length, capacity) words with reserve, push, free and clone
+  helpers. An owned struct records its `owner` Allocator. `freelist` joins `[deps]` (45 locked).
+- **`src/pharmacology.cyr`:** DrugProfile (new / new_a, the two adders, accessors, drop, deep clone, the six presets
+  from generated constants), ActiveDrug (new as a move, the PK step, `is_negligible`, the occupancies, drop, clone),
+  the absorption cache as a fixed 1,544-byte block, and both types' codecs and Debug.
+- **Rows:** 1,279 more, all ok (1,095 class C at 0 ulp, 175 A, 9 T); pharmacology has 4,913.
+- **Tests:** `tests/pharmacology.tcyr`, 80 assertions: 12 of pharmacology.rs's 31 tests and tests/integration.rs's
+  `test_serde_drug_profile`. Surface parity with pharmacology counted: 37 of 48 (the rest PharmacologyState's, and
+  two private `impl Default`s part 3 maps). Ledger: 53 of 325.
+- **Benches:** a warm cache lookup 75 ns, a drug's PK step 112 ns.
+- **Gates:** `scripts/gates.sh` exits 0 in 245 s: 51,329 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 97% (113 of 116).
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -272,14 +286,14 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 
 ## Tests
 
-- **Parity corpus:** 50,066 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 3,634): 50,050 ok and 16 accepted (ADR 004) on three
+- **Parity corpus:** 51,345 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,913): 51,329 ok and 16 accepted (ADR 004) on three
   targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 46; the smoke suite 2.
-- **Rust test ledger:** 47 of 325 (289 unit, 36 integration). None is due unported.
-- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's and the
-  bindings' codecs). **Benches:** 20 in `tests/mastishk.bcyr`, two Rust twins.
+  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 80; the smoke suite 2.
+- **Rust test ledger:** 53 of 325 (289 unit, 36 integration). None is due unported.
+- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
+  bindings' and the drugs' codecs). **Benches:** 22 in `tests/mastishk.bcyr`, two Rust twins.
 
 ## Dependencies
 
@@ -295,11 +309,12 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M2b part 2: DrugProfile (a name and two binding lists in freelist-owned buffers, with `drop` and a deep `clone`;
-the six presets generated into `src/pharmacology_data.cyr`), ActiveDrug (`new`, the PK tick, `is_negligible`,
-`occupancy_at`, `occupancy_at_transporter`), the absorption cache as a fixed 32-entry table, their codecs and Debug,
-and the tests that need them (the PK tests, the presets, tests/integration.rs's `test_serde_drug_profile`). Part 3:
-PharmacologyState and the two bench twins. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
+M2b part 3: PharmacologyState: its receptors, its active drugs (an owned buffer, reserved by `administer`, never in
+a tick), the effect ledger (AppliedDrugEffects and PendingEffects as 12 consecutive fields each, ADR 002 row 13),
+the absorption cache block, `administer`, `gaba_pam_multiplier`, `remove_effects` with the 1.1 `clearance_snapshot`
+migration, `tick` (PK, the repeat-dose grouping by name, every mechanism, reuptake blockade, indirect agonism,
+withdrawal and rebound), its codecs and Debug, the two private `impl Default`s mapped in surface parity, the
+remaining 19 Rust tests, and the `pharmacology_tick_3drugs` and `pharmacology_tick_idle` twins. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
 12.1×) are its candidates.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

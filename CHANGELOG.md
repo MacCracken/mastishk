@@ -89,6 +89,24 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **pharmacology, part 2** (M2b part 2) — DrugProfile and ActiveDrug, the first owned types:
+  - `MskDrugProfile`: a name and two binding lists in owned buffers, with `msk_drug_profile_new(_a)`, the two adders,
+    accessors, `_drop` and a deep `_clone`. A name that is not UTF-8 is refused (a Rust String is UTF-8);
+  - the six presets (`msk_drug_profile_ssri_fluoxetine` and the rest), generated from the source's constructors;
+  - `MskActiveDrug`: `new`, which takes over its profile as Rust's move does, the PK step, `is_negligible`, the two
+    occupancies, `_drop` and `_clone`;
+  - the private absorption cache as a fixed 32-entry block, so the solve runs once per profile and a tick never
+    allocates;
+  - serde codecs and Debug for both types. A 1.x profile without `transporter_bindings` reads with an empty list.
+- **`src/owned.cyr`** — the memory under every owned type (D8): `msk_freelist_alloc()`, the freelist as an Allocator,
+  and the growable buffers that stand in for `Vec` and `String`. An owned struct keeps the Allocator its buffers came
+  from, so a test's refusing allocator reaches every growth path. `freelist` joins `[deps]`.
+- **The rows** — 1,279 more pharmacology rows (4,913 in all), all ok: the PK step over every preset's course and the
+  degenerate kinds (class C), nine trajectories (class T), the presets, both types' documents and Debug, and the cache
+  (hits return the cold solve's bits; a 33rd key clears it; its Debug text).
+- **`tests/pharmacology.tcyr`** (80 assertions) — pharmacology.rs's 5 PK and preset tests and tests/integration.rs's
+  `test_serde_drug_profile`, with the owned types' move, clone, drop and refused allocations. Both readers join the
+  fuzz harness, the cache lookup and the PK step the benches.
 - **pharmacology, part 1** (M2b part 1) — `src/pharmacology.cyr`, the start of `pharmacology.rs`:
   - `msk_hill_equation`, the Hill dose-response curve, on the correctly rounded `pow`;
   - `MskDrugMechanism`, and `MskReceptorBinding` and `MskTransporterBinding` with their serde codecs and Debug;

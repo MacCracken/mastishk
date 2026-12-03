@@ -15,12 +15,13 @@ output = "build/mastishk"
 # (port plan §8.2); M0 part 1 holds the scaffold's set plus math. Planned:
 #   math     — f64 basics (sqrt, floor, ceil, f64_from / f64_to); every transcendental goes through the vendored
 #              correctly rounded primitives in src/crmath.cyr instead (port plan D1, §8.1)
-#   freelist — owned buffers with `_drop` / `_clone` (D8)
+#   freelist — owned buffers with `_drop` / `_clone` (D8); listed since M2b part 2 (src/owned.cyr)
 #   result, tagged — the value-form Result and Option (D7)
 #   bayan    — the JSON value tree under the hand codecs (D6); listed since M0 part 3b (probe P8)
 #   sakshi, log — logging (D10); listed since M0 part 3b (probe P7). sakshi first: log.cyr includes it
 [deps]
-stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "math", "result", "sakshi", "log", "bayan"]
+stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "math", "result", "sakshi", "log", "bayan",
+    "freelist"]
 
 # rasayan 2.0.1 (Cyrius) for [lib.biochemistry] (port plan D5): the eight ry_* bridges mastishk's biochemistry module
 # calls. Only `cyrius deps --features biochemistry` resolves it, so a [lib] build never compiles rasayan.
@@ -45,7 +46,7 @@ stdlib = ["assert", "bench", "overflow"]
 # holds the generated constants, the vendored correctly rounded primitives (src/crmath_data.cyr before src/crmath.cyr,
 # which reads its tables; scripts/vendor_crmath.py) and the Rust-semantics helpers. Each module joins at its
 # milestone, its generated data file ahead of it. The planned order (port plan §4.1):
-#   constants → crmath_data → crmath → mathx → fmtf → str_debug_data → error → logging → json → debug →
+#   constants → crmath_data → crmath → mathx → fmtf → str_debug_data → error → logging → json → debug → owned →
 #   neurotransmitter → receptor → pharmacology_data → pharmacology → hpa → chronobiology → sleep → inflammation →
 #   gut_brain → autonomic → regions → dmn → eeg → circuit → spike_heap → spiking → coupling → brain → bridge
 # [lib.biochemistry] (dist/mastishk-biochemistry.cyr) is [lib] plus src/biochemistry.cyr (M7); its consumer declares
@@ -62,6 +63,7 @@ modules = [
     "src/logging.cyr",
     "src/json.cyr",
     "src/debug.cyr",
+    "src/owned.cyr",
     "src/neurotransmitter_data.cyr",
     "src/neurotransmitter.cyr",
     "src/receptor_data.cyr",

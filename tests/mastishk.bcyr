@@ -12,7 +12,8 @@
 # f64's serde_json text, and a TransmitterState document written and read (every M2a codec's floor). Part 3b: an
 # f64's `{:?}`, and a TransmitterState's `{:#?}`. M2a part 1: Rust's `neurotransmitter_tick_all` twin. Part 2: one
 # receptor's tick, steady and across its baseline. Part 3: Rust's `receptor_map_tick_occupied` twin. M2b part 1: the
-# Hill curve, the absorption profile's solve, and its Bateman concentration (no Rust twin).
+# Hill curve, the absorption profile's solve, and its Bateman concentration; part 2, a warm cache lookup and an active
+# drug's PK step at it (no Rust twin).
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -24,6 +25,7 @@ include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
 include "src/debug.cyr"
+include "src/owned.cyr"
 include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
 include "src/receptor_data.cyr"
@@ -324,6 +326,47 @@ fn main(): i64 {
     i = 0;
     while (i < n) {
         var rcq: f64 = _msk_absorption_relative_concentration(&ab, tt);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # The cache a tick asks for each drug's profile: a hit among the six presets' keys.
+    var cache[1544];
+    _msk_absorption_cache_clear(&cache);
+    var pk[528];
+    var tp1, vp1 = msk_drug_profile_ssri_fluoxetine(&pk);
+    var tp2, vp2 = msk_drug_profile_ssri_sertraline(&pk + 88);
+    var tp3, vp3 = msk_drug_profile_benzodiazepine_diazepam(&pk + 176);
+    var tp4, vp4 = msk_drug_profile_benzodiazepine_alprazolam(&pk + 264);
+    var tp5, vp5 = msk_drug_profile_stimulant_amphetamine(&pk + 352);
+    var tp6, vp6 = msk_drug_profile_stimulant_methylphenidate(&pk + 440);
+    var j = 0;
+    while (j < 6) {
+        _msk_absorption_cache_get(&cache, &pk + 88 * j, &ab);
+        j = j + 1;
+    }
+    b = bench_new("pharmacology: absorption cache get, warm (6th of 6 keys)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        _msk_absorption_cache_get(&cache, &pk + 440, &ab);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # One active drug's PK step at a cached profile: what a tick pays per drug (tick_pk_with).
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &pk + 264, 0.8);
+    var dw = &drug;
+    _msk_absorption_cache_get(&cache, dw, &ab);
+    var step: f64 = 0.016;
+    b = bench_new("pharmacology: ActiveDrug PK step, dt 0.016");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        _msk_active_drug_tick_pk_with(&drug, step, &ab);
         i = i + 1;
     }
     bench_batch_stop(b, n);
