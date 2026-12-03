@@ -20,7 +20,8 @@
 # 18 stage transitions. Part 4 (no Rust twins): the inflammation, gut-brain and autonomic ticks. M4 part 1 (no Rust
 # twins): the PFC, amygdala and cerebellum ticks. Part 2 (no Rust twins): the LC and raphe ticks. Part 3 (no Rust
 # twins): a DMN meditation step and an EEG tick_toward. Part 4: Rust's `circuit_tick_4pop_5syn` and
-# `circuit_tick_32pop_64syn_inplace` twins.
+# `circuit_tick_32pop_64syn_inplace` twins. M5a (no Rust twins: Rust benches spiking only as the M5b network): an
+# Izhikevich tick at 0.5 ms (one Euler step) and at 16 ms (32 sub-steps), and a LIF tick at 0.5 ms.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -59,6 +60,8 @@ include "src/eeg_data.cyr"
 include "src/eeg.cyr"
 include "src/circuit_data.cyr"
 include "src/circuit.cyr"
+include "src/spiking_data.cyr"
+include "src/spiking.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -817,6 +820,47 @@ fn main(): i64 {
     bench_report(b);
     msk_circuit_drop(&ckt5);
     msk_circuit_drop(&ckt32);
+
+    # A regular-spiking Izhikevich neuron ticked in place under input 10 (it fires every ~150 steps): at 0.5 ms one
+    # Euler step, at 16 ms (a 60 fps frame) 32 of them.
+    var skiz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&skiz);
+    var skin: f64 = 10.0;
+    var skhalf: f64 = 0.5;
+    b = bench_new("spiking: IzhikevichNeuron tick, 0.5 ms, I 10");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var skf = msk_izhikevich_neuron_tick(&skiz, skin, skhalf);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+    var skframe: f64 = 16.0;
+    b = bench_new("spiking: IzhikevichNeuron tick, 16 ms (32 sub-steps), I 10");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var skg = msk_izhikevich_neuron_tick(&skiz, skin, skframe);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # A default LIF neuron ticked in place under input 2 (v∞ = -45 mV, past threshold): one exact step and its exp, a
+    # spike and 2 ms of refractoriness every few steps.
+    var sklif: MskLifNeuron;
+    msk_lif_neuron_default_params(&sklif);
+    var sklin: f64 = 2.0;
+    b = bench_new("spiking: LifNeuron tick, 0.5 ms, I 2");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var skh = msk_lif_neuron_tick(&sklif, sklin, skhalf);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
     return 0;
 }
 

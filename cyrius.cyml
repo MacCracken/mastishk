@@ -90,4 +90,6 @@ modules = [
     "src/eeg.cyr",
     "src/circuit_data.cyr",
     "src/circuit.cyr",
+    "src/spiking_data.cyr",
+    "src/spiking.cyr",
 ]

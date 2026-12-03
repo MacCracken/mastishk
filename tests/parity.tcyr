@@ -78,6 +78,8 @@ include "src/eeg_data.cyr"
 include "src/eeg.cyr"
 include "src/circuit_data.cyr"
 include "src/circuit.cyr"
+include "src/spiking_data.cyr"
+include "src/spiking.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -787,7 +789,17 @@ fn _par_neurotransmitter_text(fp, fl): i64 {
 var _par_rcs[48];
 var _par_rco[152];
 var _par_rco2[152];
-var _par_rcm[912];
+var _par_rcm_w = 0;
+
+# The 912-byte _par_rcm buffer, allocated once and zeroed: on the heap, not static, so the harness's static
+# data stays under the compiler's 128 KiB advisory (`large static data`).
+fn _par_rcm_buf(): i64 {
+    if (_par_rcm_w == 0) {
+        _par_rcm_w = alloc(912);
+        _msk_zero(_par_rcm_w, 912);
+    }
+    return _par_rcm_w;
+}
 
 # The receptor rows.
 fn _par_receptor(fp, fl): i64 {
@@ -883,7 +895,7 @@ fn _par_receptor(fp, fl): i64 {
 
 # The ReceptorMap rows.
 fn _par_receptor_map(fp, fl): i64 {
-    var rm = &_par_rcm;
+    var rm = _par_rcm_buf();
     var ro = &_par_rco;
     var n = _par_in_n;
     if (_par_eq(fp, fl, "receptor::ReceptorMap::default") == 1 && n == 0) {
@@ -988,18 +1000,18 @@ fn _par_receptor_text(fp, fl): i64 {
         return 1;
     }
     if (_par_eq(fp, fl, "receptor::ReceptorMap::to_json") == 1 && n == 114) {
-        _par_load_words(&_par_rcm, 0, 114);
-        var t8, v8 = msk_receptor_map_to_json(sb, &_par_rcm);
+        _par_load_words(_par_rcm_buf(), 0, 114);
+        var t8, v8 = msk_receptor_map_to_json(sb, _par_rcm_buf());
         if (is_err_result(t8) == 1) { return 0 - 1; }
         _par_got_text(load64(sb), load64(sb + 8));
         return 1;
     }
     if (_par_eq(fp, fl, "receptor::ReceptorMap::debug") == 1 && n == 114) {
-        _par_load_words(&_par_rcm, 0, 114);
+        _par_load_words(_par_rcm_buf(), 0, 114);
         var alt3 = 0;
         while (alt3 < 2) {
             store64(sb + 8, 0);
-            var t9, v9 = msk_receptor_map_debug(a, sb, alt3, &_par_rcm);
+            var t9, v9 = msk_receptor_map_debug(a, sb, alt3, _par_rcm_buf());
             if (is_err_result(t9) == 1) { return 0 - 1; }
             _par_got_text(load64(sb), load64(sb + 8));
             alt3 = alt3 + 1;
@@ -1062,8 +1074,8 @@ fn _par_receptor_read(fp, fl): i64 {
         var t4, v4 = msk_receptor_occupancies_from_json_a(_par_jarena, dp, len, &_par_rco);
         _par_got_result_words(t4, v4, &_par_rco, 19);
     } else {
-        var t5, v5 = msk_receptor_map_from_json_a(_par_jarena, dp, len, &_par_rcm);
-        _par_got_result_words(t5, v5, &_par_rcm, 114);
+        var t5, v5 = msk_receptor_map_from_json_a(_par_jarena, dp, len, _par_rcm_buf());
+        _par_got_result_words(t5, v5, _par_rcm_buf(), 114);
     }
     return 1;
 }
@@ -1150,8 +1162,8 @@ fn _par_pharmacology(fp, fl): i64 {
     if (_par_eq(fp, fl, "pharmacology::PharmacologyState::debug") == 1) { return _par_pharm_state_text(fp, fl, 1); }
     if (_par_eq(fp, fl, "pharmacology::PharmacologyState::from_json") == 1) { return _par_pharm_state_read(fp, fl); }
     if (_par_eq(fp, fl, "pharmacology::mean_availability") == 1 && n == 116) {
-        _par_load_words(&_par_rcm, 0, 114);
-        var ma: f64 = _msk_mean_availability(&_par_rcm, _par_in(115));
+        _par_load_words(_par_rcm_buf(), 0, 114);
+        var ma: f64 = _msk_mean_availability(_par_rcm_buf(), _par_in(115));
         _par_got_f(ma);
         return 1;
     }
@@ -1290,7 +1302,17 @@ fn _par_got_profile(p: *MskDrugProfile) {
 
 var _par_dp[88];
 var _par_ad[112];
-var _par_cache[1544];
+var _par_cache_w = 0;
+
+# The 1544-byte _par_cache buffer, allocated once and zeroed: on the heap, not static, so the harness's static
+# data stays under the compiler's 128 KiB advisory (`large static data`).
+fn _par_cache_buf(): i64 {
+    if (_par_cache_w == 0) {
+        _par_cache_w = alloc(1544);
+        _msk_zero(_par_cache_w, 1544);
+    }
+    return _par_cache_w;
+}
 
 # The DrugProfile, ActiveDrug and absorption cache rows (M2b part 2).
 fn _par_drug(fp, fl): i64 {
@@ -1378,7 +1400,7 @@ fn _par_drug(fp, fl): i64 {
         return 1;
     }
     if (_par_eq(fp, fl, "pharmacology::AbsorptionCache::debug") == 1) {
-        var cd = &_par_cache;
+        var cd = _par_cache_buf();
         _msk_absorption_cache_clear(cd);
         var abd[32];
         while (2 * k + 1 < n) {
@@ -1399,7 +1421,7 @@ fn _par_drug(fp, fl): i64 {
         return 1;
     }
     if (_par_eq(fp, fl, "pharmacology::AbsorptionCache::get") == 1) {
-        var c = &_par_cache;
+        var c = _par_cache_buf();
         _msk_absorption_cache_clear(c);
         var ab[32];
         while (2 * k + 1 < n) {
@@ -1417,7 +1439,17 @@ fn _par_drug(fp, fl): i64 {
     return _par_drug_text(fp, fl);
 }
 
-var _par_ps[1264];
+var _par_ps_w = 0;
+
+# The 1264-byte _par_ps buffer, allocated once and zeroed: on the heap, not static, so the harness's static
+# data stays under the compiler's 128 KiB advisory (`large static data`).
+fn _par_ps_buf(): i64 {
+    if (_par_ps_w == 0) {
+        _par_ps_w = alloc(1264);
+        _msk_zero(_par_ps_w, 1264);
+    }
+    return _par_ps_w;
+}
 var _par_nt2[392];
 
 # A PharmacologyState scenario (M2b part 3a): from the default state and profile, the row's ops — 1 administer (a
@@ -1426,7 +1458,7 @@ var _par_nt2[392];
 # 49 words, the receptors' 114, the ledger (its flag, 12 offsets, 12 multipliers), whether a snapshot is left, the PAM
 # multiplier, and each drug's name, concentration, time and dose. A refused tick ends the row with its error.
 fn _par_pharm_state(fp, fl): i64 {
-    var ps = &_par_ps;
+    var ps = _par_ps_buf();
     var nt = &_par_nt2;
     var r = _par_ps_build(ps, nt);
     if (r == 2) { return 1; }
@@ -1504,7 +1536,7 @@ fn _par_ps_build(ps, nt): i64 {
 
 # PharmacologyState's to_json and debug rows: a state built from the row's ops, written.
 fn _par_pharm_state_text(fp, fl, debug): i64 {
-    var ps = &_par_ps;
+    var ps = _par_ps_buf();
     var nt = &_par_nt2;
     var r = _par_ps_build(ps, nt);
     if (r != 1) { return 0 - 1; }
@@ -1539,7 +1571,7 @@ fn _par_pharm_state_read(fp, fl): i64 {
     var lw[8];
     var p = _par_in_bytes(0, &lw);
     if (p == 0) { return 0 - 1; }
-    var ps = &_par_ps;
+    var ps = _par_ps_buf();
     var t, v = msk_pharmacology_state_from_json_a(_par_jarena, p, load64(&lw), ps);
     if (is_err_result(t) == 1) {
         _par_got_err(v);
@@ -3333,6 +3365,255 @@ fn _par_circuit(fp, fl): i64 {
     return 1;
 }
 
+# ── spiking rows (M5a: the neurons and the rules) ───────────────────────────────────
+# src/spiking.cyr. Each type's row form is its words: an IzhikevichNeuron's six f64s, a LifNeuron's eight, a
+# SpikingNeuron's kind (i:) then both payloads, a SpikingSynapse's from, to (i:), weight and delay, StdpRule's four
+# and BcmRule's two f64s. The buffers here are untyped (a typed pointer's `+` steps whole structs).
+
+var _par_spk[128];
+
+# The rows' preset and Default constructors by name: the words written into `w`, or 0 for no such row.
+fn _par_spk_preset(fp, fl, w): i64 {
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::regular_spiking") == 1) {
+        msk_izhikevich_neuron_regular_spiking(w);
+        return 6;
+    }
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::fast_spiking") == 1) {
+        msk_izhikevich_neuron_fast_spiking(w);
+        return 6;
+    }
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::chattering") == 1) {
+        msk_izhikevich_neuron_chattering(w);
+        return 6;
+    }
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::intrinsically_bursting") == 1) {
+        msk_izhikevich_neuron_intrinsically_bursting(w);
+        return 6;
+    }
+    if (_par_eq(fp, fl, "spiking::LifNeuron::default_params") == 1) {
+        msk_lif_neuron_default_params(w);
+        return 8;
+    }
+    if (_par_eq(fp, fl, "spiking::StdpRule::default") == 1) {
+        msk_stdp_rule_default(w);
+        return 4;
+    }
+    if (_par_eq(fp, fl, "spiking::BcmRule::default") == 1) {
+        msk_bcm_rule_default(w);
+        return 2;
+    }
+    return 0;
+}
+
+# The spiking rows.
+fn _par_spiking(fp, fl): i64 {
+    var w = &_par_spk;
+    var n = _par_in_n;
+    if (n == 0) {
+        var nw = _par_spk_preset(fp, fl, w);
+        if (nw == 0) { return 0; }
+        _par_got_words(w, nw);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::euler_step") == 1 && n == 8) {
+        _par_load_words(w, 0, 6);
+        var x: f64 = _par_in(6);
+        var st: f64 = _par_in(7);
+        var s = _msk_izhikevich_neuron_euler_step(w, x, st);
+        _par_got_words(w, 6);
+        _par_got_i(s);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::tick") == 1 && n == 8) {
+        _par_load_words(w, 0, 6);
+        var x2: f64 = _par_in(6);
+        var dt: f64 = _par_in(7);
+        var sw[8];
+        var s2 = _msk_izhikevich_neuron_advance(w, x2, dt, &sw);
+        _par_got_words(w, 6);
+        _par_got_i(s2);
+        _par_got_i(load64(&sw));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::LifNeuron::tick") == 1 && n == 10) {
+        _par_load_words(w, 0, 8);
+        var x3: f64 = _par_in(8);
+        var dt3: f64 = _par_in(9);
+        var s3 = msk_lif_neuron_tick(w, x3, dt3);
+        _par_got_words(w, 8);
+        _par_got_i(s3);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::BcmRule::update_threshold") == 1 && n == 4) {
+        _par_load_words(w, 0, 2);
+        var post: f64 = _par_in(2);
+        var dt4: f64 = _par_in(3);
+        msk_bcm_rule_update_threshold(w, post, dt4);
+        _par_got_words(w, 2);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::BcmRule::weight_change") == 1 && n == 5) {
+        _par_load_words(w, 0, 2);
+        var pre: f64 = _par_in(2);
+        var post5: f64 = _par_in(3);
+        var lr: f64 = _par_in(4);
+        var r: f64 = msk_bcm_rule_weight_change(w, pre, post5, lr);
+        _par_got_f(r);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::fire") == 1 && n >= 10) {
+        var kind = _par_in(0);
+        var nw2 = 6;
+        if (kind == 1) { nw2 = 8; }
+        _par_load_words(w, 1, nw2);
+        var x6: f64 = _par_in(1 + nw2);
+        var dt6: f64 = _par_in(2 + nw2);
+        var steps = _par_in(3 + nw2);
+        var count = 0;
+        var first = 0 - 1;
+        var last = 0 - 1;
+        var k = 0;
+        while (k < steps) {
+            var sp = 0;
+            if (kind == 0) {
+                sp = msk_izhikevich_neuron_tick(w, x6, dt6);
+            } else {
+                sp = msk_lif_neuron_tick(w, x6, dt6);
+            }
+            if (sp == 1) {
+                count = count + 1;
+                last = k;
+                if (first < 0) { first = k; }
+            }
+            k = k + 1;
+        }
+        _par_got_words(w, nw2);
+        _par_got_i(count);
+        _par_got_i(first);
+        _par_got_i(last);
+        return 1;
+    }
+    return _par_spiking_text(fp, fl);
+}
+
+# 1 when the row's function is `<pre>to_json` or `<pre>debug`.
+fn _par_spk_is(fp, fl, pre): i64 {
+    var pl = strlen(pre);
+    if (fl == pl + 7 && memeq(fp, pre, pl) == 1 && memeq(fp + pl, "to_json", 7) == 1) { return 1; }
+    if (fl == pl + 5 && memeq(fp, pre, pl) == 1 && memeq(fp + pl, "debug", 5) == 1) { return 1; }
+    return 0;
+}
+
+# The spiking serde and Debug rows.
+fn _par_spiking_text(fp, fl): i64 {
+    var w = &_par_spk;
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    var ty = 0;
+    var nw = 0;
+    if (_par_spk_is(fp, fl, "spiking::IzhikevichNeuron::") == 1) {
+        ty = 1;
+        nw = 6;
+    }
+    if (_par_spk_is(fp, fl, "spiking::LifNeuron::") == 1) {
+        ty = 2;
+        nw = 8;
+    }
+    if (_par_spk_is(fp, fl, "spiking::SpikingNeuron::") == 1) {
+        ty = 3;
+        nw = 15;
+    }
+    if (_par_spk_is(fp, fl, "spiking::SpikingSynapse::") == 1) {
+        ty = 4;
+        nw = 4;
+    }
+    if (_par_spk_is(fp, fl, "spiking::StdpRule::") == 1) {
+        ty = 5;
+        nw = 4;
+    }
+    if (_par_spk_is(fp, fl, "spiking::BcmRule::") == 1) {
+        ty = 6;
+        nw = 2;
+    }
+    if (ty > 0 && n == nw) {
+        _par_load_words(w, 0, nw);
+        var dbg = 0;
+        if (fl > 5 && memeq(fp + fl - 5, "debug", 5) == 1) { dbg = 1; }
+        var alt = 0;
+        var e = 0;
+        while (alt < 1 + dbg) {
+            store64(sb + 8, 0);
+            var t = 0;
+            var v = 0;
+            if (ty == 1 && dbg == 0) { t, v = msk_izhikevich_neuron_to_json(sb, w); }
+            if (ty == 1 && dbg == 1) { t, v = msk_izhikevich_neuron_debug(a, sb, alt, w); }
+            if (ty == 2 && dbg == 0) { t, v = msk_lif_neuron_to_json(sb, w); }
+            if (ty == 2 && dbg == 1) { t, v = msk_lif_neuron_debug(a, sb, alt, w); }
+            if (ty == 3 && dbg == 0) { t, v = msk_spiking_neuron_to_json(sb, w); }
+            if (ty == 3 && dbg == 1) { t, v = msk_spiking_neuron_debug(a, sb, alt, w); }
+            if (ty == 4 && dbg == 0) { t, v = msk_spiking_synapse_to_json(sb, w); }
+            if (ty == 4 && dbg == 1) { t, v = msk_spiking_synapse_debug(a, sb, alt, w); }
+            if (ty == 5 && dbg == 0) { t, v = msk_stdp_rule_to_json(sb, w); }
+            if (ty == 5 && dbg == 1) { t, v = msk_stdp_rule_debug(a, sb, alt, w); }
+            if (ty == 6 && dbg == 0) { t, v = msk_bcm_rule_to_json(sb, w); }
+            if (ty == 6 && dbg == 1) { t, v = msk_bcm_rule_debug(a, sb, alt, w); }
+            e = e | is_err_result(t);
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        if (e != 0) { return 0 - 1; }
+        return 1;
+    }
+    var rk = 0;
+    if (_par_eq(fp, fl, "spiking::IzhikevichNeuron::from_json") == 1) { rk = 1; }
+    if (_par_eq(fp, fl, "spiking::LifNeuron::from_json") == 1) { rk = 2; }
+    if (_par_eq(fp, fl, "spiking::SpikingNeuron::from_json") == 1) { rk = 3; }
+    if (_par_eq(fp, fl, "spiking::SpikingSynapse::from_json") == 1) { rk = 4; }
+    if (_par_eq(fp, fl, "spiking::StdpRule::from_json") == 1) { rk = 5; }
+    if (_par_eq(fp, fl, "spiking::BcmRule::from_json") == 1) { rk = 6; }
+    if (rk == 0 || n != 1) { return 0; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var lw[8];
+    var dp = _par_in_bytes(0, &lw);
+    if (dp == 0) { return 0 - 1; }
+    var len = load64(&lw);
+    var ja = _par_jarena;
+    var t2 = 0;
+    var v2 = 0;
+    if (rk == 1) { t2, v2 = msk_izhikevich_neuron_from_json_a(ja, dp, len, w); }
+    if (rk == 2) { t2, v2 = msk_lif_neuron_from_json_a(ja, dp, len, w); }
+    if (rk == 3) { t2, v2 = msk_spiking_neuron_from_json_a(ja, dp, len, w); }
+    if (rk == 4) { t2, v2 = msk_spiking_synapse_from_json_a(ja, dp, len, w); }
+    if (rk == 5) { t2, v2 = msk_stdp_rule_from_json_a(ja, dp, len, w); }
+    if (rk == 6) { t2, v2 = msk_bcm_rule_from_json_a(ja, dp, len, w); }
+    if (is_err_result(t2) == 1) {
+        _par_got_err(v2);
+        return 1;
+    }
+    if (rk == 1) { _par_got_words(w, 6); }
+    if (rk == 2) { _par_got_words(w, 8); }
+    if (rk == 3) {
+        _par_got_i(load64(w));
+        if (load64(w) == 0) {
+            _par_got_words(w + 8, 6);
+        } else {
+            _par_got_words(w + 56, 8);
+        }
+    }
+    if (rk == 4) {
+        _par_got_i(load64(w));
+        _par_got_i(load64(w + 8));
+        _par_got_words(w + 16, 2);
+    }
+    if (rk == 5) { _par_got_words(w, 4); }
+    if (rk == 6) { _par_got_words(w, 2); }
+    return 1;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -3359,6 +3640,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "dmn") == 1) { return _par_plain(21, fp, fl, "dmn::DmnState::"); }
     if (_par_eq(mp, ml, "eeg") == 1) { return _par_eeg(fp, fl); }
     if (_par_eq(mp, ml, "circuit") == 1) { return _par_circuit(fp, fl); }
+    if (_par_eq(mp, ml, "spiking") == 1) { return _par_spiking(fp, fl); }
     return 0;
 }
 

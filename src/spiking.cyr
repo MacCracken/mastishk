@@ -1,0 +1,731 @@
+# spiking.cyr — spiking neural network models: Izhikevich and leaky integrate-and-fire neurons, synapses, STDP and BCM
+# (Rust 1.3.0's `spiking.rs`; M5a: the neurons and the rules; M5b adds the event-driven network).
+#
+# Full-fidelity spiking models at millisecond timescale. They are standalone simulation tools, not part of the whole
+# brain (src/brain.cyr runs at seconds); a consumer (kiran, joshua) gives `dt_ms` from its own clock.
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). Each
+# step is transcribed in the source's operation order: the Izhikevich tick's 0.5 ms Euler sub-steps (an integer count
+# from Rust's saturating `as u64`, ADR 002 row 15, then the remainder) with its single-step fast path, and the LIF
+# tick's exact solution with its refractory split. `f32::EPSILON` (the LIF τ floor) is `_MSK_GUARD_EPSILON`, 2⁻²³
+# (ADR 002 row 6). The data-carrying SpikingNeuron is a tagged struct (ADR 002 row 10). The field and variant names,
+# the four Izhikevich presets and the Defaults come from src/spiking_data.cyr, generated from the source.
+
+# ── the Izhikevich neuron ──
+
+# The Izhikevich (2003) neuron: membrane potential `v` (mV; rest ~−65, spike at 30), recovery variable `u`, and the
+# parameters a (recovery time scale), b (recovery sensitivity), c (reset potential, mV) and d (reset increment of u).
+# Per ms: v' = 0.04v² + 5v + 140 − u + I, u' = a(bv − u); at v ≥ 30, v = c and u += d (a spike).
+struct MskIzhikevichNeuron {
+    v: f64;
+    u: f64;
+    a: f64;
+    b: f64;
+    c: f64;
+    d: f64;
+}
+
+#assert sizeof(MskIzhikevichNeuron) == 48, "MskIzhikevichNeuron: six f64s";
+
+# Fills *out with Rust's IzhikevichNeuron::regular_spiking(): RS, the most common excitatory cortical neuron.
+fn msk_izhikevich_neuron_regular_spiking(out: *MskIzhikevichNeuron) {
+    out.v = MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_V;
+    out.u = MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_U;
+    out.a = MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_A;
+    out.b = MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_B;
+    out.c = MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_C;
+    out.d = MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_D;
+    return 0;
+}
+
+# Fills *out with Rust's IzhikevichNeuron::fast_spiking(): FS, an inhibitory interneuron without adaptation.
+fn msk_izhikevich_neuron_fast_spiking(out: *MskIzhikevichNeuron) {
+    out.v = MSK_IZHIKEVICH_NEURON_FAST_SPIKING_V;
+    out.u = MSK_IZHIKEVICH_NEURON_FAST_SPIKING_U;
+    out.a = MSK_IZHIKEVICH_NEURON_FAST_SPIKING_A;
+    out.b = MSK_IZHIKEVICH_NEURON_FAST_SPIKING_B;
+    out.c = MSK_IZHIKEVICH_NEURON_FAST_SPIKING_C;
+    out.d = MSK_IZHIKEVICH_NEURON_FAST_SPIKING_D;
+    return 0;
+}
+
+# Fills *out with Rust's IzhikevichNeuron::chattering(): CH, bursts of closely spaced spikes.
+fn msk_izhikevich_neuron_chattering(out: *MskIzhikevichNeuron) {
+    out.v = MSK_IZHIKEVICH_NEURON_CHATTERING_V;
+    out.u = MSK_IZHIKEVICH_NEURON_CHATTERING_U;
+    out.a = MSK_IZHIKEVICH_NEURON_CHATTERING_A;
+    out.b = MSK_IZHIKEVICH_NEURON_CHATTERING_B;
+    out.c = MSK_IZHIKEVICH_NEURON_CHATTERING_C;
+    out.d = MSK_IZHIKEVICH_NEURON_CHATTERING_D;
+    return 0;
+}
+
+# Fills *out with Rust's IzhikevichNeuron::intrinsically_bursting(): IB, an initial burst, then regular spiking.
+fn msk_izhikevich_neuron_intrinsically_bursting(out: *MskIzhikevichNeuron) {
+    out.v = MSK_IZHIKEVICH_NEURON_INTRINSICALLY_BURSTING_V;
+    out.u = MSK_IZHIKEVICH_NEURON_INTRINSICALLY_BURSTING_U;
+    out.a = MSK_IZHIKEVICH_NEURON_INTRINSICALLY_BURSTING_A;
+    out.b = MSK_IZHIKEVICH_NEURON_INTRINSICALLY_BURSTING_B;
+    out.c = MSK_IZHIKEVICH_NEURON_INTRINSICALLY_BURSTING_C;
+    out.d = MSK_IZHIKEVICH_NEURON_INTRINSICALLY_BURSTING_D;
+    return 0;
+}
+
+# One forward-Euler step of `step_ms` under `input`: v += step · (0.04v² + 5v + 140 − u + I), then u += step · a ·
+# (bv − u) with the new v; at v ≥ 30, v = c and u += d. 1 on a spike, else 0. Mirrors the private
+# `IzhikevichNeuron::euler_step`.
+fn _msk_izhikevich_neuron_euler_step(p: *MskIzhikevichNeuron, input: f64, step_ms: f64): i64 {
+    var v: f64 = p.v;
+    var u: f64 = p.u;
+    var q1: f64 = 0.04 * v;
+    var q2: f64 = q1 * v;
+    var l1: f64 = 5.0 * v;
+    var s1: f64 = q2 + l1;
+    var s2: f64 = s1 + 140.0;
+    var s3: f64 = s2 - u;
+    var s4: f64 = s3 + input;
+    var dv: f64 = step_ms * s4;
+    var v1: f64 = v + dv;
+    p.v = v1;
+    var bv: f64 = p.b * v1;
+    var gap: f64 = bv - u;
+    var sa: f64 = step_ms * p.a;
+    var du: f64 = sa * gap;
+    var u1: f64 = u + du;
+    p.u = u1;
+    if (v1 >= 30.0) {
+        var c: f64 = p.c;
+        p.v = c;
+        var u2: f64 = u1 + p.d;
+        p.u = u2;
+        return 1;
+    }
+    return 0;
+}
+
+# The tick, with the number of Euler steps it took into the word at `steps` (the rows check it): a dt that is not
+# finite and above 0 takes none; a dt up to 0.5 ms one step of dt; a longer dt ⌊dt / 0.5⌋ steps of 0.5 ms (Rust's
+# saturating `as u64`, here capped at i64::MAX, ADR 002 row 15), then one of the remainder dt − n · 0.5 when it is
+# above 0. 1 if any step spiked, else 0.
+fn _msk_izhikevich_neuron_advance(p: *MskIzhikevichNeuron, input: f64, dt_ms: f64, steps): i64 {
+    store64(steps, 0);
+    if (_msk_is_finite(dt_ms) == 0 || dt_ms <= 0.0) { return 0; }
+    var mx: f64 = _MSK_SPIKING_TICK_MAX_STEP_MS;
+    if (dt_ms <= mx) {
+        store64(steps, 1);
+        return _msk_izhikevich_neuron_euler_step(p, input, dt_ms);
+    }
+    var q: f64 = dt_ms / mx;
+    var full = _msk_f64_to_u64(q);
+    var ff: f64 = f64_from(full);
+    var fm: f64 = ff * mx;
+    var rem: f64 = dt_ms - fm;
+    var spiked = 0;
+    var k = 0;
+    while (k < full) {
+        spiked = spiked | _msk_izhikevich_neuron_euler_step(p, input, mx);
+        k = k + 1;
+    }
+    var n = full;
+    if (rem > 0.0) {
+        spiked = spiked | _msk_izhikevich_neuron_euler_step(p, input, rem);
+        n = n + 1;
+    }
+    store64(steps, n);
+    return spiked;
+}
+
+# Advances the neuron by dt_ms milliseconds under input current `input`: forward-Euler sub-steps of at most 0.5 ms
+# (an integer count, then the remainder: a float countdown would stall at a large dt), so the cost grows with
+# dt / 0.5; a dt up to 0.5 ms is one step. A dt that is not finite and above 0 does nothing. 1 if the neuron spiked (v
+# reached 30 mV), else 0. Mirrors `IzhikevichNeuron::tick`.
+fn msk_izhikevich_neuron_tick(p: *MskIzhikevichNeuron, input: f64, dt_ms: f64): i64 {
+    var sw[8];
+    return _msk_izhikevich_neuron_advance(p, input, dt_ms, &sw);
+}
+
+# ── the leaky integrate-and-fire neuron ──
+
+# The leaky integrate-and-fire neuron: membrane potential (mV), resting potential (mV, ~−65), threshold (mV, ~−55),
+# post-spike reset (mV, ~−70), membrane time constant τm (ms, 10–20), membrane resistance (MΩ, it scales input to
+# voltage), the absolute refractory period after a spike (ms, 1–5: the membrane is held at reset and input ignored,
+# capping the rate at 1000 / refractory_ms Hz) and the refractory time still to run (ms, state).
+# τm · dv/dt = −(v − v_rest) + r_m · I; at v ≥ v_thresh a spike, v = v_reset, then held for refractory_ms.
+struct MskLifNeuron {
+    v: f64;
+    v_rest: f64;
+    v_thresh: f64;
+    v_reset: f64;
+    tau_m: f64;
+    r_m: f64;
+    refractory_ms: f64;
+    refractory_remaining_ms: f64;
+}
+
+#assert sizeof(MskLifNeuron) == 64, "MskLifNeuron: eight f64s";
+
+# Fills *out with Rust's LifNeuron::default_params(): at rest (−65 mV), threshold −55, reset −70, τm 15 ms, 10 MΩ, a
+# 2 ms refractory period, none running.
+fn msk_lif_neuron_default_params(out: *MskLifNeuron) {
+    out.v = MSK_LIF_NEURON_DEFAULT_V;
+    out.v_rest = MSK_LIF_NEURON_DEFAULT_V_REST;
+    out.v_thresh = MSK_LIF_NEURON_DEFAULT_V_THRESH;
+    out.v_reset = MSK_LIF_NEURON_DEFAULT_V_RESET;
+    out.tau_m = MSK_LIF_NEURON_DEFAULT_TAU_M;
+    out.r_m = MSK_LIF_NEURON_DEFAULT_R_M;
+    out.refractory_ms = MSK_LIF_NEURON_DEFAULT_REFRACTORY_MS;
+    out.refractory_remaining_ms = MSK_LIF_NEURON_DEFAULT_REFRACTORY_REMAINING_MS;
+    return 0;
+}
+
+# Advances the neuron by dt_ms milliseconds with `input` held constant, the membrane equation solved exactly:
+# v = v∞ + (v − v∞) · e^(−dt / τm) with v∞ = v_rest + r_m · I and τm floored at f32::EPSILON (a NaN τm too), so it is
+# stable at any dt. While refractory the membrane is held at reset; a step that ends the refractory period part way
+# integrates only the rest of it. A spike resets v and starts max(refractory_ms, 0) of refractoriness (none when that
+# is not finite). A dt that is not finite and above 0 does nothing. 1 on a spike, else 0. Mirrors `LifNeuron::tick`.
+fn msk_lif_neuron_tick(p: *MskLifNeuron, input: f64, dt_ms: f64): i64 {
+    if (_msk_is_finite(dt_ms) == 0 || dt_ms <= 0.0) { return 0; }
+    var dt: f64 = dt_ms;
+    if (p.refractory_remaining_ms > 0.0) {
+        var vr: f64 = p.v_reset;
+        p.v = vr;
+        if (dt <= p.refractory_remaining_ms) {
+            var r1: f64 = p.refractory_remaining_ms - dt;
+            p.refractory_remaining_ms = r1;
+            return 0;
+        }
+        var d1: f64 = dt - p.refractory_remaining_ms;
+        dt = d1;
+        p.refractory_remaining_ms = 0.0;
+    }
+    var tau: f64 = _msk_max(p.tau_m, _MSK_GUARD_EPSILON);
+    var ri: f64 = p.r_m * input;
+    var vinf: f64 = p.v_rest + ri;
+    var nd: f64 = -dt;
+    var q: f64 = nd / tau;
+    var e: f64 = _msk_km_cr_exp(q);
+    var gap: f64 = p.v - vinf;
+    var ge: f64 = gap * e;
+    var v1: f64 = vinf + ge;
+    p.v = v1;
+    if (v1 >= p.v_thresh) {
+        var vs: f64 = p.v_reset;
+        p.v = vs;
+        var rr: f64 = 0.0;
+        if (_msk_is_finite(p.refractory_ms) == 1) {
+            var r2: f64 = _msk_max(p.refractory_ms, 0.0);
+            rr = r2;
+        }
+        p.refractory_remaining_ms = rr;
+        return 1;
+    }
+    return 0;
+}
+
+# ── the spiking neuron (a tagged struct) ──
+
+# A SpikingNeuron's variant (Rust's `#[non_exhaustive]` data-carrying enum; ADR 002 rows 9 and 10).
+enum MskSpikingNeuronKind {
+    MSK_SPIKING_NEURON_IZHIKEVICH = 0;
+    MSK_SPIKING_NEURON_LIF = 1;
+}
+
+# The number of SpikingNeuron variants.
+const MSK_SPIKING_NEURON_COUNT = 2;
+
+# A heterogeneous spiking neuron: `kind` says which payload is the neuron (Izhikevich or LIF); the other is unused.
+# A kind that is no variant ticks as no neuron (no spike) and writes `Unknown`, which no reader takes.
+struct MskSpikingNeuron {
+    kind: i64;
+    izh: MskIzhikevichNeuron;
+    lif: MskLifNeuron;
+}
+
+#assert sizeof(MskSpikingNeuron) == 120, "MskSpikingNeuron: the kind and both payloads";
+
+# A variant's Rust name (`"Lif"`), its Debug and serde text, or "Unknown" for a kind that is no variant.
+#must_use
+fn msk_spiking_neuron_name(k): cstring {
+    return _msk_name_at(&_MSK_SPIKING_NEURON_NAMES, MSK_SPIKING_NEURON_COUNT, k);
+}
+
+# Fills *out with SpikingNeuron::Izhikevich(*n), a copy (the LIF payload zeroed).
+fn msk_spiking_neuron_izhikevich(out: *MskSpikingNeuron, n: *MskIzhikevichNeuron) {
+    _msk_zero(out, 120);
+    out.kind = MSK_SPIKING_NEURON_IZHIKEVICH;
+    var w = out;
+    _msk_copy(w + 8, n, 48);
+    return 0;
+}
+
+# Fills *out with SpikingNeuron::Lif(*n), a copy (the Izhikevich payload zeroed).
+fn msk_spiking_neuron_lif(out: *MskSpikingNeuron, n: *MskLifNeuron) {
+    _msk_zero(out, 120);
+    out.kind = MSK_SPIKING_NEURON_LIF;
+    var w = out;
+    _msk_copy(w + 56, n, 64);
+    return 0;
+}
+
+# Ticks the neuron its kind names (msk_izhikevich_neuron_tick or msk_lif_neuron_tick). 1 on a spike, else 0 (also for
+# a kind that is no variant). Mirrors `SpikingNeuron::tick`.
+fn msk_spiking_neuron_tick(p: *MskSpikingNeuron, input: f64, dt_ms: f64): i64 {
+    var w = p;
+    if (p.kind == MSK_SPIKING_NEURON_IZHIKEVICH) { return msk_izhikevich_neuron_tick(w + 8, input, dt_ms); }
+    if (p.kind == MSK_SPIKING_NEURON_LIF) { return msk_lif_neuron_tick(w + 56, input, dt_ms); }
+    return 0;
+}
+
+# ── the synapse and the plasticity rules ──
+
+# A synapse in a spiking network: source and target neuron indices (Rust's usize), the weight (positive excitatory,
+# negative inhibitory) and the axonal conduction delay (ms).
+struct MskSpikingSynapse {
+    from: i64;
+    to: i64;
+    weight: f64;
+    delay_ms: f64;
+}
+
+#assert sizeof(MskSpikingSynapse) == 32, "MskSpikingSynapse: two indices, weight and delay";
+
+# The spike-timing-dependent plasticity rule (Song et al. 2000): pre before post (causal) potentiates by up to a_plus,
+# post before pre depresses by up to a_minus, each fading over its window τ+ / τ− (ms).
+struct MskStdpRule {
+    a_plus: f64;
+    a_minus: f64;
+    tau_plus: f64;
+    tau_minus: f64;
+}
+
+#assert sizeof(MskStdpRule) == 32, "MskStdpRule: four f64s";
+
+# Fills *out with Rust's StdpRule::default(): a_plus 0.01, a_minus 0.012, both windows 20 ms.
+fn msk_stdp_rule_default(out: *MskStdpRule) {
+    out.a_plus = MSK_STDP_RULE_DEFAULT_A_PLUS;
+    out.a_minus = MSK_STDP_RULE_DEFAULT_A_MINUS;
+    out.tau_plus = MSK_STDP_RULE_DEFAULT_TAU_PLUS;
+    out.tau_minus = MSK_STDP_RULE_DEFAULT_TAU_MINUS;
+    return 0;
+}
+
+# The BCM sliding-threshold rule for rate-based plasticity: the modification threshold θm (activity below it
+# depresses) and its adaptation time constant τθ.
+struct MskBcmRule {
+    theta_m: f64;
+    tau_theta: f64;
+}
+
+#assert sizeof(MskBcmRule) == 16, "MskBcmRule: two f64s";
+
+# Fills *out with Rust's BcmRule::default(): θm 0.5, τθ 1000.
+fn msk_bcm_rule_default(out: *MskBcmRule) {
+    out.theta_m = MSK_BCM_RULE_DEFAULT_THETA_M;
+    out.tau_theta = MSK_BCM_RULE_DEFAULT_TAU_THETA;
+    return 0;
+}
+
+# Slides the threshold toward the square of the postsynaptic activity over dt (τθ's time unit): dθ/dt = (y² − θ) /
+# τθ, solved exactly, θ += (y² − θ) · (1 − e^(−dt / τθ)), or all the way when τθ is not above 0. Sustained high
+# activity raises θ and makes potentiation harder (Bienenstock, Cooper & Munro 1982). A dt that is not finite and
+# above 0 does nothing. Mirrors `BcmRule::update_threshold`.
+fn msk_bcm_rule_update_threshold(p: *MskBcmRule, post_activity: f64, dt: f64) {
+    if (_msk_is_finite(dt) == 0 || dt <= 0.0) { return 0; }
+    var target: f64 = post_activity * post_activity;
+    var alpha: f64 = 1.0;
+    if (p.tau_theta > 0.0) {
+        var nd: f64 = -dt;
+        var q: f64 = nd / p.tau_theta;
+        var e: f64 = _msk_km_cr_exp(q);
+        var a1: f64 = 1.0 - e;
+        alpha = a1;
+    }
+    var gap: f64 = target - p.theta_m;
+    var step: f64 = gap * alpha;
+    var th: f64 = p.theta_m + step;
+    p.theta_m = th;
+    return 0;
+}
+
+# The BCM weight change learning_rate · x · y · (y − θm): potentiation when the postsynaptic activity y is above the
+# threshold, depression below. Mirrors `BcmRule::weight_change`.
+#must_use
+#pure
+fn msk_bcm_rule_weight_change(p: *MskBcmRule, pre_activity: f64, post_activity: f64, learning_rate: f64): f64 {
+    var a1: f64 = learning_rate * pre_activity;
+    var a2: f64 = a1 * post_activity;
+    var d: f64 = post_activity - p.theta_m;
+    var r: f64 = a2 * d;
+    return r;
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends IzhikevichNeuron `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_izhikevich_neuron_to_json_a(a, sb, p: *MskIzhikevichNeuron): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_izhikevich_neuron_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_izhikevich_neuron_to_json(sb, p: *MskIzhikevichNeuron): Result {
+    return msk_izhikevich_neuron_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an IzhikevichNeuron from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 6-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_izhikevich_neuron_from_json_a(a, buf, n, out: *MskIzhikevichNeuron): Result {
+    var w[48];
+    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "IzhikevichNeuron", 16));
+    }
+    _msk_copy(out, &w, 48);
+    return Ok(0);
+}
+
+# msk_izhikevich_neuron_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_izhikevich_neuron_from_json(buf, n, out: *MskIzhikevichNeuron): Result {
+    return msk_izhikevich_neuron_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends LifNeuron `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_lif_neuron_to_json_a(a, sb, p: *MskLifNeuron): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 8, &_MSK_LIF_NEURON_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_lif_neuron_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_lif_neuron_to_json(sb, p: *MskLifNeuron): Result {
+    return msk_lif_neuron_to_json_a(default_alloc(), sb, p);
+}
+
+# The LifNeuron at node `v` by serde's derive rules into the 64 bytes at `w`: 1, or 0 for a refusal. The first six
+# fields are required; refractory_ms (`default = "default_refractory_ms"`: 2.0) and refractory_remaining_ms
+# (`default`: 0.0) may be absent, so a 1.x save from before refractoriness reads. An object reads by name; an array
+# is serde's sequence form, 6 to 8 entries.
+#must_use
+fn _msk_lif_neuron_from_node(v, w): i64 {
+    var refr: f64 = MSK_LIF_NEURON_DEFAULT_REFRACTORY_MS;
+    var z: f64 = 0.0;
+    store64(w + 48, refr);
+    store64(w + 56, z);
+    return _msk_jr_f64_fields_opt(v, w, 8, &_MSK_LIF_NEURON_FIELDS, 6);
+}
+
+# Reads a LifNeuron from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with *out
+# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_lif_neuron_from_json_a(a, buf, n, out: *MskLifNeuron): Result {
+    var w[64];
+    if (_msk_lif_neuron_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "LifNeuron", 9));
+    }
+    _msk_copy(out, &w, 64);
+    return Ok(0);
+}
+
+# msk_lif_neuron_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_lif_neuron_from_json(buf, n, out: *MskLifNeuron): Result {
+    return msk_lif_neuron_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends the SpikingNeuron at `p` as serde_json writes an externally tagged newtype variant, `{"Izhikevich":{…}}` or
+# `{"Lif":{…}}` (`"Unknown"` for a kind that is no variant): 0, or -1.
+fn _msk_spiking_neuron_write(a, sb, p: *MskSpikingNeuron): i64 {
+    var w = p;
+    var k = p.kind;
+    if (k != MSK_SPIKING_NEURON_IZHIKEVICH && k != MSK_SPIKING_NEURON_LIF) {
+        return _msk_jw_unit(a, sb, msk_spiking_neuron_name(k));
+    }
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, msk_spiking_neuron_name(k), 1);
+    if (k == MSK_SPIKING_NEURON_IZHIKEVICH) {
+        e = e | _msk_jw_f64_fields(a, sb, w + 8, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS);
+    } else {
+        e = e | _msk_jw_f64_fields(a, sb, w + 56, 8, &_MSK_LIF_NEURON_FIELDS);
+    }
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends SpikingNeuron `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_spiking_neuron_to_json_a(a, sb, p: *MskSpikingNeuron): Result {
+    if (_msk_spiking_neuron_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_spiking_neuron_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_spiking_neuron_to_json(sb, p: *MskSpikingNeuron): Result {
+    return msk_spiking_neuron_to_json_a(default_alloc(), sb, p);
+}
+
+# The SpikingNeuron at node `v` into the 120 bytes at `w` as serde_json reads an externally tagged enum of newtype
+# variants: an object of exactly one entry, its key a variant's name and its value that variant's neuron (the other
+# payload zeroed). 1, or 0 for a refusal (a bare variant name, another key, more entries).
+#must_use
+fn _msk_spiking_neuron_from_node(v, w): i64 {
+    if (v == 0 || bayan_json_v_tag(v) != JTAG_OBJ || bayan_json_v_obj_len(v) != 1) { return 0; }
+    var key = bayan_json_v_obj_key(v, 0);
+    var kp = str_data(key);
+    var kn = str_len(key);
+    var pv = bayan_json_v_obj_val(v, 0);
+    _msk_zero(w, 120);
+    if (kn == 10 && memeq(kp, "Izhikevich", 10) == 1) {
+        store64(w, MSK_SPIKING_NEURON_IZHIKEVICH);
+        return _msk_jr_f64_fields(pv, w + 8, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS);
+    }
+    if (kn == 3 && memeq(kp, "Lif", 3) == 1) {
+        store64(w, MSK_SPIKING_NEURON_LIF);
+        return _msk_lif_neuron_from_node(pv, w + 56);
+    }
+    return 0;
+}
+
+# Reads a SpikingNeuron from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
+# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_spiking_neuron_from_json_a(a, buf, n, out: *MskSpikingNeuron): Result {
+    var w[120];
+    if (_msk_spiking_neuron_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingNeuron", 13));
+    }
+    _msk_copy(out, &w, 120);
+    return Ok(0);
+}
+
+# msk_spiking_neuron_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_spiking_neuron_from_json(buf, n, out: *MskSpikingNeuron): Result {
+    return msk_spiking_neuron_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends the synapse at `s` as serde_json writes a SpikingSynapse: 0, or -1.
+fn _msk_spiking_synapse_write(a, sb, s): i64 {
+    var name = &_MSK_SPIKING_SYNAPSE_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_u64(a, sb, load64(s));
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_u64(a, sb, load64(s + 8));
+    var k = 2;
+    while (k < 4) {
+        name = name + strlen(name) + 1;
+        e = e | _msk_jw_key(a, sb, name, 0);
+        var x: f64 = load64(s + 8 * k);
+        e = e | _msk_jw_f64(a, sb, x);
+        k = k + 1;
+    }
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends SpikingSynapse `s` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_spiking_synapse_to_json_a(a, sb, s: *MskSpikingSynapse): Result {
+    if (_msk_spiking_synapse_write(a, sb, s) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_spiking_synapse_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_spiking_synapse_to_json(sb, s: *MskSpikingSynapse): Result {
+    return msk_spiking_synapse_to_json_a(default_alloc(), sb, s);
+}
+
+# The SpikingSynapse at node `v` by serde's derive rules (every field required; by name, or the 4-entry sequence
+# form) into the 32 bytes at `w`: 1, or 0 for a refusal. An index is a JSON integer from 0 (bayan refuses one at or
+# past 2^63, a filed gap; ADR 004).
+#must_use
+fn _msk_spiking_synapse_from_node(v, w): i64 {
+    var form = _msk_jr_form(v, 4);
+    if (form == 0) { return 0; }
+    var name = &_MSK_SPIKING_SYNAPSE_FIELDS;
+    if (_msk_jr_int(_msk_jr_at(v, form, 0, name), 0, 0x7FFFFFFFFFFFFFFF, w) == 0) { return 0; }
+    name = name + strlen(name) + 1;
+    if (_msk_jr_int(_msk_jr_at(v, form, 1, name), 0, 0x7FFFFFFFFFFFFFFF, w + 8) == 0) { return 0; }
+    name = name + strlen(name) + 1;
+    if (_msk_jr_f64(_msk_jr_at(v, form, 2, name), w + 16) == 0) { return 0; }
+    name = name + strlen(name) + 1;
+    return _msk_jr_f64(_msk_jr_at(v, form, 3, name), w + 24);
+}
+
+# Reads a SpikingSynapse from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
+# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_spiking_synapse_from_json_a(a, buf, n, out: *MskSpikingSynapse): Result {
+    var w[32];
+    if (_msk_spiking_synapse_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingSynapse", 14));
+    }
+    _msk_copy(out, &w, 32);
+    return Ok(0);
+}
+
+# msk_spiking_synapse_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_spiking_synapse_from_json(buf, n, out: *MskSpikingSynapse): Result {
+    return msk_spiking_synapse_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends StdpRule `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_stdp_rule_to_json_a(a, sb, p: *MskStdpRule): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 4, &_MSK_STDP_RULE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_stdp_rule_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_stdp_rule_to_json(sb, p: *MskStdpRule): Result {
+    return msk_stdp_rule_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a StdpRule from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_stdp_rule_from_json_a(a, buf, n, out: *MskStdpRule): Result {
+    var w[32];
+    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 4, &_MSK_STDP_RULE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "StdpRule", 8));
+    }
+    _msk_copy(out, &w, 32);
+    return Ok(0);
+}
+
+# msk_stdp_rule_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_stdp_rule_from_json(buf, n, out: *MskStdpRule): Result {
+    return msk_stdp_rule_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends BcmRule `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_bcm_rule_to_json_a(a, sb, p: *MskBcmRule): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 2, &_MSK_BCM_RULE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_bcm_rule_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_bcm_rule_to_json(sb, p: *MskBcmRule): Result {
+    return msk_bcm_rule_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a BcmRule from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_bcm_rule_from_json_a(a, buf, n, out: *MskBcmRule): Result {
+    var w[16];
+    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 2, &_MSK_BCM_RULE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BcmRule", 7));
+    }
+    _msk_copy(out, &w, 16);
+    return Ok(0);
+}
+
+# msk_bcm_rule_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_bcm_rule_from_json(buf, n, out: *MskBcmRule): Result {
+    return msk_bcm_rule_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends IzhikevichNeuron `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_izhikevich_neuron_debug(a, sb, alt, p: *MskIzhikevichNeuron): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "IzhikevichNeuron", p, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends LifNeuron `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_lif_neuron_debug(a, sb, alt, p: *MskLifNeuron): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "LifNeuron", p, 8, &_MSK_LIF_NEURON_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends the SpikingNeuron at `p` at `depth` as the derive writes a tuple variant, `Izhikevich(IzhikevichNeuron {
+# … })` (`Unknown` for a kind that is no variant): 0, or -1.
+fn _msk_spiking_neuron_dbg(a, sb, alt, depth, p: *MskSpikingNeuron): i64 {
+    var w = p;
+    var k = p.kind;
+    var e = _msk_dbg_text(a, sb, msk_spiking_neuron_name(k));
+    if (k != MSK_SPIKING_NEURON_IZHIKEVICH && k != MSK_SPIKING_NEURON_LIF) { return e; }
+    e = e | _msk_dbg_tfield(a, sb, alt, depth, 1);
+    if (k == MSK_SPIKING_NEURON_IZHIKEVICH) {
+        var izn = &_MSK_IZHIKEVICH_NEURON_FIELDS;
+        e = e | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "IzhikevichNeuron", w + 8, 6, izn);
+    } else {
+        e = e | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "LifNeuron", w + 56, 8, &_MSK_LIF_NEURON_FIELDS);
+    }
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_tuple_end(a, sb, alt, depth, 1);
+}
+
+# Appends SpikingNeuron `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_spiking_neuron_debug(a, sb, alt, p: *MskSpikingNeuron): Result {
+    if (_msk_spiking_neuron_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends the synapse at `s` at `depth` as the derive writes a SpikingSynapse: 0, or -1.
+fn _msk_spiking_synapse_dbg(a, sb, alt, depth, s): i64 {
+    var nw[8];
+    var name = &_MSK_SPIKING_SYNAPSE_FIELDS;
+    var e = _msk_dbg_text(a, sb, "SpikingSynapse");
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
+    e = e | _msk_jw_u64(a, sb, load64(s));
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_jw_u64(a, sb, load64(s + 8));
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, s, 2, 4, name + strlen(name) + 1, &nw);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 4);
+}
+
+# Appends SpikingSynapse `s` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_spiking_synapse_debug(a, sb, alt, s: *MskSpikingSynapse): Result {
+    if (_msk_spiking_synapse_dbg(a, sb, alt, 0, s) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends StdpRule `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_stdp_rule_debug(a, sb, alt, p: *MskStdpRule): Result {
+    if (_msk_dbg_f64_fields(a, sb, alt, 0, "StdpRule", p, 4, &_MSK_STDP_RULE_FIELDS) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    return Ok(0);
+}
+
+# Appends BcmRule `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_bcm_rule_debug(a, sb, alt, p: *MskBcmRule): Result {
+    if (_msk_dbg_f64_fields(a, sb, alt, 0, "BcmRule", p, 2, &_MSK_BCM_RULE_FIELDS) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    return Ok(0);
+}

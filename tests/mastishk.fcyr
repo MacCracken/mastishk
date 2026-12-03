@@ -10,8 +10,8 @@
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
 # and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState; part 4, InflammationState, GutBrainState
 # and AutonomicState. M4 parts 1 and 2: the ten region states; part 3, DmnState, EegBand and EegState; part 4,
-# NeuralPopulation, Synapse and Circuit (each accepted circuit dropped again). Each type's codec joins with its module,
-# set_inputs with its.
+# NeuralPopulation, Synapse and Circuit (each accepted circuit dropped again). M5a: IzhikevichNeuron, LifNeuron,
+# SpikingNeuron, SpikingSynapse, StdpRule and BcmRule. Each type's codec joins with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -50,6 +50,8 @@ include "src/eeg_data.cyr"
 include "src/eeg.cyr"
 include "src/circuit_data.cyr"
 include "src/circuit.cyr"
+include "src/spiking_data.cyr"
+include "src/spiking.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -76,6 +78,7 @@ var _fz_sleep = 0;
 var _fz_body = 0;
 var _fz_regions = 0;
 var _fz_circuits = 0;
+var _fz_spiking = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -400,6 +403,7 @@ fn fuzz_regions(v) {
     fuzz_region(v, 4, &_MSK_DMN_STATE_FIELDS);
     fuzz_region(v, 5, &_MSK_EEG_STATE_FIELDS);
     fuzz_circuit(v);
+    fuzz_spiking(v);
     var kw[8];
     if (_msk_jr_unit(v, &_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, &kw) == 1) {
         if (load64(&kw) < 0 || load64(&kw) >= MSK_EEG_BAND_COUNT) { _fz_bad = _fz_bad + 1; }
@@ -435,6 +439,39 @@ fn fuzz_circuit(v) {
     return 0;
 }
 
+# The spiking readers on one parsed input: an accepted neuron or rule holds finite f64s only; an accepted SpikingNeuron
+# a variant's kind; an accepted SpikingSynapse indices from 0 and a finite weight and delay.
+fn fuzz_spiking(v) {
+    var w[120];
+    if (_msk_jr_f64_fields(v, &w, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS) == 1) { fz_spiking_f64s(&w, 6); }
+    if (_msk_lif_neuron_from_node(v, &w) == 1) { fz_spiking_f64s(&w, 8); }
+    if (_msk_jr_f64_fields(v, &w, 4, &_MSK_STDP_RULE_FIELDS) == 1) { fz_spiking_f64s(&w, 4); }
+    if (_msk_jr_f64_fields(v, &w, 2, &_MSK_BCM_RULE_FIELDS) == 1) { fz_spiking_f64s(&w, 2); }
+    if (_msk_spiking_synapse_from_node(v, &w) == 1) {
+        _fz_spiking = _fz_spiking + 1;
+        if (load64(&w) < 0 || load64(&w + 8) < 0) { _fz_bad = _fz_bad + 1; }
+        if (fz_finite(load64(&w + 16)) == 0 || fz_finite(load64(&w + 24)) == 0) { _fz_bad = _fz_bad + 1; }
+    }
+    if (_msk_spiking_neuron_from_node(v, &w) == 1) {
+        var k = load64(&w);
+        if (k == MSK_SPIKING_NEURON_IZHIKEVICH) { fz_spiking_f64s(&w + 8, 6); }
+        if (k == MSK_SPIKING_NEURON_LIF) { fz_spiking_f64s(&w + 56, 8); }
+        if (k != MSK_SPIKING_NEURON_IZHIKEVICH && k != MSK_SPIKING_NEURON_LIF) { _fz_bad = _fz_bad + 1; }
+    }
+    return 0;
+}
+
+# One accepted spiking read of `n` f64s at `w`: counts, and each is finite.
+fn fz_spiking_f64s(w, n) {
+    _fz_spiking = _fz_spiking + 1;
+    var j = 0;
+    while (j < n) {
+        if (fz_finite(load64(w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+        j = j + 1;
+    }
+    return 0;
+}
+
 # One region reader of `n` fields named by `names`: an accepted state counts, and holds finite f64s only.
 fn fuzz_region(v, n, names) {
     var rw[40];
@@ -454,7 +491,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 51);
+    var seeds = alloc(8 * 56);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -594,6 +631,17 @@ fn main() {
     str_builder_putc(csb3, 0);
     store64(seeds + 392, load64(csb3));
     store64(seeds + 400, "[[[\"B\",0.1,0.1,0.2,false]],[[0,0,-0.3]]]");
+    var izn: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&izn);
+    var izb = str_builder_new();
+    var tiz, viz = msk_izhikevich_neuron_to_json(izb, &izn);
+    str_builder_putc(izb, 0);
+    store64(seeds + 408, load64(izb));
+    var lfs = "{\"v\":-65.0,\"v_rest\":-65.0,\"v_thresh\":-50.0,\"v_reset\":-70.0,\"tau_m\":10.0,\"r_m\":10.0}";
+    store64(seeds + 416, lfs);
+    store64(seeds + 424, "{\"Lif\":[-65.0,-65.0,-50.0,-70.0,10.0,10.0,2.0,0.5]}");
+    store64(seeds + 432, "{\"from\":0,\"to\":1,\"weight\":0.5,\"delay_ms\":1.0}");
+    store64(seeds + 440, "[0.01,0.012,20.0,20.0]");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -605,7 +653,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(51)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(56)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -647,6 +695,8 @@ fn main() {
     fmt_int(_fz_regions);
     print(", as a circuit type (reads, of 3 readers): ", 43);
     fmt_int(_fz_circuits);
+    print(", as a spiking type (reads, of 6 readers): ", 43);
+    fmt_int(_fz_spiking);
     println(")");
     return 0;
 }

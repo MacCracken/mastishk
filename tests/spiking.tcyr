@@ -1,0 +1,389 @@
+# mastishk — src/spiking.cyr: Rust 1.3.0's spiking tests, ported (M5a: the neurons and the rules)
+# Stdlib auto-included via cyrius.cyml
+#
+# spiking.rs's 13 neuron and rule tests, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as
+# 2^-23). Its network tests come with the network (M5b). tests/golden/spiking.tsv holds every function's exact values,
+# the Izhikevich sub-step counts, the LIF refractory split's boundaries and the firing runs as class T rows; here also
+# what no row reaches: the 10^7 ms Izhikevich step (2·10^7 sub-steps), the tagged SpikingNeuron and a kind that is no
+# variant, bit-exact round trips, and refused allocations.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/spiking_data.cyr"
+include "src/spiking.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# rust src/spiking.rs: test_izhikevich_rs_spikes
+fn izhikevich_rs_spikes() {
+    test_group("spiking: test_izhikevich_rs_spikes");
+    var n: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&n);
+    var count = 0;
+    var k = 0;
+    while (k < 1000) {
+        count = count + msk_izhikevich_neuron_tick(&n, 14.0, 0.5);
+        k = k + 1;
+    }
+    assert_eq(count > 5, 1, "RS spikes at I = 14");
+    assert_eq(count, 16, "16 spikes in 500 ms (the golden fire row's)");
+    return 0;
+}
+
+# rust src/spiking.rs: test_izhikevich_no_spike_without_input
+fn izhikevich_no_spike_without_input() {
+    test_group("spiking: test_izhikevich_no_spike_without_input");
+    var n: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&n);
+    var spiked = 0;
+    var k = 0;
+    while (k < 1000) {
+        spiked = spiked | msk_izhikevich_neuron_tick(&n, 0.0, 0.5);
+        k = k + 1;
+    }
+    assert_eq(spiked, 0, "no spike at I = 0");
+    return 0;
+}
+
+# rust src/spiking.rs: test_izhikevich_presets
+fn izhikevich_presets() {
+    test_group("spiking: test_izhikevich_presets");
+    var rs: MskIzhikevichNeuron;
+    var fs: MskIzhikevichNeuron;
+    var ch: MskIzhikevichNeuron;
+    var ib: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&rs);
+    msk_izhikevich_neuron_fast_spiking(&fs);
+    msk_izhikevich_neuron_chattering(&ch);
+    msk_izhikevich_neuron_intrinsically_bursting(&ib);
+    assert_eq(near(rs.a, 0.02), 1, "RS a");
+    assert_eq(near(fs.a, 0.1), 1, "FS a");
+    assert_eq(near(ch.c, -50.0), 1, "CH c");
+    assert_eq(near(ib.d, 4.0), 1, "IB d");
+    return 0;
+}
+
+# rust src/spiking.rs: test_lif_spikes
+fn lif_spikes() {
+    test_group("spiking: test_lif_spikes");
+    var n: MskLifNeuron;
+    msk_lif_neuron_default_params(&n);
+    var count = 0;
+    var k = 0;
+    while (k < 1000) {
+        count = count + msk_lif_neuron_tick(&n, 2.0, 0.5);
+        k = k + 1;
+    }
+    assert_eq(count > 0, 1, "LIF spikes at I = 2");
+    return 0;
+}
+
+# rust src/spiking.rs: test_lif_no_spike_without_input
+fn lif_no_spike_without_input() {
+    test_group("spiking: test_lif_no_spike_without_input");
+    var n: MskLifNeuron;
+    msk_lif_neuron_default_params(&n);
+    var spiked = 0;
+    var k = 0;
+    while (k < 1000) {
+        spiked = spiked | msk_lif_neuron_tick(&n, 0.0, 0.5);
+        k = k + 1;
+    }
+    assert_eq(spiked, 0, "no spike at I = 0");
+    return 0;
+}
+
+# rust src/spiking.rs: test_spiking_neuron_enum
+fn spiking_neuron_enum() {
+    test_group("spiking: test_spiking_neuron_enum");
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&n, &iz);
+    var spiked = 0;
+    var k = 0;
+    while (k < 1000 && spiked == 0) {
+        spiked = msk_spiking_neuron_tick(&n, 14.0, 0.5);
+        k = k + 1;
+    }
+    assert_eq(spiked, 1, "the tagged neuron spikes");
+    return 0;
+}
+
+# rust src/spiking.rs: test_lif_exact_step_is_stable_for_large_dt
+fn lif_exact_step_is_stable_for_large_dt() {
+    test_group("spiking: test_lif_exact_step_is_stable_for_large_dt");
+    var n: MskLifNeuron;
+    msk_lif_neuron_default_params(&n);
+    assert_eq(msk_lif_neuron_tick(&n, 0.5, 1000.0), 0, "sub-threshold: no spike");
+    var d: f64 = n.v + 60.0;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < 0.001, 1, "v at v∞ = -60 mV");
+    var a: MskLifNeuron;
+    var b: MskLifNeuron;
+    msk_lif_neuron_default_params(&a);
+    msk_lif_neuron_default_params(&b);
+    var s1 = msk_lif_neuron_tick(&a, 0.3, 2.0);
+    var s2 = msk_lif_neuron_tick(&b, 0.3, 1.0);
+    var s3 = msk_lif_neuron_tick(&b, 0.3, 1.0);
+    var dd: f64 = a.v - b.v;
+    var add: f64 = f64_abs(dd);
+    assert_eq(add < 0.0001, 1, "two half steps compose to one");
+    var nan: f64 = 0x7FF8000000000000;
+    assert_eq(msk_lif_neuron_tick(&a, 0.3, nan), 0, "a NaN dt is a no-op");
+    return 0;
+}
+
+# rust src/spiking.rs: test_lif_refractory_caps_rate
+fn lif_refractory_caps_rate() {
+    test_group("spiking: test_lif_refractory_caps_rate");
+    var n: MskLifNeuron;
+    msk_lif_neuron_default_params(&n);
+    var spikes = 0;
+    var k = 0;
+    while (k < 2000) {
+        spikes = spikes + msk_lif_neuron_tick(&n, 100.0, 0.1);
+        k = k + 1;
+    }
+    assert_eq(spikes >= 80 && spikes <= 100, 1, "80–100 spikes in 200 ms");
+    assert_eq(spikes, 87, "87, the Rust test's estimate");
+    var free: MskLifNeuron;
+    msk_lif_neuron_default_params(&free);
+    free.refractory_ms = 0.0;
+    var fs = 0;
+    k = 0;
+    while (k < 2000) {
+        fs = fs + msk_lif_neuron_tick(&free, 100.0, 0.1);
+        k = k + 1;
+    }
+    assert_eq(fs > 600, 1, "without refractoriness, every ~3 steps");
+    return 0;
+}
+
+# rust src/spiking.rs: test_lif_refractory_holds_reset_and_splits_step
+fn lif_refractory_holds_reset_and_splits_step() {
+    test_group("spiking: test_lif_refractory_holds_reset_and_splits_step");
+    var n: MskLifNeuron;
+    msk_lif_neuron_default_params(&n);
+    assert_eq(msk_lif_neuron_tick(&n, 100.0, 0.5), 1, "a spike: 2 ms refractory");
+    assert_eq(msk_lif_neuron_tick(&n, 100.0, 1.5), 0, "still refractory (0.5 ms left)");
+    assert_eq(near(n.v, n.v_reset), 1, "held at reset");
+    assert_eq(msk_lif_neuron_tick(&n, 100.0, 1.0), 1, "0.5 ms finishes it, the rest fires");
+    return 0;
+}
+
+# rust src/spiking.rs: test_lif_old_save_gets_default_refractory
+fn lif_old_save_gets_default_refractory() {
+    test_group("spiking: test_lif_old_save_gets_default_refractory");
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"v\":-65.0,\"v_rest\":-65.0,\"v_thresh\":-55.0,\"v_reset\":-70.0,");
+    str_builder_add_cstr(sb, "\"tau_m\":15.0,\"r_m\":10.0}");
+    var n: MskLifNeuron;
+    var t, v = msk_lif_neuron_from_json(load64(sb), load64(sb + 8), &n);
+    assert_eq(is_err_result(t), 0, "a 1.x save reads");
+    assert_eq(near(n.refractory_ms, 2.0), 1, "refractory_ms from its default function");
+    var r: f64 = f64_abs(n.refractory_remaining_ms);
+    assert_eq(r < _MSK_GUARD_EPSILON, 1, "none running");
+    return 0;
+}
+
+# rust src/spiking.rs: test_bcm_threshold_slides_and_sign_flips
+fn bcm_threshold_slides_and_sign_flips() {
+    test_group("spiking: test_bcm_threshold_slides_and_sign_flips");
+    var rule: MskBcmRule;
+    msk_bcm_rule_default(&rule);
+    var w1: f64 = msk_bcm_rule_weight_change(&rule, 1.0, 0.8, 0.1);
+    assert_eq(w1 > 0.0, 1, "y > θ: LTP");
+    var w2: f64 = msk_bcm_rule_weight_change(&rule, 1.0, 0.2, 0.1);
+    assert_eq(w2 < 0.0, 1, "y < θ: LTD");
+    var k = 0;
+    while (k < 10) {
+        msk_bcm_rule_update_threshold(&rule, 0.9, 1000.0);
+        k = k + 1;
+    }
+    var d: f64 = rule.theta_m - 0.81;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < 0.001, 1, "θ slid to 0.81");
+    var w3: f64 = msk_bcm_rule_weight_change(&rule, 1.0, 0.8, 0.1);
+    assert_eq(w3 < 0.0, 1, "0.8 is now below θ");
+    msk_bcm_rule_update_threshold(&rule, 0.9, _MSK_INF);
+    assert_eq(_msk_is_finite(rule.theta_m), 1, "an infinite dt is a no-op");
+    return 0;
+}
+
+# rust src/spiking.rs: test_izhikevich_huge_dt_terminates
+fn izhikevich_huge_dt_terminates() {
+    test_group("spiking: test_izhikevich_huge_dt_terminates");
+    var n: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&n);
+    var sw[8];
+    var s = _msk_izhikevich_neuron_advance(&n, 10.0, 10000000.0, &sw);
+    assert_eq(_msk_is_finite(n.v), 1, "v finite after 10^7 ms");
+    assert_eq(load64(&sw), 20000000, "2·10^7 sub-steps, an integer count");
+    assert_eq(msk_izhikevich_neuron_tick(&n, 10.0, _MSK_INF), 0, "an infinite dt is a no-op");
+    var nan: f64 = 0x7FF8000000000000;
+    assert_eq(msk_izhikevich_neuron_tick(&n, 10.0, nan), 0, "a NaN dt is a no-op");
+    return 0;
+}
+
+# rust src/spiking.rs: test_izhikevich_substeps_match_manual_steps
+fn izhikevich_substeps_match_manual_steps() {
+    test_group("spiking: test_izhikevich_substeps_match_manual_steps");
+    var a: MskIzhikevichNeuron;
+    var b: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&a);
+    msk_izhikevich_neuron_regular_spiking(&b);
+    var s1 = msk_izhikevich_neuron_tick(&a, 5.0, 1.3);
+    var s2 = msk_izhikevich_neuron_tick(&b, 5.0, 0.5);
+    var s3 = msk_izhikevich_neuron_tick(&b, 5.0, 0.5);
+    var s4 = msk_izhikevich_neuron_tick(&b, 5.0, 0.3);
+    var dv: f64 = a.v - b.v;
+    var du: f64 = a.u - b.u;
+    var adv: f64 = f64_abs(dv);
+    var adu: f64 = f64_abs(du);
+    assert_eq(adv < 0.0001 && adu < 0.0001, 1, "1.3 ms is 0.5 + 0.5 + the remainder");
+    return 0;
+}
+
+# The tagged SpikingNeuron: a LIF one ticks as the LIF neuron does, bit for bit; a kind that is no variant ticks as
+# nothing and writes `Unknown`; the two variants' JSON round-trips, a bare variant name is refused.
+fn tagged_neuron() {
+    test_group("spiking: the tagged SpikingNeuron");
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_lif(&n, &lf);
+    var s1 = msk_spiking_neuron_tick(&n, 3.0, 7.0);
+    var s2 = msk_lif_neuron_tick(&lf, 3.0, 7.0);
+    var nw = &n;
+    assert_eq(s1 == s2 && same_words(nw + 56, &lf, 8) == 1, 1, "Lif ticks as its LIF neuron");
+    var sb = str_builder_new();
+    var t, v = msk_spiking_neuron_to_json(sb, &n);
+    var m: MskSpikingNeuron;
+    var t2, v2 = msk_spiking_neuron_from_json(load64(sb), load64(sb + 8), &m);
+    var mw = &m;
+    assert_eq(is_err_result(t2) == 0 && m.kind == MSK_SPIKING_NEURON_LIF && same_words(mw + 56, nw + 56, 8) == 1, 1,
+      "a round trip, bit for bit");
+    var bare = "\"Lif\"";
+    var t3, v3 = msk_spiking_neuron_from_json(bare, strlen(bare), &m);
+    assert_eq(v3, MSK_ERR_DESERIALIZE, "a bare variant name is refused");
+    n.kind = 7;
+    assert_eq(msk_spiking_neuron_tick(&n, 100.0, 1.0), 0, "a kind that is no variant ticks as nothing");
+    store64(sb + 8, 0);
+    var t4, v4 = msk_spiking_neuron_debug(default_alloc(), sb, 0, &n);
+    assert_eq(load64(sb + 8) == 7 && memeq(load64(sb), "Unknown", 7) == 1, 1, "and writes Unknown");
+    return 0;
+}
+
+# Round trips of the other types through the default-allocator writers and readers.
+fn round_trips() {
+    test_group("spiking: round trips");
+    var sb = str_builder_new();
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_chattering(&iz);
+    var s = msk_izhikevich_neuron_tick(&iz, 12.0, 3.3);
+    var t, v = msk_izhikevich_neuron_to_json(sb, &iz);
+    var iz2: MskIzhikevichNeuron;
+    var t2, v2 = msk_izhikevich_neuron_from_json(load64(sb), load64(sb + 8), &iz2);
+    assert_eq(is_err_result(t2) == 0 && same_words(&iz, &iz2, 6) == 1, 1, "IzhikevichNeuron");
+    var syn: MskSpikingSynapse;
+    syn.from = 4;
+    syn.to = 9;
+    syn.weight = -2.0;
+    syn.delay_ms = 1.5;
+    store64(sb + 8, 0);
+    var t3, v3 = msk_spiking_synapse_to_json(sb, &syn);
+    var syn2: MskSpikingSynapse;
+    var t4, v4 = msk_spiking_synapse_from_json(load64(sb), load64(sb + 8), &syn2);
+    assert_eq(is_err_result(t4) == 0 && same_words(&syn, &syn2, 4) == 1, 1, "SpikingSynapse");
+    var st: MskStdpRule;
+    msk_stdp_rule_default(&st);
+    store64(sb + 8, 0);
+    var t5, v5 = msk_stdp_rule_to_json(sb, &st);
+    var st2: MskStdpRule;
+    var t6, v6 = msk_stdp_rule_from_json(load64(sb), load64(sb + 8), &st2);
+    assert_eq(is_err_result(t6) == 0 && same_words(&st, &st2, 4) == 1, 1, "StdpRule");
+    var bc: MskBcmRule;
+    msk_bcm_rule_default(&bc);
+    msk_bcm_rule_update_threshold(&bc, 0.7, 250.0);
+    store64(sb + 8, 0);
+    var t7, v7 = msk_bcm_rule_to_json(sb, &bc);
+    var bc2: MskBcmRule;
+    var t8, v8 = msk_bcm_rule_from_json(load64(sb), load64(sb + 8), &bc2);
+    assert_eq(is_err_result(t8) == 0 && same_words(&bc, &bc2, 2) == 1, 1, "BcmRule");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: every writer returns
+# Err(MSK_ERR_OUT_OF_MEMORY), never exits, and never writes past the buffer.
+fn refused_growth() {
+    test_group("spiking: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&n, &iz);
+    var t, v = msk_spiking_neuron_to_json_a(a, sb, &n);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "SpikingNeuron to_json");
+    var t2, v2 = msk_spiking_neuron_debug(a, sb, 1, &n);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "SpikingNeuron debug");
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var t3, v3 = msk_lif_neuron_debug(a, sb, 0, &lf);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "LifNeuron debug");
+    var syn: MskSpikingSynapse;
+    _msk_zero(&syn, 32);
+    var t4, v4 = msk_spiking_synapse_debug(a, sb, 0, &syn);
+    assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "SpikingSynapse debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# Runs the spiking suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    izhikevich_rs_spikes();
+    izhikevich_no_spike_without_input();
+    izhikevich_presets();
+    lif_spikes();
+    lif_no_spike_without_input();
+    spiking_neuron_enum();
+    lif_exact_step_is_stable_for_large_dt();
+    lif_refractory_caps_rate();
+    lif_refractory_holds_reset_and_splits_step();
+    lif_old_save_gets_default_refractory();
+    bcm_threshold_slides_and_sign_flips();
+    izhikevich_huge_dt_terminates();
+    izhikevich_substeps_match_manual_steps();
+    tagged_neuron();
+    round_trips();
+    refused_growth();
+    return assert_summary();
+}
+
+var exit_code = main();

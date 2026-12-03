@@ -6116,12 +6116,444 @@ def circuit_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── spiking, part 1 (M5a) ──
+#
+# spiking.rs read as text, its neurons and rules: IzhikevichNeuron (the four presets, tick with its 0.5 ms Euler
+# sub-steps and single-step fast path, the private euler_step), LifNeuron (default_params, the exact tick with the
+# refractory split and the f32::EPSILON τ floor), SpikingNeuron (a tagged struct, ADR 002 row 10), SpikingSynapse,
+# StdpRule and BcmRule (update_threshold, weight_change), their serde and Debug. In binary64 (D1), `exp` correctly
+# rounded (MPFR), in the source's operation order. The network is M5b's.
+
+IZ_FIELDS = ["v", "u", "a", "b", "c", "d"]
+LIF_FIELDS = ["v", "v_rest", "v_thresh", "v_reset", "tau_m", "r_m", "refractory_ms", "refractory_remaining_ms"]
+SYN_FIELDS = ["from", "to", "weight", "delay_ms"]
+STDP_FIELDS = ["a_plus", "a_minus", "tau_plus", "tau_minus"]
+BCM_FIELDS = ["theta_m", "tau_theta"]
+IZ_PRESETS = ["regular_spiking", "fast_spiking", "chattering", "intrinsically_bursting"]
+
+
+def spk_src():
+    return rs.module_src("spiking")
+
+
+@functools.lru_cache(maxsize=None)
+def spk_check():
+    """The five structs' fields (all f32 but the synapse's indices) and serde attributes as the model and
+    src/spiking.cyr are written: LifNeuron's last two defaulted (a default function, then `default`), the rest none;
+    SpikingNeuron's two newtype variants."""
+    src = spk_src()
+    want = {"IzhikevichNeuron": (IZ_FIELDS, [""] * 6), "LifNeuron": (LIF_FIELDS, [""] * 6 + [
+        'default = "default_refractory_ms",', "default,"]), "SpikingSynapse": (SYN_FIELDS, [""] * 4),
+        "StdpRule": (STDP_FIELDS, [""] * 4), "BcmRule": (BCM_FIELDS, [""] * 2)}
+    for ty, (names, attrs) in want.items():
+        cont, got = struct_serde("spiking", ty)
+        if rs.struct_names(src, ty) != names or cont or [a for _, a in got] != attrs:
+            raise SystemExit(f"gen: spiking.rs's {ty} changed: {got}")
+    body = rs.block(src, r"pub enum SpikingNeuron\b[^{]*\{")
+    if re.findall(r"^\s*(\w+)\((\w+)\),", body, re.M) != [("Izhikevich", "IzhikevichNeuron"), ("Lif", "LifNeuron")]:
+        raise SystemExit("gen: SpikingNeuron's variants changed")
+    return True
+
+
+def spk_literal(head, fn, fields):
+    """The `Self { … }` literal of `fn <fn>` in the block after `head`, as floats in `fields` order (a call to a
+    private default function is read through its body)."""
+    spk_check()
+    body = rs.fn_body(rs.block(spk_src(), head), fn)
+    out = []
+    lit = dict(rs.struct_fields(rs.block(body[1:], r"Self \{")))
+    for name in fields:
+        text = lit[name]
+        m = re.fullmatch(r"(\w+)\(\)", text)
+        if m:
+            text = " ".join(rs.fn_body(spk_src(), m.group(1))[1:-1].split())
+        out.append(float(rs.eval_const(text, {})))
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def iz_preset(name):
+    return tuple(spk_literal(r"impl IzhikevichNeuron \{", name, IZ_FIELDS))
+
+
+@functools.lru_cache(maxsize=None)
+def lif_default():
+    return tuple(spk_literal(r"impl LifNeuron \{", "default_params", LIF_FIELDS))
+
+
+@functools.lru_cache(maxsize=None)
+def stdp_default():
+    return tuple(spk_literal(r"impl Default for StdpRule \{", "default", STDP_FIELDS))
+
+
+@functools.lru_cache(maxsize=None)
+def bcm_default():
+    return tuple(spk_literal(r"impl Default for BcmRule \{", "default", BCM_FIELDS))
+
+
+def iz_euler(n, inp, step):
+    v, u, a, b, c, d = n
+    v = v + step * (0.04 * v * v + 5.0 * v + 140.0 - u + inp)
+    u = u + step * a * (b * v - u)
+    if v >= 30.0:
+        return [c, u + d, a, b, c, d], True
+    return [v, u, a, b, c, d], False
+
+
+def iz_tick(n, inp, dt):
+    """IzhikevichNeuron::tick: (the neuron after, spiked, the Euler steps taken)."""
+    mx = module_consts("spiking")["TICK_MAX_STEP_MS"]
+    n = list(n)
+    if not (math.isfinite(dt) and dt > 0.0):
+        return n, False, 0
+    if dt <= mx:
+        n, s = iz_euler(n, inp, dt)
+        return n, s, 1
+    full = as_u64(dt / mx)
+    rem = dt - float(full) * mx
+    spiked = False
+    for _ in range(full):
+        n, s = iz_euler(n, inp, mx)
+        spiked = spiked or s
+    steps = full
+    if rem > 0.0:
+        n, s = iz_euler(n, inp, rem)
+        spiked = spiked or s
+        steps += 1
+    return n, spiked, steps
+
+
+def lif_tick(n, inp, dt):
+    """LifNeuron::tick: (the neuron after, spiked)."""
+    n = list(n)
+    if not (math.isfinite(dt) and dt > 0.0):
+        return n, False
+    v, vr, vt, vreset, tau_m, rm, refr, rem = n
+    if rem > 0.0:
+        v = vreset
+        if dt <= rem:
+            return [v, vr, vt, vreset, tau_m, rm, refr, rem - dt], False
+        dt = dt - rem
+        rem = 0.0
+    tau = rmax(tau_m, rs.GUARD_EPSILON)
+    v_inf = vr + rm * inp
+    v = v_inf + (v - v_inf) * hpa_exp(-dt / tau)
+    if v >= vt:
+        rem = rmax(refr, 0.0) if math.isfinite(refr) else 0.0
+        return [vreset, vr, vt, vreset, tau_m, rm, refr, rem], True
+    return [v, vr, vt, vreset, tau_m, rm, refr, rem], False
+
+
+def bcm_update(r, post, dt):
+    r = list(r)
+    if not (math.isfinite(dt) and dt > 0.0):
+        return r
+    target = post * post
+    alpha = 1.0 - hpa_exp(-dt / r[1]) if r[1] > 0.0 else 1.0
+    r[0] = r[0] + (target - r[0]) * alpha
+    return r
+
+
+def bcm_change(r, pre, post, lr):
+    return lr * pre * post * (post - r[0])
+
+
+def sn_tick(sn, inp, dt):
+    """SpikingNeuron::tick on (kind, izhikevich, lif): (the tagged neuron after, spiked)."""
+    kind, iz, lf = sn
+    if kind == 0:
+        iz, s, _ = iz_tick(iz, inp, dt)
+    else:
+        lf, s = lif_tick(lf, inp, dt)
+    return (kind, iz, lf), s
+
+
+def spk_fire_run(kind, start, inp, dt, n):
+    """n ticks of a neuron (0 Izhikevich, 1 LIF) at a fixed input: (the neuron after, spike count, the tick of the
+    first spike or -1, the tick of the last or -1)."""
+    count, first, last = 0, -1, -1
+    s = list(start)
+    for k in range(n):
+        if kind == 0:
+            s, sp, _ = iz_tick(s, inp, dt)
+        else:
+            s, sp = lif_tick(s, inp, dt)
+        if sp:
+            count += 1
+            last = k
+            if first < 0:
+                first = k
+    return s, count, first, last
+
+
+def iz_json(n):
+    return "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(IZ_FIELDS, n)) + "}"
+
+
+def lif_json(n):
+    return "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(LIF_FIELDS, n)) + "}"
+
+
+def sn_json(sn):
+    kind, iz, lf = sn
+    return '{"Izhikevich":' + iz_json(iz) + "}" if kind == 0 else '{"Lif":' + lif_json(lf) + "}"
+
+
+def spk_value(ty, fields, vals):
+    return ("struct", ty, [(k, ("f64", x)) for k, x in zip(fields, vals)])
+
+
+def sn_value(sn):
+    kind, iz, lf = sn
+    if kind == 0:
+        return ("tuple", "Izhikevich", [spk_value("IzhikevichNeuron", IZ_FIELDS, iz)])
+    return ("tuple", "Lif", [spk_value("LifNeuron", LIF_FIELDS, lf)])
+
+
+def syn_value(s):
+    return ("struct", "SpikingSynapse", [("from", ("int", s[0])), ("to", ("int", s[1])), ("weight", ("f64", s[2])),
+                                         ("delay_ms", ("f64", s[3]))])
+
+
+def serde_iz(v):
+    return serde_defaulted(v, [(k, serde_f64, MISSING) for k in IZ_FIELDS], "IzhikevichNeuron")
+
+
+def serde_lif(v):
+    specs = [(k, serde_f64, MISSING) for k in LIF_FIELDS[:6]]
+    specs += [("refractory_ms", serde_f64, lif_default()[6]), ("refractory_remaining_ms", serde_f64, 0.0)]
+    return serde_defaulted(v, specs, "LifNeuron")
+
+
+def serde_sn(v):
+    """serde_json's externally tagged enum of two newtype variants: an object of exactly one entry, the variant's
+    name and its payload."""
+    if not (isinstance(v, tuple) and v[0] == "OBJ" and len(v[1]) == 1):
+        raise ValueError("not a newtype variant")
+    key, val = v[1][0]
+    if key == "Izhikevich":
+        return (0, serde_iz(val), list(lif_default()))
+    if key == "Lif":
+        return (1, list(iz_preset("regular_spiking")), serde_lif(val))
+    raise ValueError("unknown variant")
+
+
+def serde_syn5(v):
+    return serde_mixed(v, [("from", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
+                           ("to", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
+                           ("weight", lambda x: serde_f64(_req(x))), ("delay_ms", lambda x: serde_f64(_req(x)))])
+
+
+def spiking_rows():
+    """spiking.rs, M5a: the neurons' presets and Defaults (class A); euler_step (class B); IzhikevichNeuron::tick
+    across its fast path and sub-step counts (class B, with the steps taken); LifNeuron::tick over the refractory
+    split's boundaries and the τ floor (class C: the `exp` by MPFR); BcmRule's update_threshold (class C) and
+    weight_change (class B); firing runs (class T: the plan's RS, FS and LIF firing rates at fixed inputs, and every
+    Rust test's run); serde documents and Debug text for the five types and SpikingNeuron."""
+    spk_check()
+    m = g.Module("spiking")
+    rng = Rng(0x73706B31)  # "spk1"
+    for p in IZ_PRESETS:
+        m.row(f"spiking::IzhikevichNeuron::{p}", "A", [], [f(x) for x in iz_preset(p)])
+    m.row("spiking::LifNeuron::default_params", "A", [], [f(x) for x in lif_default()])
+    m.row("spiking::StdpRule::default", "A", [], [f(x) for x in stdp_default()])
+    m.row("spiking::BcmRule::default", "A", [], [f(x) for x in bcm_default()])
+    RS = list(iz_preset("regular_spiking"))
+    izs = [list(iz_preset(p)) for p in IZ_PRESETS]
+    izs += [RS[:0] + [29.0] + RS[1:], [30.0] + RS[1:], [next_down(30.0)] + RS[1:], [-80.0, -10.0] + RS[2:],
+            [NAN] + RS[1:], [INF] + RS[1:], [1e154] + RS[1:], [-0.0, -0.0] + RS[2:]]
+    izs += [[rng.uniform(-80.0, 30.0), rng.uniform(-20.0, 10.0), rng.uniform(0.01, 0.1), rng.uniform(0.15, 0.3),
+             rng.uniform(-70.0, -45.0), rng.uniform(0.0, 9.0)] for _ in range(12)]
+    for n in izs:
+        for inp in [0.0, 5.0, 14.0, -10.0, 1e3, NAN]:
+            for step in [0.5, 0.25, 0.016, 0.3, 1.0]:
+                out, s = iz_euler(n, inp, step)
+                m.row("spiking::IzhikevichNeuron::euler_step", "B", [f(x) for x in n] + [f(inp), f(step)],
+                      [f(x) for x in out] + [g.b(s)])
+    dts = [0.5, next_up(0.5), next_down(0.5), 0.016, 0.25, 1.0, 1.3, 1.5, 2.0, 10.0, 0.0, -0.0, -1.0, SUB, NAN, INF,
+           -INF, 7.25, 50.0, 100.0]
+    for n in izs[:12]:
+        for inp in [0.0, 10.0, 14.0, 40.0]:
+            for dt in dts:
+                out, s, steps = iz_tick(n, inp, dt)
+                m.row("spiking::IzhikevichNeuron::tick", "B", [f(x) for x in n] + [f(inp), f(dt)],
+                      [f(x) for x in out] + [g.b(s), i(steps)])
+    LD = list(lif_default())
+    lifs = [LD, LD[:6] + [2.0, 0.5], LD[:6] + [2.0, 1.5], LD[:6] + [2.0, 2.0], LD[:6] + [0.0, 0.0],
+            LD[:6] + [NAN, 0.0], LD[:6] + [INF, 0.0], LD[:6] + [-1.0, 0.0], LD[:4] + [0.0] + LD[5:],
+            LD[:4] + [-3.0] + LD[5:], LD[:4] + [NAN] + LD[5:], LD[:4] + [2.0 ** -24] + LD[5:],
+            [-55.0] + LD[1:], [next_down(-55.0)] + LD[1:], [NAN] + LD[1:], LD[:6] + [2.0, NAN]]
+    lifs += [[rng.uniform(-75.0, -50.0), -65.0, -55.0, -70.0, rng.uniform(5.0, 25.0), rng.uniform(5.0, 15.0),
+              rng.uniform(0.0, 4.0), rng.uniform(0.0, 1.0) if rng.int(0, 1) else 0.0] for _ in range(12)]
+    ldts = [0.5, 0.1, 1.0, 1.5, 2.0, 1000.0, 0.0, -0.0, -1.0, SUB, NAN, INF, 1e30, next_up(0.5), next_down(1.5),
+            next_up(1.5), next_up(2.0)]
+    for n in lifs:
+        for inp in [0.0, 0.5, 2.0, 100.0, -3.0, NAN]:
+            for dt in ldts:
+                out, s = lif_tick(n, inp, dt)
+                m.row("spiking::LifNeuron::tick", "C", [f(x) for x in n] + [f(inp), f(dt)],
+                      [f(x) for x in out] + [g.b(s)])
+    BD = list(bcm_default())
+    bcms = [BD, [0.81, 1000.0], [0.5, 0.0], [0.5, -5.0], [0.5, NAN], [NAN, 1000.0], [0.2, INF], [-0.0, 1.0]]
+    for r in bcms:
+        for post in [0.9, 0.0, 1.5, -0.5, NAN]:
+            for dt in [1000.0, 1.0, 0.016, 0.0, -1.0, NAN, INF, 1e30]:
+                m.row("spiking::BcmRule::update_threshold", "C", [f(x) for x in r] + [f(post), f(dt)],
+                      [f(x) for x in bcm_update(r, post, dt)])
+        for pre, post, lr in [(1.0, 0.8, 0.1), (1.0, 0.2, 0.1), (0.5, 0.5, 0.01), (0.0, 1.0, 1.0), (NAN, 1.0, 1.0),
+                              (1.0, -0.4, 0.2), (2.0, 3.0, -0.1)]:
+            m.row("spiking::BcmRule::weight_change", "B", [f(x) for x in r] + [f(pre), f(post), f(lr)],
+                  [f(bcm_change(r, pre, post, lr))])
+    # Firing runs (class T): the plan's firing rates at fixed inputs, the Rust tests' runs.
+    runs = []
+    for p in IZ_PRESETS:
+        for inp in [0.0, 5.0, 10.0, 14.0, 20.0]:
+            runs.append((0, list(iz_preset(p)), inp, 0.5, 2000))
+    runs += [(0, RS, 14.0, 0.5, 1000), (0, RS, 0.0, 0.5, 1000), (0, RS, 10.0, 0.016, 6250), (0, RS, 10.0, 5.0, 200),
+             (0, RS, 10.0, 1.3, 100), (0, RS, 5.0, 1.3, 1)]
+    for inp in [0.0, 1.0, 1.5, 2.0, 5.0, 100.0]:
+        runs.append((1, LD, inp, 0.5, 2000))
+    runs += [(1, LD, 100.0, 0.1, 2000), (1, LD[:6] + [0.0, 0.0], 100.0, 0.1, 2000), (1, LD, 2.0, 0.5, 1000),
+             (1, LD, 0.5, 1000.0, 1), (1, LD, 2.0, 0.016, 62500), (1, LD, 3.0, 7.0, 100)]
+    for kind, start, inp, dt, n in runs:
+        out, count, first, last = spk_fire_run(kind, start, inp, dt, n)
+        m.row("spiking::fire", "T", [i(kind)] + [f(x) for x in start] + [f(inp), f(dt), i(n)],
+              [f(x) for x in out] + [i(count), i(first), i(last)])
+    # serde and Debug.
+    shown_iz = izs[:6] + [izs[10], izs[11]]
+    for n in shown_iz:
+        m.row("spiking::IzhikevichNeuron::to_json", "A", [f(x) for x in n], [g.s(iz_json(n))])
+        v = spk_value("IzhikevichNeuron", IZ_FIELDS, n)
+        m.row("spiking::IzhikevichNeuron::debug", "A", [f(x) for x in n],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    shown_lif = lifs[:8]
+    for n in shown_lif:
+        m.row("spiking::LifNeuron::to_json", "A", [f(x) for x in n], [g.s(lif_json(n))])
+        v = spk_value("LifNeuron", LIF_FIELDS, n)
+        m.row("spiking::LifNeuron::debug", "A", [f(x) for x in n],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for sn in [(0, RS, LD), (1, RS, LD), (0, izs[3], LD), (1, RS, lifs[2])]:
+        toks = [i(sn[0])] + [f(x) for x in sn[1]] + [f(x) for x in sn[2]]
+        m.row("spiking::SpikingNeuron::to_json", "A", toks, [g.s(sn_json(sn))])
+        v = sn_value(sn)
+        m.row("spiking::SpikingNeuron::debug", "A", toks, [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for s in [[0, 1, 5.0, 1.0], [3, 2, -2.0, 0.5], [7, 7, 0.0, -0.0], [2 ** 40, 0, NAN, INF]]:
+        toks = [i(s[0]), i(s[1]), f(s[2]), f(s[3])]
+        m.row("spiking::SpikingSynapse::to_json", "A", toks,
+              [g.s("{" + f'"from":{s[0]},"to":{s[1]},"weight":{rs.json_f64(s[2])},"delay_ms":{rs.json_f64(s[3])}' + "}")])
+        v = syn_value(s)
+        m.row("spiking::SpikingSynapse::debug", "A", toks, [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for ty, fields, vals in [("StdpRule", STDP_FIELDS, list(stdp_default())), ("StdpRule", STDP_FIELDS, [0.5, -0.0, NAN, 1e30]),
+                             ("BcmRule", BCM_FIELDS, BD), ("BcmRule", BCM_FIELDS, [0.81, INF])]:
+        js = "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(fields, vals)) + "}"
+        m.row(f"spiking::{ty}::to_json", "A", [f(x) for x in vals], [g.s(js)])
+        v = spk_value(ty, fields, vals)
+        m.row(f"spiking::{ty}::debug", "A", [f(x) for x in vals], [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    readers = [("IzhikevichNeuron", lambda v: serde_iz(v), lambda o: [f(x) for x in o], spk_iz_docs()),
+               ("LifNeuron", lambda v: serde_lif(v), lambda o: [f(x) for x in o], spk_lif_docs()),
+               ("SpikingNeuron", lambda v: serde_sn(v), lambda o: [i(o[0])] + [f(x) for x in (o[1] if o[0] == 0 else o[2])],
+                spk_sn_docs()),
+               ("SpikingSynapse", lambda v: serde_syn5(v), lambda o: [i(o[0]), i(o[1]), f(o[2]), f(o[3])], spk_syn_docs()),
+               ("StdpRule", lambda v: serde_defaulted(v, [(k, serde_f64, MISSING) for k in STDP_FIELDS], "StdpRule"),
+                lambda o: [f(x) for x in o], spk_plain_docs(STDP_FIELDS, list(stdp_default()))),
+               ("BcmRule", lambda v: serde_defaulted(v, [(k, serde_f64, MISSING) for k in BCM_FIELDS], "BcmRule"),
+                lambda o: [f(x) for x in o], spk_plain_docs(BCM_FIELDS, BD))]
+    for ty, rd, toks, docs in readers:
+        for doc in docs:
+            try:
+                outs = toks(rd(py_json(doc)))
+            except (ValueError, RecursionError):
+                outs = [g.err("Deserialize")]
+            m.row(f"spiking::{ty}::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def spk_plain_docs(fields, vals):
+    js = "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(fields, vals)) + "}"
+    obj = json.loads(js)
+    docs = [js.encode(), json.dumps(list(obj.values())).encode().replace(b" ", b""),
+            json.dumps(list(obj.values())[:-1]).encode().replace(b" ", b"")]
+    docs.append(json.dumps({k: v for k, v in obj.items() if k != fields[0]}, separators=(",", ":")).encode())
+    docs.append(js.replace(f'"{fields[0]}":', f'"{fields[0]}":null,"x":', 1).encode())
+    docs += [b"{}", b"null"]
+    return docs
+
+
+def spk_iz_docs():
+    docs = spk_plain_docs(IZ_FIELDS, list(iz_preset("regular_spiking")))
+    docs.append(b'{"v":-65.0,"u":-14.0,"a":0.02,"b":0.2,"c":-65.0,"d":8.0,"v":1.0}')
+    docs.append(b'{"v":-65,"u":-14,"a":0.019999999,"b":0.2,"c":-65,"d":8}')
+    return docs
+
+
+def spk_lif_docs():
+    docs = spk_plain_docs(LIF_FIELDS, list(lif_default()))
+    docs.append(b'{"v":-65.0,"v_rest":-65.0,"v_thresh":-55.0,"v_reset":-70.0,"tau_m":15.0,"r_m":10.0}')
+    docs.append(b'{"v":-65.0,"v_rest":-65.0,"v_thresh":-55.0,"v_reset":-70.0,"tau_m":15.0,"r_m":10.0,"refractory_ms":3.5}')
+    docs.append(b'{"v":-65.0,"v_rest":-65.0,"v_thresh":-55.0,"v_reset":-70.0,"tau_m":15.0,"r_m":10.0,'
+                b'"refractory_remaining_ms":0.25}')
+    docs += [b"[-65.0,-65.0,-55.0,-70.0,15.0,10.0]", b"[-65.0,-65.0,-55.0,-70.0,15.0,10.0,3.0]",
+             b"[-65.0,-65.0,-55.0,-70.0,15.0]"]
+    return docs
+
+
+def spk_sn_docs():
+    iz = iz_json(list(iz_preset("fast_spiking")))
+    lf = lif_json(list(lif_default()))
+    return [('{"Izhikevich":' + iz + "}").encode(), ('{"Lif":' + lf + "}").encode(),
+            b'{"Lif":{"v":-65.0,"v_rest":-65.0,"v_thresh":-55.0,"v_reset":-70.0,"tau_m":15.0,"r_m":10.0}}',
+            b'"Izhikevich"', b'{"izhikevich":{}}', ('{"Izhikevich":' + iz + ',"Lif":' + lf + "}").encode(),
+            b'{"Lif":null}', b'{"Izhikevich":[-65.0,-14.0,0.1,0.2,-65.0,2.0]}', b'{}', b'[]', b'null',
+            ('{ "Lif" : ' + lf + " }").encode()]
+
+
+def spk_syn_docs():
+    return [b'{"from":0,"to":1,"weight":5.0,"delay_ms":1.0}', b"[0,1,5.0,1.0]", b"[0,1,5.0]",
+            b'{"from":0,"to":1,"weight":5.0}', b'{"from":-1,"to":1,"weight":5.0,"delay_ms":1.0}',
+            b'{"from":0.0,"to":1,"weight":5.0,"delay_ms":1.0}', b'{"to":1,"from":0,"delay_ms":0.5,"weight":-2.0}',
+            b"{}"]
+
+
+def spiking_data():
+    """src/spiking_data.cyr: the five structs' field names, SpikingNeuron's variant names, and the presets and
+    Defaults, from the source."""
+    spk_check()
+    out = ["# mastishk — spiking data: field and variant names, the neuron presets and the rules' Defaults", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Name lists are NUL-separated in declaration order, as Debug and serde write them, packed as little-endian",
+           "# words. The values are the struct literals of IzhikevichNeuron's four presets, LifNeuron::default_params()",
+           "# (refractory_ms through its serde default function), and StdpRule's and BcmRule's Defaults. D1: every f32",
+           "# literal is the nearest f64 of its decimal text. tests/golden/spiking.tsv pins every name and value.", ""]
+    out += cyr_names("_MSK_IZHIKEVICH_NEURON_FIELDS", IZ_FIELDS, "Rust: spiking::IzhikevichNeuron's fields")
+    out += cyr_names("_MSK_LIF_NEURON_FIELDS", LIF_FIELDS, "Rust: spiking::LifNeuron's fields")
+    out += cyr_names("_MSK_SPIKING_SYNAPSE_FIELDS", SYN_FIELDS, "Rust: spiking::SpikingSynapse's fields")
+    out += cyr_names("_MSK_STDP_RULE_FIELDS", STDP_FIELDS, "Rust: spiking::StdpRule's fields")
+    out += cyr_names("_MSK_BCM_RULE_FIELDS", BCM_FIELDS, "Rust: spiking::BcmRule's fields")
+    out += cyr_names("_MSK_SPIKING_NEURON_NAMES", ["Izhikevich", "Lif"], "Rust: SpikingNeuron's variants")
+    for p in IZ_PRESETS:
+        out.append(f"# Rust: IzhikevichNeuron::{p}()'s literal")
+        for k, x in zip(IZ_FIELDS, iz_preset(p)):
+            out.append(f"const MSK_IZHIKEVICH_NEURON_{p.upper()}_{k.upper()} = {cyr_value(x)};")
+        out.append("")
+    out.append("# Rust: LifNeuron::default_params()'s literal (refractory_ms through default_refractory_ms())")
+    for k, x in zip(LIF_FIELDS, lif_default()):
+        out.append(f"const MSK_LIF_NEURON_DEFAULT_{k.upper()} = {cyr_value(x)};")
+    out += ["", "# Rust: StdpRule::default()'s literal"]
+    for k, x in zip(STDP_FIELDS, stdp_default()):
+        out.append(f"const MSK_STDP_RULE_DEFAULT_{k.upper()} = {cyr_value(x)};")
+    out += ["", "# Rust: BcmRule::default()'s literal"]
+    for k, x in zip(BCM_FIELDS, bcm_default()):
+        out.append(f"const MSK_BCM_RULE_DEFAULT_{k.upper()} = {cyr_value(x)};")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
            ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
            ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows),
-           ("circuit", circuit_rows)]
+           ("circuit", circuit_rows), ("spiking", spiking_rows)]
 
 
 def outputs():
@@ -6144,6 +6576,7 @@ def outputs():
     out["src/dmn_data.cyr"] = dmn_data()
     out["src/eeg_data.cyr"] = eeg_data()
     out["src/circuit_data.cyr"] = circuit_data()
+    out["src/spiking_data.cyr"] = spiking_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

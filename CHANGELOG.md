@@ -89,6 +89,37 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **spiking, the neurons and rules** (M5a) — `src/spiking.cyr`, the first part of the port of `spiking.rs`:
+  - `MskIzhikevichNeuron`, with the four presets (`regular_spiking`, `fast_spiking`, `chattering`,
+    `intrinsically_bursting`) and `tick`. The tick's forward-Euler sub-steps of at most 0.5 ms are transcribed: the
+    single-step fast path up to 0.5 ms, the whole-step count from Rust's saturating `as u64` (ADR 002 row 15), then
+    the remainder. A `dt` that is not finite and above 0 does nothing;
+  - `MskLifNeuron` (`default_params`, `tick`): the exact membrane solution with τm floored at `f32::EPSILON` (a NaN
+    τm too), and the refractory split. A 1.x save without the two refractory fields reads with their defaults;
+  - `MskSpikingNeuron`, the data-carrying enum as a tagged struct (a kind plus both payloads, ADR 002 row 10), with
+    `name`, the `izhikevich` and `lif` constructors, and `tick`;
+  - `MskSpikingSynapse`, `MskStdpRule` (its Default; the learning runs in the M5b network) and `MskBcmRule` (Default,
+    `update_threshold` solved exactly, `weight_change`);
+  - serde codecs and Debug for all six types; SpikingNeuron's JSON is externally tagged (`{"Izhikevich":{…}}`).
+
+  The field and variant names, the presets and the Defaults are generated into `src/spiking_data.cyr`.
+- **The spiking rows** — 5,069 golden rows, all ok:
+  - **C 3,176 at 0 ulp:** LIF's tick over the refractory boundaries and the τ floor, and BCM's `update_threshold`,
+    the `exp` by MPFR;
+  - **B 1,736:** the Euler step, and Izhikevich's tick across the fast path and the sub-step counts, with the steps
+    taken; BCM's `weight_change`;
+  - **A 119:** the presets, Defaults, documents and Debug text;
+  - **T 38, firing runs:** each preset at five inputs, LIF at six, and every Rust test's run.
+- **`tests/spiking.tcyr`** (96 assertions) — the neurons' and rules' 13 Rust tests, plus the tagged neuron, bit-exact
+  round trips and refused allocations.
+- **Benchmarks** (no Rust twins: Rust benches spiking only as the M5b network), medians of three quiet runs: an
+  Izhikevich tick at 0.5 ms 36 ns, at 16 ms (32 sub-steps) 732 ns, and a LIF tick at 0.5 ms 59 ns. The same quiet
+  runs re-measured the twins recorded under load: `neurotransmitter_tick_all` 774 ns (11.5×),
+  `receptor_map_tick_occupied` 667 ns (10.4×), `pharmacology_tick_3drugs` 3,897 ns (14.4×),
+  `pharmacology_tick_idle` 212 ns (10.2×), `circuit_tick_4pop_5syn` 1,158 ns (12.2×) and
+  `circuit_tick_32pop_64syn_inplace` 2,983 ns (18.0×). No code changed; the earlier figures were taken at load.
+- **Fuzz:** the six spiking readers, 1,601 reads of 50,000 inputs.
+- **Tooling:** the parity harness's three largest buffers moved to the heap, below the compiler's static-data limit.
 - **circuit** (M4 part 4) — `src/circuit.cyr`, the port of `circuit.rs`, which closes M4:
   - `MskNeuralPopulation` (`new`, `tick`, the crate-private `tick_unchecked`, `activation`, `drop`, `clone`), owning its
     UTF-8 name; a τ that is not above 0 (τ ≤ 0 or NaN) follows its target at once, as in Rust;

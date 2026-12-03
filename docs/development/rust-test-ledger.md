@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 205 ported; 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 218 ported; 22 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -28,9 +28,9 @@
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
-| `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
+| `src/spiking.rs` | 32 | 13 | 0 | 19 (M5) |
 | `tests/integration.rs` | 36 | 14 | 0 | 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **205** | **0** | |
+| **Total** | **325** | **218** | **0** | |
 
 ## Where each is ported
 
@@ -227,6 +227,19 @@
 | `src/sleep.rs` `test_total_sleep_accumulates` | `tests/sleep.tcyr` `total_sleep_accumulates` |
 | `src/sleep.rs` `test_ultradian_cycle_progresses` | `tests/sleep.tcyr` `ultradian_cycle_progresses` |
 | `src/sleep.rs` `test_wake_up_transitions_to_wake` | `tests/sleep.tcyr` `wake_up_transitions_to_wake` |
+| `src/spiking.rs` `test_bcm_threshold_slides_and_sign_flips` | `tests/spiking.tcyr` `bcm_threshold_slides_and_sign_flips` |
+| `src/spiking.rs` `test_izhikevich_huge_dt_terminates` | `tests/spiking.tcyr` `izhikevich_huge_dt_terminates` |
+| `src/spiking.rs` `test_izhikevich_no_spike_without_input` | `tests/spiking.tcyr` `izhikevich_no_spike_without_input` |
+| `src/spiking.rs` `test_izhikevich_presets` | `tests/spiking.tcyr` `izhikevich_presets` |
+| `src/spiking.rs` `test_izhikevich_rs_spikes` | `tests/spiking.tcyr` `izhikevich_rs_spikes` |
+| `src/spiking.rs` `test_izhikevich_substeps_match_manual_steps` | `tests/spiking.tcyr` `izhikevich_substeps_match_manual_steps` |
+| `src/spiking.rs` `test_lif_exact_step_is_stable_for_large_dt` | `tests/spiking.tcyr` `lif_exact_step_is_stable_for_large_dt` |
+| `src/spiking.rs` `test_lif_no_spike_without_input` | `tests/spiking.tcyr` `lif_no_spike_without_input` |
+| `src/spiking.rs` `test_lif_old_save_gets_default_refractory` | `tests/spiking.tcyr` `lif_old_save_gets_default_refractory` |
+| `src/spiking.rs` `test_lif_refractory_caps_rate` | `tests/spiking.tcyr` `lif_refractory_caps_rate` |
+| `src/spiking.rs` `test_lif_refractory_holds_reset_and_splits_step` | `tests/spiking.tcyr` `lif_refractory_holds_reset_and_splits_step` |
+| `src/spiking.rs` `test_lif_spikes` | `tests/spiking.tcyr` `lif_spikes` |
+| `src/spiking.rs` `test_spiking_neuron_enum` | `tests/spiking.tcyr` `spiking_neuron_enum` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_circuit_serde_roundtrip` | `tests/circuit.tcyr` `circuit_serde_roundtrip` |
 | `tests/integration.rs` `test_dmn_state_serde_roundtrip` | `tests/dmn.tcyr` `serde_roundtrip` |

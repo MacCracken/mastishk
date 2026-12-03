@@ -833,3 +833,39 @@ every row).
   `circuit_tick_4pop_5syn` 1,207 ns against Rust's 95.22 ns (12.7×), `circuit_tick_32pop_64syn_inplace` 3,120 ns against 166.16 ns (18.8×). The first is the clone (word-at-a-time copies since this part, ledger L4: it was
   2,425 ns on the byte loops) and five `exp`; the second is 32 `exp` calls, 31 on the same argument.
 - **Gates:** `scripts/gates.sh` exits 0 in 326 s: 85,805 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (372 of 374); surface parity circuit 22 of 22, the ledger 205 of 325 with every due test ported. An earlier run at load ~4 lost five unchanged suites' output under wine (the known truncation) and caught a bench helper that had displaced `main`'s doc comment; wine passed alone, and the final run passed whole.
+
+### 4.20 spiking, part 1: the neurons and the rules (M5a, 2026-12-03)
+
+- **Rows:** 5,069, all ok: C 3,176, B 1,736, A 119, T 38.
+  - **The Izhikevich step** (class B): `euler_step` over 24 neurons, the four presets and v at 29, 30 and just below
+    30, NaN, +inf and 1e154 among them, × 6 inputs × 5 steps. The tick (class B) covers 12 neurons × 4 inputs × 20
+    `dt`, across the fast path (0.5 and the doubles either side), the whole-step count and the remainder (1.3, 7.25),
+    ±0, −1, the subnormal, NaN and ±inf. Each tick row carries the Euler steps taken, so the sub-step loop is checked
+    by count as well as by bits.
+  - **The LIF tick** (class C at 0 ulp, the `exp` by MPFR): 28 neurons × 6 inputs × 17 `dt`. The neurons reach the
+    refractory split's edges (a remainder of 0.5, 1.5 and 2.0 against `dt` 1.5 and the doubles either side), a
+    refractory period of 0, NaN, +inf and −1, and τm at 0, −3, NaN and 2⁻²⁴ (all floored to 2⁻²³). The `dt` grid
+    includes 1000, 1e30, ±0, −1, NaN, +inf and the subnormal.
+  - **BCM:** `update_threshold` (class C) over 8 rules × 5 activities × 8 `dt`, τθ at 0, −5, NaN and +inf among them;
+    `weight_change` (class B).
+  - **38 firing runs** (class T): each Izhikevich preset at inputs 0, 5, 10, 14 and 20 for 1 s at 0.5 ms; LIF at
+    six inputs; the Rust tests' runs; 1 s of LIF at 16 µs steps (62,500 ticks); and 7 ms LIF steps against a 2 ms
+    refractory period. Each row carries the spike count and the first and last spike's tick.
+  - **Documents** for the six types: the externally tagged SpikingNeuron (a bare name, another key and a second
+    entry refused), 1.x LIF saves without the refractory fields, and synapses with reordered keys, a missing delay,
+    and an index below 0 or written `0.0` (each refused but the first).
+- **The model checks the 13 tests' assertions at f64:** 16 regular-spiking spikes in 500 ms at I 14, 87 LIF spikes in
+  200 ms under the 2 ms refractory period (667 without it), BCM's θ at 0.80999 after ten 1 s slides, and 20,000,000
+  Euler steps for `dt` 1e7 ms. The Cyrius suite asserts the same counts.
+- **The harness:** the replay first warned "large static data" when its static buffers passed the compiler's 131,072
+  bytes; the three largest (1,544, 1,264 and 912 bytes) are now allocated once on the heap.
+- **Fuzz:** 1,601 reads of 50,000 inputs by the six spiking readers, every accepted SpikingNeuron a variant.
+- **Benches** (medians of three quiet runs, load ~2.2, the `hpa_tick` control at 330–331 ns; no Rust twin): an
+  Izhikevich tick at 0.5 ms 36 ns, at 16 ms 732 ns (32 sub-steps, ~23 ns each), a LIF tick at 0.5 ms 59 ns. The
+  same runs re-measured six twins recorded under load, each lower (`neurotransmitter_tick_all` 938 → 774 ns, 11.5×);
+  the record (`docs/benchmarks-rust-v-cyrius.md`) now carries the quiet figures.
+- **Gates:** `scripts/gates.sh` exits 0 in 351 s: 90,874 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64,
+  one parity summary across them, warning-free; function coverage 99% (417 of 419); surface parity 0 missing
+  (spiking is scheduled until M5b completes it), the ledger 218 of 325 with every due test ported. The run before it
+  failed only the PE probes P1 and P4: wine wrote no output at a load of ~6. Both were identical to the reference
+  when rerun alone (40,619 and 100,018 lines), and the whole run then passed.
