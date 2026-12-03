@@ -1,13 +1,14 @@
 # mastishk — src/pharmacology.cyr: Rust 1.3.0's pharmacology tests, ported (M2b)
 # Stdlib auto-included via cyrius.cyml
 #
-# Part 1: pharmacology.rs's 7 tests on the Hill equation, the absorption-rate solve and the absorption profile. Part
-# 2: its 5 tests on DrugProfile's presets and ActiveDrug's pharmacokinetics, and tests/integration.rs's
-# `test_serde_drug_profile`. Part 3a: its 17 tests on PharmacologyState's tick (3b ports the two serde ones), with
-# the events and the no-allocation tick. As they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23;
-# `f32::MAX` taken both as f32's value and as f64's). tests/golden/pharmacology.tsv holds every function's exact
-# values; here also what no row reaches: each DrugMechanism member's name, values outside the enums, bit-exact round
-# trips, refused allocations, the solve's iteration bound, and the owned types' move, clone and drop.
+# All 31 of pharmacology.rs's tests and tests/integration.rs's `test_serde_drug_profile`, as they are written (D1: on
+# f64; Rust's `f32::EPSILON` tolerance kept as 2^-23; `f32::MAX` taken both as f32's value and as f64's). Part 1: the
+# Hill equation, the absorption-rate solve and the absorption profile. Part 2: DrugProfile's presets and ActiveDrug's
+# pharmacokinetics. Part 3a: PharmacologyState's tick. Part 3b: its serde, the 1.1 save among it.
+#
+# tests/golden/pharmacology.tsv holds every function's exact values; here also what no row reaches: each
+# DrugMechanism member's name, values outside the enums, bit-exact round trips, refused allocations, the solve's
+# iteration bound, the owned types' move, clone and drop, the events, and a tick that allocates nothing.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -1028,6 +1029,93 @@ fn pharmacology_events() {
     return 0;
 }
 
+# ── part 3b: PharmacologyState's serde ──
+
+# 1 when the `n` bytes at `p` contain the C string `want`.
+fn contains(p, n, want) {
+    var m = strlen(want);
+    var k = 0;
+    while (k + m <= n) {
+        if (memeq(p + k, want, m) == 1) { return 1; }
+        k = k + 1;
+    }
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_legacy_save_mid_drug_restores_clearance
+fn legacy_save_mid_drug_restores_clearance() {
+    test_group("pharmacology: test_legacy_save_mid_drug_restores_clearance");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    give(&ps, 0, 0.8);
+    run(&ps, &nt, 60.0, 120);
+    var expected: f64 = nt.serotonin.clearance_rate;
+    # The state as mastishk 1.1 saved it: the effects baked into the profile, a drug-free snapshot, no ledger.
+    var a = default_alloc();
+    var sb = str_builder_new();
+    var e = _msk_jw_byte(a, sb, 123);
+    str_builder_add_cstr(sb, "\"receptors\":");
+    e = e | _msk_rcm_write(a, sb, &ps);
+    str_builder_add_cstr(sb, ",\"active_drugs\":[");
+    e = e | _msk_active_drug_write(a, sb, ps.active_drugs);
+    str_builder_add_cstr(sb, "],\"clearance_snapshot\":{\"serotonin\":0.03,\"dopamine\":0.05,");
+    str_builder_add_cstr(sb, "\"norepinephrine\":0.06,\"gaba\":0.03,\"glutamate\":0.04,\"oxytocin\":0.02,");
+    str_builder_add_cstr(sb, "\"endorphins\":0.03,\"acetylcholine\":0.04,\"bdnf\":0.005,\"histamine\":0.06,");
+    str_builder_add_cstr(sb, "\"endocannabinoid\":0.02,\"orexin\":0.05},\"gaba_pam_cache\":1.0}");
+    var old: MskPharmacologyState;
+    var t, v = msk_pharmacology_state_from_json(load64(sb), load64(sb + 8), &old);
+    assert_eq(is_err_result(t), 0, "the 1.1 save reads");
+    assert_eq(old.legacy_clearance.present, 1, "its snapshot kept for the first removal");
+    var t2, v2 = msk_pharmacology_state_tick(&old, 1.0, &nt);
+    var d: f64 = f64_abs(nt.serotonin.clearance_rate - expected);
+    assert(d < 0.0001, "the drug-free rate restored, then the drug applied once, not twice");
+    var out = str_builder_new();
+    var t3, v3 = msk_pharmacology_state_to_json(out, &old);
+    assert_eq(contains(load64(out), load64(out + 8), "clearance_snapshot"), 0, "the legacy field is not written back");
+    msk_pharmacology_state_drop(&ps);
+    msk_pharmacology_state_drop(&old);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_serde_roundtrip
+fn pharmacology_serde_roundtrip() {
+    test_group("pharmacology: test_serde_roundtrip");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    give(&ps, 0, 0.5);
+    var sb = str_builder_new();
+    var t, v = msk_pharmacology_state_to_json(sb, &ps);
+    var back: MskPharmacologyState;
+    var t2, v2 = msk_pharmacology_state_from_json(load64(sb), load64(sb + 8), &back);
+    assert_eq(is_err_result(t2), 0, "it reads back");
+    assert_eq(back.n_active_drugs, 1, "with its one drug");
+    assert_eq(within(back.receptors.ht1a.availability, ps.receptors.ht1a.availability, _MSK_GUARD_EPSILON), 1,
+        "and its receptors");
+    # And a ticked state with three drugs reads back to the same document, its cache rebuilt by the next tick.
+    give(&ps, 4, 0.5);
+    give(&ps, 2, 0.6);
+    run(&ps, &nt, 60.0, 30);
+    store64(sb + 8, 0);
+    var t3, v3 = msk_pharmacology_state_to_json(sb, &ps);
+    var again: MskPharmacologyState;
+    var t4, v4 = msk_pharmacology_state_from_json(load64(sb), load64(sb + 8), &again);
+    assert_eq(load64(again.absorption), 0, "the read state's cache starts empty (serde skips it)");
+    var sb2 = str_builder_new();
+    var t5, v5 = msk_pharmacology_state_to_json(sb2, &again);
+    var same = 0;
+    if (load64(sb + 8) == load64(sb2 + 8)) { same = memeq(load64(sb), load64(sb2), load64(sb + 8)); }
+    assert_eq(same, 1, "the same document, byte for byte");
+    var bad = "{\"receptors\":{},\"active_drugs\":[]}";
+    var t6, v6 = msk_pharmacology_state_from_json(bad, strlen(bad), &again);
+    assert_eq(v6, MSK_ERR_DESERIALIZE, "an empty receptor map is refused (nine receptors are required)");
+    msk_pharmacology_state_drop(&ps);
+    msk_pharmacology_state_drop(&back);
+    msk_pharmacology_state_drop(&again);
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1069,6 +1157,8 @@ fn main() {
     pharmacology_negative_dt_rejected();
     state_ownership();
     pharmacology_events();
+    legacy_save_mid_drug_restores_clearance();
+    pharmacology_serde_roundtrip();
     return assert_summary();
 }
 

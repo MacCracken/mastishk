@@ -32,8 +32,10 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M2b part 1: Hill, DrugMechanism, the bindings, Absorption, the transmitter maps | done 2026-12-02 |
 | M2b part 2: DrugProfile and its presets, ActiveDrug, the absorption cache | done 2026-12-02 |
 | M2b part 3a: the effect ledger, PharmacologyState's tick | done 2026-12-02 |
-| M2b part 3b: PharmacologyState's serde (the 1.1 migration) and Debug | next |
-| M3–M8 | — |
+| M2b part 3b: PharmacologyState's serde (the 1.1 migration) and Debug | done 2026-12-02 |
+| **M2b** | **done 2026-12-02** |
+| M3: hpa, chronobiology, sleep, inflammation, gut_brain, autonomic | next |
+| M4–M8 | — |
 
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
@@ -286,6 +288,18 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   and `receptor_map_tick_occupied` from 774 to 688 ns, every row unchanged.
 - **Gates:** `scripts/gates.sh` exits 0 in 281 s: 51,367 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (122 of 124).
 
+**M2b part 3b, 2026-12-02:**
+- **`src/pharmacology.cyr`:** PharmacologyState's codecs (`to_json` / `_a`, `from_json` / `_a`: the serde attributes
+  read from the source, a 1.1 save's `clearance_snapshot` kept for the first removal and never written back) and
+  Debug (every field by its Rust name), with AppliedDrugEffects' and the snapshot's codecs and Debug.
+- **Rows:** 36 more (5 written, 5 Debug, 26 read: 2.0's documents, a 1.1 save, a null or short snapshot, a short or
+  defaulted ledger, the sequence form of 1 to 6, unknown members, serde's refusals), all ok; pharmacology has 4,987.
+- **Tests:** `tests/pharmacology.tcyr`, 136 assertions: all 31 of pharmacology.rs's tests and
+  `test_serde_drug_profile`. pharmacology joins the PORTED lists: surface parity 48 of 48, ledger 72 of 325 with
+  every due test ported. **M2b is done.**
+- **Fuzz:** 339 of 50,000 inputs read as a PharmacologyState.
+- **Gates:** `scripts/gates.sh` exits 0 in 257 s: 51,403 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (127 of 129). Before it: one run failed lint and audit on four long lines (rewrapped), and two runs caught a Wine-truncated PE log under load (load average 4–5): once `tests/json.tcyr` printed nothing and once the parity replay stopped after its math module, each exiting 0. The gates' summary checks exist for exactly this (gates.sh's header); the PE step then passed 5 of 5 full runs and 24 of 24 single-file runs on its own, and in the run above.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -299,19 +313,20 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
-    `src/receptor.cyr` and, in part, `src/pharmacology.cyr` (their data generated); `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
+    `src/receptor.cyr` and `src/pharmacology.cyr` (their data generated); `src/owned.cyr` holds the owned types'
+    memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 51,383 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,951): 51,367 ok and 16 accepted (ADR 004) on three
+- **Parity corpus:** 51,419 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987): 51,403 ok and 16 accepted (ADR 004) on three
   targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 126; the smoke suite 2.
-- **Rust test ledger:** 70 of 325 (289 unit, 36 integration). None is due unported.
+  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136; the smoke suite 2.
+- **Rust test ledger:** 72 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
-  bindings' and the drugs' codecs). **Benches:** 24 in `tests/mastishk.bcyr`, four Rust twins.
+  bindings', the drugs' and PharmacologyState's codecs). **Benches:** 24 in `tests/mastishk.bcyr`, four Rust twins.
 
 ## Dependencies
 
@@ -327,11 +342,11 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M2b part 3b: PharmacologyState's serde (`receptors` and `active_drugs` required; `applied`, its `active` flag and
-`gaba_pam_cache` defaulted; the 1.1 `clearance_snapshot` read but never written; the cache skipped) and its Debug
-(every field, the cache's u64 keys as ADR 002 records), the ledger's and snapshot's codecs, the reader in the fuzz
-harness, and pharmacology.rs's `test_legacy_save_mid_drug_restores_clearance` and `test_serde_roundtrip`. Then
-pharmacology joins surface parity's and the ledger's PORTED lists, which closes M2b. Open: the `exp` cache. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
+M3, the six regulators: hpa, chronobiology, sleep, inflammation, gut_brain and autonomic (port plan §4.1), each
+split into parts at its start. The plan's M3 notes: the sleep transition loop (up to 64 stage transitions a tick),
+`wrap_24` and its exact `fmod` stand-in, `smooth_ramp`'s `cos`, the HPA and allostatic tunables, and the
+`hpa_tick` twin. Open: the `exp` cache. Of the four twins so far, two are past 12× (`neurotransmitter_tick_all`
+14.0×, `pharmacology_tick_3drugs` 16.3×) and two inside it. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
 12.1×) are its candidates.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

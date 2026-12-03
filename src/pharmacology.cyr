@@ -8,7 +8,8 @@
 # Part 1: the Hill dose-response curve, DrugMechanism, the two binding types, the private absorption profile (its
 # four kinds and the Newton solve for the absorption rate), and the private maps from receptors and transporters to
 # the transmitter they act on. Part 2: DrugProfile (owned buffers, src/owned.cyr) and its six presets, ActiveDrug, and
-# the private absorption cache. Part 3: the effect ledger and PharmacologyState (administer, remove_effects, tick).
+# the private absorption cache. Part 3: the effect ledger and PharmacologyState (administer, remove_effects, tick),
+# then its serde (a 1.1 save's clearance snapshot read) and Debug.
 #
 # D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp`, `ln` and `pow` are the correctly rounded `_msk_km_cr_*`
 # (ADR 003). Each function is transcribed in the source's operation order. The name lists and the maps' tables come
@@ -1948,5 +1949,252 @@ fn msk_pharmacology_state_tick(p: *MskPharmacologyState, dt: f64, nt: *MskNeurot
     _msk_drug_effects_apply(w + _MSK_PS_APPLIED, &pending, nt);
     var pam: f64 = load64(&pamw);
     p.gaba_pam_cache = pam;
+    return Ok(0);
+}
+
+# ── PharmacologyState's serde (D6, ADR 004; M2b part 3b) ──
+
+# Appends the applied ledger at `e` as serde_json writes an AppliedDrugEffects: its `active` flag and its two
+# 12-element arrays. 0, or -1.
+fn _msk_applied_write(a, sb, e): i64 {
+    var name = &_MSK_APPLIED_DRUG_EFFECTS_FIELDS;
+    var x = _msk_jw_byte(a, sb, 123);
+    x = x | _msk_jw_key(a, sb, name, 1);
+    x = x | _msk_jw_bool(a, sb, load64(e));
+    name = name + strlen(name) + 1;
+    x = x | _msk_jw_key(a, sb, name, 0);
+    x = x | _msk_jw_f64_array(a, sb, e + _MSK_DE_OFFSETS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+    name = name + strlen(name) + 1;
+    x = x | _msk_jw_key(a, sb, name, 0);
+    x = x | _msk_jw_f64_array(a, sb, e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+    return x | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends the state at `p` as serde_json writes a PharmacologyState: its receptors, active drugs, applied ledger and
+# PAM multiplier. The 1.1 snapshot is never written (`skip_serializing`) and the cache is not (`skip`). 0, or -1.
+fn _msk_pharmacology_state_write(a, sb, p: *MskPharmacologyState): i64 {
+    var w = p;
+    var key = &_MSK_PHARMACOLOGY_STATE_KEYS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, key, 1);
+    e = e | _msk_rcm_write(a, sb, w);
+    key = key + strlen(key) + 1;
+    e = e | _msk_jw_key(a, sb, key, 0);
+    e = e | _msk_jw_byte(a, sb, 91);
+    var k = 0;
+    while (k < p.n_active_drugs) {
+        if (k > 0) { e = e | _msk_jw_byte(a, sb, 44); }
+        e = e | _msk_active_drug_write(a, sb, p.active_drugs + _MSK_AD_SIZE * k);
+        k = k + 1;
+    }
+    e = e | _msk_jw_byte(a, sb, 93);
+    key = key + strlen(key) + 1;
+    e = e | _msk_jw_key(a, sb, key, 0);
+    e = e | _msk_applied_write(a, sb, w + _MSK_PS_APPLIED);
+    key = key + strlen(key) + 1;
+    key = key + strlen(key) + 1;
+    e = e | _msk_jw_key(a, sb, key, 0);
+    e = e | _msk_jw_f64(a, sb, p.gaba_pam_cache);
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends PharmacologyState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_pharmacology_state_to_json_a(a, sb, p: *MskPharmacologyState): Result {
+    if (_msk_pharmacology_state_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_pharmacology_state_to_json_a on the default allocator.
+#must_use
+fn msk_pharmacology_state_to_json(sb, p: *MskPharmacologyState): Result {
+    return msk_pharmacology_state_to_json_a(default_alloc(), sb, p);
+}
+
+# The AppliedDrugEffects at node `v` by serde's rules into the ledger at `e` (identity first): `active` defaults to
+# false, the two 12-element arrays are required; by name, or the 3-element sequence form. 1, or 0 for a refusal.
+#must_use
+fn _msk_applied_from_node(v, e): i64 {
+    var form = _msk_jr_form(v, 3);
+    if (form == 0) { return 0; }
+    _msk_drug_effects_default(e);
+    var name = &_MSK_APPLIED_DRUG_EFFECTS_FIELDS;
+    var av = _msk_jr_at(v, form, 0, name);
+    if (av != 0 && _msk_jr_bool(av, e) == 0) { return 0; }
+    if (av == 0 && form == 2) { return 0; }
+    name = name + strlen(name) + 1;
+    if (_msk_jr_f64_array(_msk_jr_at(v, form, 1, name), e + _MSK_DE_OFFSETS, _MSK_PHARMACOLOGY_N_TRANSMITTERS) == 0) {
+        return 0;
+    }
+    name = name + strlen(name) + 1;
+    return _msk_jr_f64_array(_msk_jr_at(v, form, 2, name), e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+}
+
+# Reads node `v`, a JSON array of ActiveDrugs, into the state at `w`, on allocator `owner`: 1, 0 for a refusal, or
+# -1 for memory.
+#must_use
+fn _msk_ps_read_drugs(owner, v, w): i64 {
+    var n = _msk_jr_len(v);
+    if (n < 0) { return 0; }
+    if (_msk_buf_reserve(owner, w + _MSK_PS_DRUGS, n, _MSK_AD_SIZE) != 0) { return 0 - 1; }
+    var k = 0;
+    while (k < n) {
+        var slot = load64(w + _MSK_PS_DRUGS) + _MSK_AD_SIZE * k;
+        var r = _msk_active_drug_from_node(owner, bayan_json_v_arr_get(v, k), slot);
+        if (r != 1) { return r; }
+        store64(w + _MSK_PS_DRUGS + 8, k + 1);
+        k = k + 1;
+    }
+    return 1;
+}
+
+# The PharmacologyState at node `v` by serde's derive rules into the 1,264 bytes at `w`, its buffers on allocator
+# `owner`: 1, 0 for a refusal, or -1 for memory; *w holds nothing unless it is 1. `receptors` and `active_drugs` are
+# required; `applied` (identity), `clearance_snapshot` (a 1.1 save's drug-free clearance rates; `null` is none) and
+# `gaba_pam_cache` (1.0) may be absent; the cache is not read. By name, or a sequence of 2 to 5.
+#must_use
+fn _msk_pharmacology_state_from_node(owner, v, w): i64 {
+    if (v == 0) { return 0; }
+    var nodes[40];
+    memset(&nodes, 0, 40);
+    var tag = bayan_json_v_tag(v);
+    var k = 0;
+    if (tag == JTAG_OBJ) {
+        if (_msk_jr_form(v, 5) != 1) { return 0; }
+        var key = &_MSK_PHARMACOLOGY_STATE_KEYS;
+        while (k < 5) {
+            store64(&nodes + 8 * k, bayan_json_v_obj_get_by_cstr(v, key));
+            key = key + strlen(key) + 1;
+            k = k + 1;
+        }
+        if (load64(&nodes) == 0 || load64(&nodes + 8) == 0) { return 0; }
+    } elif (tag == JTAG_ARR) {
+        var len = bayan_json_v_arr_len(v);
+        if (len < 2 || len > 5) { return 0; }
+        while (k < len) {
+            store64(&nodes + 8 * k, bayan_json_v_arr_get(v, k));
+            k = k + 1;
+        }
+    } else {
+        return 0;
+    }
+    var t, x = msk_pharmacology_state_default_a(owner, w);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var r = _msk_rcm_from_node(load64(&nodes), w);
+    if (r == 1) { r = _msk_ps_read_drugs(owner, load64(&nodes + 8), w); }
+    var ap = load64(&nodes + 16);
+    if (r == 1 && ap != 0) { r = _msk_applied_from_node(ap, w + _MSK_PS_APPLIED); }
+    var sn = load64(&nodes + 24);
+    if (r == 1 && sn != 0 && bayan_json_v_tag(sn) != JTAG_NULL) {
+        r = _msk_jr_f64_fields(sn, w + _MSK_PS_LEGACY + 8, _MSK_PHARMACOLOGY_N_TRANSMITTERS,
+            &_MSK_CLEARANCE_SNAPSHOT_FIELDS);
+        if (r == 1) { store64(w + _MSK_PS_LEGACY, 1); }
+    }
+    var pv = load64(&nodes + 32);
+    if (r == 1 && pv != 0) { r = _msk_jr_f64(pv, w + 1240); }
+    if (r != 1) { msk_pharmacology_state_drop(w); }
+    return r;
+}
+
+# Reads a PharmacologyState from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a` and its
+# buffers on the freelist: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY); *out is
+# untouched on an error. A 1.1 save's `clearance_snapshot` is kept for the first remove_effects (and never written
+# back); the absorption cache starts empty.
+#must_use
+fn msk_pharmacology_state_from_json_a(a, buf, n, out: *MskPharmacologyState): Result {
+    var w[1264];
+    var r = _msk_pharmacology_state_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "PharmacologyState", 17)); }
+    if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    memcpy(out, &w, _MSK_PS_SIZE);
+    return Ok(0);
+}
+
+# msk_pharmacology_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_pharmacology_state_from_json(buf, n, out: *MskPharmacologyState): Result {
+    return msk_pharmacology_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── PharmacologyState's Debug (D11, ADR 004; M2b part 3b) ──
+
+# Appends the applied ledger at `e` at `depth` as the derive writes an AppliedDrugEffects: 0, or -1.
+fn _msk_applied_dbg(a, sb, alt, depth, e): i64 {
+    var name = &_MSK_APPLIED_DRUG_EFFECTS_FIELDS;
+    var x = _msk_dbg_text(a, sb, "AppliedDrugEffects");
+    x = x | _msk_dbg_field(a, sb, alt, depth, name, 1);
+    x = x | _msk_jw_bool(a, sb, load64(e));
+    x = x | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    x = x | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    x = x | _msk_dbg_f64_list(a, sb, alt, depth + 1, e + _MSK_DE_OFFSETS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+    x = x | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    x = x | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    x = x | _msk_dbg_f64_list(a, sb, alt, depth + 1, e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+    x = x | _msk_dbg_next(a, sb, alt);
+    return x | _msk_dbg_struct_end(a, sb, alt, depth, 3);
+}
+
+# Appends the 1.1 snapshot at `s` at `depth` as the derive writes an Option<ClearanceRateSnapshot>: `None`, or
+# `Some(ClearanceRateSnapshot { .. })`. 0, or -1.
+fn _msk_snapshot_dbg(a, sb, alt, depth, s): i64 {
+    if (load64(s) == 0) { return _msk_dbg_text(a, sb, "None"); }
+    var x = _msk_dbg_text(a, sb, "Some");
+    x = x | _msk_dbg_tfield(a, sb, alt, depth, 1);
+    x = x | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "ClearanceRateSnapshot", s + 8,
+        _MSK_PHARMACOLOGY_N_TRANSMITTERS, &_MSK_CLEARANCE_SNAPSHOT_FIELDS);
+    x = x | _msk_dbg_next(a, sb, alt);
+    return x | _msk_dbg_tuple_end(a, sb, alt, depth, 1);
+}
+
+# Appends PharmacologyState `p` at `depth` as the derive writes it: every field by its Rust name, the private ledger,
+# snapshot, PAM cache and absorption cache included (the cache's keys are the port's u64 bits of an f64, ADR 002 row
+# 1). 0, or -1.
+fn _msk_pharmacology_state_dbg(a, sb, alt, depth, p: *MskPharmacologyState): i64 {
+    var w = p;
+    var name = &_MSK_PHARMACOLOGY_STATE_FIELDS;
+    var e = _msk_dbg_text(a, sb, "PharmacologyState");
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
+    e = e | _msk_receptor_map_dbg(a, sb, alt, depth + 1, w);
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_dbg_text(a, sb, "[");
+    var k = 0;
+    while (k < p.n_active_drugs) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_item(a, sb, alt, depth + 1, first);
+        e = e | _msk_active_drug_dbg(a, sb, alt, depth + 2, p.active_drugs + _MSK_AD_SIZE * k);
+        e = e | _msk_dbg_next(a, sb, alt);
+        k = k + 1;
+    }
+    e = e | _msk_dbg_list_end(a, sb, alt, depth + 1, p.n_active_drugs);
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_applied_dbg(a, sb, alt, depth + 1, w + _MSK_PS_APPLIED);
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_snapshot_dbg(a, sb, alt, depth + 1, w + _MSK_PS_LEGACY);
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_dbg_f64(a, sb, p.gaba_pam_cache);
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_absorption_cache_dbg(a, sb, alt, depth + 1, p.absorption);
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 6);
+}
+
+# Appends PharmacologyState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_pharmacology_state_debug(a, sb, alt, p: *MskPharmacologyState): Result {
+    if (_msk_pharmacology_state_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }

@@ -7,8 +7,8 @@
 # readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. M2a
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
-# 2, DrugProfile and ActiveDrug (each accepted one dropped again). Each type's codec joins with its module, set_inputs
-# with its.
+# 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. Each type's codec joins
+# with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -45,6 +45,7 @@ var _fz_map_doc = 0;
 var _fz_maps = 0;
 var _fz_bindings = 0;
 var _fz_drugs = 0;
+var _fz_states = 0;
 var _fz_profile_doc = 0;
 
 # xorshift64*: the next pseudo-random word.
@@ -272,6 +273,12 @@ fn fuzz_receptor(v) {
         if (fz_finite(load64(&dw + 104)) == 0) { _fz_bad = _fz_bad + 1; }
         msk_active_drug_drop(&dw);
     }
+    var sw[1264];
+    if (_msk_pharmacology_state_from_node(msk_freelist_alloc(), v, &sw) == 1) {
+        _fz_states = _fz_states + 1;
+        if (fz_finite(load64(&sw + 1240)) == 0) { _fz_bad = _fz_bad + 1; }
+        msk_pharmacology_state_drop(&sw);
+    }
     var map[912];
     if (_msk_rcm_from_node(v, &map) == 1) {
         _fz_maps = _fz_maps + 1;
@@ -290,7 +297,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 34);
+    var seeds = alloc(8 * 35);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -361,6 +368,17 @@ fn main() {
     var tad, vad = msk_active_drug_to_json(asb, &drug);
     str_builder_putc(asb, 0);
     store64(seeds + 264, load64(asb));
+    var ps: MskPharmacologyState;
+    var tps, vps = msk_pharmacology_state_default(&ps);
+    var pnt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&pnt);
+    var tp1, vp1 = msk_drug_profile_benzodiazepine_alprazolam(&amp);
+    var tp2, vp2 = msk_pharmacology_state_administer(&ps, &amp, 0.5);
+    var tp3, vp3 = msk_pharmacology_state_tick(&ps, 60.0, &pnt);
+    var ssb = str_builder_new();
+    var tp4, vp4 = msk_pharmacology_state_to_json(ssb, &ps);
+    str_builder_putc(ssb, 0);
+    store64(seeds + 272, load64(ssb));
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -372,7 +390,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(34)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(35)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -400,6 +418,8 @@ fn main() {
     fmt_int(_fz_bindings);
     print(", as a drug: ", 13);
     fmt_int(_fz_drugs);
+    print(", as a PharmacologyState: ", 26);
+    fmt_int(_fz_states);
     println(")");
     return 0;
 }

@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 70 ported; 2 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 72 ported; 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -24,13 +24,13 @@
 | `src/hpa.rs` | 17 | 0 | 0 | 17 (M3) |
 | `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
-| `src/pharmacology.rs` | 31 | 29 | 0 | 2 (M2b) |
+| `src/pharmacology.rs` | 31 | 31 | 0 | — |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 7 | 0 | 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **70** | **0** | |
+| **Total** | **325** | **72** | **0** | |
 
 ## Where each is ported
 
@@ -67,6 +67,7 @@
 | `src/pharmacology.rs` `test_hill_equation_matches_classic_form_and_never_nan` | `tests/pharmacology.tcyr` `hill_matches_classic_form` |
 | `src/pharmacology.rs` `test_hill_equation_steep_curve` | `tests/pharmacology.tcyr` `hill_steep_curve` |
 | `src/pharmacology.rs` `test_hill_equation_zero_concentration` | `tests/pharmacology.tcyr` `hill_zero_concentration` |
+| `src/pharmacology.rs` `test_legacy_save_mid_drug_restores_clearance` | `tests/pharmacology.tcyr` `legacy_save_mid_drug_restores_clearance` |
 | `src/pharmacology.rs` `test_methylphenidate_net_at_least_dat` | `tests/pharmacology.tcyr` `methylphenidate_net_at_least_dat` |
 | `src/pharmacology.rs` `test_negative_dt_rejected` | `tests/pharmacology.tcyr` `pharmacology_negative_dt_rejected` |
 | `src/pharmacology.rs` `test_pk_absorption_phase` | `tests/pharmacology.tcyr` `pk_absorption_phase` |
@@ -76,6 +77,7 @@
 | `src/pharmacology.rs` `test_pk_peak_is_at_tmax` | `tests/pharmacology.tcyr` `pk_peak_is_at_tmax` |
 | `src/pharmacology.rs` `test_preset_constructors` | `tests/pharmacology.tcyr` `preset_constructors` |
 | `src/pharmacology.rs` `test_repeat_doses_sum_concentration` | `tests/pharmacology.tcyr` `repeat_doses_sum_concentration` |
+| `src/pharmacology.rs` `test_serde_roundtrip` | `tests/pharmacology.tcyr` `pharmacology_serde_roundtrip` |
 | `src/pharmacology.rs` `test_solve_rate_ratio` | `tests/pharmacology.tcyr` `solve_rate_ratio` |
 | `src/pharmacology.rs` `test_ssri_raises_steady_state_serotonin` | `tests/pharmacology.tcyr` `ssri_raises_steady_state_serotonin` |
 | `src/pharmacology.rs` `test_ssri_reduces_serotonin_clearance` | `tests/pharmacology.tcyr` `ssri_reduces_serotonin_clearance` |

@@ -89,6 +89,18 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **pharmacology, part 3b** (M2b part 3b) — PharmacologyState's serde and Debug, which completes `pharmacology.rs`:
+  - `msk_pharmacology_state_to_json(_a)` writes the receptors, the active drugs, the applied ledger and the PAM
+    multiplier; the 1.1 snapshot is never written and the cache is skipped, as serde's attributes say;
+  - `msk_pharmacology_state_from_json(_a)` reads 2.0's documents and 1.1 saves: `applied` (and its `active` flag)
+    and `gaba_pam_cache` default, `clearance_snapshot` (null or absent: none) is kept for the first `remove_effects`,
+    and the sequence form reads 2 to 5 entries; the cache starts empty;
+  - `msk_pharmacology_state_debug` writes every field by its Rust name, the private ledger, snapshot and cache
+    included.
+
+  36 more golden rows (5 documents written, 5 Debug texts, 26 documents read), pharmacology.rs's last two tests
+  (`test_legacy_save_mid_drug_restores_clearance`, `test_serde_roundtrip`), and the reader in the fuzz harness.
+  pharmacology joins surface parity's (48 of 48) and the Rust-test ledger's ported modules, which closes M2b.
 - **pharmacology, part 3a** (M2b part 3a) — PharmacologyState's behaviour:
   - the effect ledger (Rust's private AppliedDrugEffects and PendingEffects, one layout of 12 consecutive offsets and
     12 multipliers, ADR 002 row 13), applied and removed exactly, so drug effects never compound per tick;

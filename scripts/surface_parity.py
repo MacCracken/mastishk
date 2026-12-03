@@ -30,10 +30,9 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
-PORTED = ["error", "logging", "neurotransmitter", "receptor"]
+PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "pharmacology": "M2b",
     "hpa": "M3", "chronobiology": "M3", "sleep": "M3", "inflammation": "M3", "gut_brain": "M3", "autonomic": "M3",
     "regions": "M4", "dmn": "M4", "eeg": "M4", "circuit": "M4",
     "spiking": "M5",

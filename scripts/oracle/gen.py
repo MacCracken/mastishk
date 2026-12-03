@@ -2297,6 +2297,16 @@ def pharmacology_data():
     out += cyr_names("_MSK_TRANSPORTER_BINDING_FIELDS", ph_tb_fields(), "Rust: TransporterBinding's fields")
     out += cyr_names("_MSK_DRUG_PROFILE_FIELDS", ph_dp_fields(), "Rust: DrugProfile's fields")
     out += cyr_names("_MSK_ACTIVE_DRUG_FIELDS", ph_ad_fields(), "Rust: ActiveDrug's fields")
+    out += cyr_names("_MSK_PHARMACOLOGY_STATE_FIELDS", [n for n, _ in ph_struct_fields("PharmacologyState")],
+                     "Rust: PharmacologyState's fields")
+    out += cyr_names("_MSK_PHARMACOLOGY_STATE_KEYS", [k for _, k, _ in ph_serde_fields("PharmacologyState")],
+                     "Rust: PharmacologyState's serde keys")
+    out += cyr_names("_MSK_APPLIED_DRUG_EFFECTS_FIELDS", [n for n, _ in ph_struct_fields("AppliedDrugEffects")],
+                     "Rust: AppliedDrugEffects' fields")
+    snap = [n for n, _ in ph_struct_fields("ClearanceRateSnapshot")]
+    if snap != NT_TRANSMITTERS:
+        raise SystemExit("gen: ClearanceRateSnapshot's fields are not the profile's transmitters in order")
+    out += cyr_names("_MSK_CLEARANCE_SNAPSHOT_FIELDS", snap, "Rust: ClearanceRateSnapshot's fields")
     kinds = ph_absorption_kinds()
     out += cyr_names("_MSK_ABSORPTION_NAMES", [n for n, _ in kinds], "Rust: the private Absorption's variants")
     for n, fields in kinds:
@@ -2468,6 +2478,7 @@ def pharmacology_rows():
                   [f(ph_mean_availability(mp, k))])
     drug_rows(m, Rng(0x70686132))  # "pha2"
     pharmacology_state_rows(m)
+    pharmacology_state_serde_rows(m)
     return m
 
 
@@ -2797,8 +2808,9 @@ def ph_const(name):
 
 class PState:
     """A PharmacologyState in the model: receptors (the flattened map), drugs (dicts: p the profile, plasma, time,
-    dose), the applied ledger (active, off, mult), the legacy snapshot (None or 12 clearance rates), the PAM cache. The
-    absorption cache is left out: it never changes a value (the cache rows prove it)."""
+    dose), the applied ledger (active, off, mult), the legacy snapshot (None or 12 clearance rates), the PAM cache, and
+    the absorption cache's entries in insertion order ((key bits, profile); its values never change a result, the
+    cache rows prove it, but its Debug text shows them)."""
 
     def __init__(self):
         self.rc = rc_map_default_flat()
@@ -2806,6 +2818,17 @@ class PState:
         self.active, self.off, self.mult = False, [0.0] * 12, [1.0] * 12
         self.legacy = None
         self.pam = 1.0
+        self.cache = []
+
+
+def ps_cache_get(st, od, hl):
+    """AbsorptionCache::get's bookkeeping for one profile: a miss on a full cache clears it, then the entry goes in."""
+    key = (bits(od), bits(hl))
+    if any(k == key for k, _ in st.cache):
+        return
+    if len(st.cache) >= 32:
+        st.cache = []
+    st.cache.append((key, ph_absorption_memo(od, hl)))
 
 
 def ps_administer(st, prof, dose):
@@ -2884,6 +2907,7 @@ def ps_tick(st, dt, nt):
         return err
     ps_remove_effects(st, nt)
     for d in st.drugs:
+        ps_cache_get(st, d["p"]["od"], d["p"]["hl"])
         d["plasma"], d["time"] = ph_tick_pk(d["p"]["od"], d["p"]["hl"], d["dose"], d["time"], dt)
     st.drugs = [d for d in st.drugs if not (d["time"] > d["p"]["od"] and d["plasma"] < 0.001)]
     pending = [False, [0.0] * 12, [1.0] * 12]
@@ -2959,6 +2983,18 @@ def ps_run(ops):
     """A scenario from a default state and profile: the ops (("adm", profile, dose), ("run", dt, n), ("runnt", dt,
     n) also ticking the profile, ("remove",), ("set", word, x) on the profile, ("legacy", 12 rates)). Returns the
     row's input tokens and its output tokens: the final state, or the first refusal."""
+    ins, st, nt, err = ps_build(ops)
+    if err:
+        return ins, [g.err(err)]
+    outs = [f(x) for x in nt_join(nt)] + [f(x) for x in st.rc] + [g.b(st.active)] + [f(x) for x in st.off + st.mult]
+    outs += [g.b(st.legacy is not None), f(st.pam), g.v(len(st.drugs))]
+    for d in st.drugs:
+        outs += [g.s(d["p"]["name"]), f(d["plasma"]), f(d["time"]), f(d["dose"])]
+    return ins, outs
+
+
+def ps_build(ops):
+    """ps_run's replay: (input tokens, state, profile, the first refusal or None)."""
     st = PState()
     nt = nt_split(nt_default_flat())
     ins = []
@@ -2971,7 +3007,7 @@ def ps_run(ops):
             for _ in range(op[2]):
                 err = ps_tick(st, op[1], nt)
                 if err:
-                    return ins, [g.err(err)]
+                    return ins, st, nt, err
                 if op[0] == "runnt":
                     nt = nt_split(nt_tick_all(nt_join(nt), op[1]))
         elif op[0] == "remove":
@@ -2985,11 +3021,226 @@ def ps_run(ops):
         else:
             ins += [i(6)] + [f(x) for x in op[1]]
             st.legacy = list(op[1])
-    outs = [f(x) for x in nt_join(nt)] + [f(x) for x in st.rc] + [g.b(st.active)] + [f(x) for x in st.off + st.mult]
-    outs += [g.b(st.legacy is not None), f(st.pam), g.v(len(st.drugs))]
+    return ins, st, nt, None
+
+
+# ── pharmacology part 3b: PharmacologyState's serde and Debug ──
+
+@functools.lru_cache(maxsize=None)
+def ph_struct_fields(name):
+    """[(field, serde attribute text)] of pharmacology.rs's (pub or private) `struct <name>`, in declaration order."""
+    body = rs.block(ph_src(), rf"(?:pub(?:\(crate\))? )?struct {name}\b[^{{;]*\{{")[1:-1]
+    out, attrs = [], ""
+    for line in body.splitlines():
+        t = line.strip()
+        if t.startswith("#[serde("):
+            attrs += t[len("#[serde("):-2] + ","
+            continue
+        m = re.match(r"(?:pub(?:\(crate\))? )?(\w+):", t)
+        if m:
+            out.append((m.group(1), attrs))
+            attrs = ""
+    return tuple(out)
+
+
+def ph_serde_fields(name):
+    """A struct's serde fields: [(Rust field, serde key, default kind)], default kind None (required), "default" or
+    the default fn's name; skipped fields left out of reading, `skip_serializing` ones marked by key `None` in
+    ph_serde_written."""
+    out = []
+    for fld, attrs in ph_struct_fields(name):
+        if re.search(r"(?:^|,)\s*skip\s*(?:,|$)", attrs):
+            continue
+        key = re.search(r'rename = "(\w+)"', attrs)
+        dflt = re.search(r'default = "(\w+)"', attrs)
+        kind = dflt.group(1) if dflt else ("default" if re.search(r"(?:^|,)\s*default\s*(?:,|$)", attrs) else None)
+        out.append((fld, key.group(1) if key else fld, kind))
+    return out
+
+
+def ph_serde_written(name):
+    """The keys serde writes for `name`, in order: its fields less `skip` and `skip_serializing` ones."""
+    return [key for (fld, key, _), (_, attrs) in zip(ph_serde_fields(name), [x for x in ph_struct_fields(name)
+            if not re.search(r"(?:^|,)\s*skip\s*(?:,|$)", x[1])]) if "skip_serializing" not in attrs]
+
+
+def ps_applied_json(st):
+    vals = ["true" if st.active else "false", "[" + ",".join(rs.json_f64(x) for x in st.off) + "]",
+            "[" + ",".join(rs.json_f64(x) for x in st.mult) + "]"]
+    keys = [k for _, k, _ in ph_serde_fields("AppliedDrugEffects")]
+    return "{" + ",".join(f'"{k}":{v}' for k, v in zip(keys, vals)) + "}"
+
+
+def ps_json(st):
+    """PharmacologyState as serde_json writes it: receptors, active_drugs, applied, gaba_pam_cache (the snapshot is
+    never written and the cache is skipped)."""
+    vals = {"receptors": rc_map_json(st.rc),
+            "active_drugs": "[" + ",".join(ph_ad_json(d["p"], d["plasma"], d["time"], d["dose"]) for d in st.drugs)
+            + "]", "applied": ps_applied_json(st), "gaba_pam_cache": rs.json_f64(st.pam)}
+    keys = ph_serde_written("PharmacologyState")
+    if keys != ["receptors", "active_drugs", "applied", "gaba_pam_cache"]:
+        raise SystemExit(f"gen: PharmacologyState writes {keys}")
+    return "{" + ",".join(f'"{k}":{vals[k]}' for k in keys) + "}"
+
+
+def ps_value(st):
+    """PharmacologyState's derived Debug: every field by its Rust name, the private ones and the cache included."""
+    names = [n for n, _ in ph_struct_fields("PharmacologyState")]
+    snap = ("unit", "None") if st.legacy is None else ("tuple", "Some", [("struct", "ClearanceRateSnapshot",
+                                                         [(t, ("f64", x)) for t, x in zip(NT_TRANSMITTERS, st.legacy)])])
+    ap = [n for n, _ in ph_struct_fields("AppliedDrugEffects")]
+    applied = ("struct", "AppliedDrugEffects", [(ap[0], ("bool", st.active)),
+               (ap[1], ("list", [("f64", x) for x in st.off])), (ap[2], ("list", [("f64", x) for x in st.mult]))])
+    cache = ("struct", "AbsorptionCache", [("entries", ("list", [
+        ("tuple", "", [("int", k[0]), ("int", k[1]), ph_absorption_value(ab)]) for k, ab in st.cache]))])
+    vals = [rc_map_value(st.rc), ("list", [ph_ad_value(d["p"], d["plasma"], d["time"], d["dose"]) for d in st.drugs]),
+            applied, snap, ("f64", st.pam), cache]
+    return ("struct", "PharmacologyState", list(zip(names, vals)))
+
+
+def serde_applied(v):
+    """AppliedDrugEffects by serde: `active` defaults to false, the two 12-arrays are required."""
+    def arr(x):
+        if not isinstance(x, list) or len(x) != 12:
+            raise ValueError("not a [f32; 12]")
+        return [serde_f64(e) for e in x]
+
+    def boolean(x):
+        if not isinstance(x, bool):
+            raise ValueError("not a bool")
+        return x
+
+    readers = [boolean, arr, arr]
+    fields = ph_serde_fields("AppliedDrugEffects")
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = serde_obj_fields(v, [k for _, k, _ in fields])
+        out = []
+        for (fld, key, kind), rd in zip(fields, readers):
+            if key in got:
+                out.append(rd(got[key]))
+            elif kind == "default":
+                out.append(False)
+            else:
+                raise ValueError(f"missing field {key}")
+        return out
+    if isinstance(v, list) and len(v) == 3:
+        return [rd(x) for rd, x in zip(readers, v)]
+    raise ValueError("not an AppliedDrugEffects")
+
+
+def serde_obj_fields(v, keys):
+    """An object's known members by key (an unknown one ignored; a repeated known one or a non-UTF-8 key refused)."""
+    got = {}
+    for k, val in v[1]:
+        if not utf8_ok(k):
+            raise ValueError("key not UTF-8")
+        if k in keys:
+            if k in got:
+                raise ValueError(f"duplicate field {k}")
+            got[k] = val
+    return got
+
+
+def serde_ps(v):
+    """PharmacologyState by serde: receptors and active_drugs required; applied, clearance_snapshot (an Option: null
+    is None) and gaba_pam_cache (1.0) defaulted; the cache not read. By name, or a sequence of 2 to 5."""
+    def drugs(x):
+        if not isinstance(x, list):
+            raise ValueError("not a sequence")
+        return [serde_ad(e) for e in x]
+
+    def snapshot(x):
+        return None if x is None else serde_struct(x, NT_TRANSMITTERS)
+
+    fields = ph_serde_fields("PharmacologyState")
+    if [k for _, k, _ in fields] != ["receptors", "active_drugs", "applied", "clearance_snapshot", "gaba_pam_cache"]:
+        raise SystemExit(f"gen: PharmacologyState reads {fields}")
+    readers = [serde_rc_map, drugs, serde_applied, snapshot, serde_f64]
+    defaults = [None, None, [False, [0.0] * 12, [1.0] * 12], None, 1.0]
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = serde_obj_fields(v, [k for _, k, _ in fields])
+        vals = []
+        for (fld, key, kind), rd, d in zip(fields, readers, defaults):
+            if key in got:
+                vals.append(rd(got[key]))
+            elif kind is not None:
+                vals.append(d)
+            else:
+                raise ValueError(f"missing field {key}")
+    elif isinstance(v, list) and 2 <= len(v) <= 5:
+        vals = [rd(x) for rd, x in zip(readers, v)] + defaults[len(v):]
+    else:
+        raise ValueError("not a PharmacologyState")
+    st = PState()
+    st.rc = vals[0]
+    st.drugs = [{"p": p, "plasma": pl, "time": t, "dose": d} for p, pl, t, d in vals[1]]
+    st.active, st.off, st.mult = vals[2]
+    st.legacy = vals[3]
+    st.pam = vals[4]
+    return st
+
+
+def ps_read_out(st):
+    """A read state as row tokens: receptors, the ledger, the snapshot (its flag, then its rates), the PAM multiplier,
+    and each drug whole."""
+    outs = [f(x) for x in st.rc] + [g.b(st.active)] + [f(x) for x in st.off + st.mult] + [g.b(st.legacy is not None)]
+    if st.legacy is not None:
+        outs += [f(x) for x in st.legacy]
+    outs += [f(st.pam), g.v(len(st.drugs))]
     for d in st.drugs:
-        outs += [g.s(d["p"]["name"]), f(d["plasma"]), f(d["time"]), f(d["dose"])]
-    return ins, outs
+        outs += ph_dp_out(d["p"]) + [f(d["plasma"]), f(d["time"]), f(d["dose"])]
+    return outs
+
+
+def pharmacology_state_serde_rows(m):
+    """PharmacologyState's serde and Debug (M2b part 3b): states built by scenarios written and shown, and documents
+    read: 2.0's own, 1.1 saves with their clearance snapshot and no ledger, the sequence form, serde's refusals."""
+    pre = dict(ph_presets())
+    snapshot = [0.03, 0.05, 0.06, 0.03, 0.04, 0.02, 0.03, 0.04, 0.005, 0.06, 0.02, 0.05]
+    flu, amp, dia = pre["ssri_fluoxetine"], pre["stimulant_amphetamine"], pre["benzodiazepine_diazepam"]
+    builds = [[], [("adm", flu, 0.5)], [("adm", amp, 0.5), ("adm", dia, 0.6), ("adm", flu, 0.4), ("run", 60.0, 30)],
+              [("adm", flu, 0.8), ("run", 60.0, 120), ("legacy", snapshot)],
+              [("adm", ph_custom("odd \"name\"\n", tb=[(0, NAN, -0.0, INF)], hl=-0.0, od=1e-300), 1e-300),
+               ("run", 1.0, 1)]]
+    states = []
+    for ops in builds:
+        ins, st, nt, err = ps_build(ops)
+        states.append(st)
+        m.row("pharmacology::PharmacologyState::to_json", "A", ins or [g.v(0)], [g.s(ps_json(st))])
+        val = ps_value(st)
+        m.row("pharmacology::PharmacologyState::debug", "A", ins or [g.v(0)],
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    good = json.loads(ps_json(states[2]))
+    one_one = {k: x for k, x in good.items() if k != "applied"}
+    one_one["clearance_snapshot"] = dict(zip(NT_TRANSMITTERS, snapshot))
+
+    def dump(x):
+        return json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()
+
+    docs = [ps_json(st).encode() for st in states[:3]] + [dump(one_one)]
+    docs += [dump({**one_one, "clearance_snapshot": None}),
+             dump({**one_one, "clearance_snapshot": {k: x for k, x in one_one["clearance_snapshot"].items()
+                                                     if k != "orexin"}}),
+             dump({**good, "applied": {**good["applied"], "baseline_offset": good["applied"]["baseline_offset"][:11]}}),
+             dump({**good, "applied": {k: x for k, x in good["applied"].items() if k != "active"}}),
+             dump({**good, "applied": {k: x for k, x in good["applied"].items() if k != "clearance_multiplier"}}),
+             dump({**good, "applied": list(good["applied"].values())}),
+             dump({**good, "applied": list(good["applied"].values())[1:]}),
+             dump({k: x for k, x in good.items() if k != "gaba_pam_cache"}),
+             dump({**good, "gaba_pam_cache": None}),
+             dump({**good, "absorption": {"entries": [[1, 2, "x"]]}, "legacy_clearance": 7}),
+             dump({**good, "active_drugs": None}),
+             dump({k: x for k, x in good.items() if k != "receptors"}),
+             dump({**good, "applied": {**good["applied"], "active": 1}})]
+    seq = [good["receptors"], good["active_drugs"], good["applied"], dict(zip(NT_TRANSMITTERS, snapshot)),
+           good["gaba_pam_cache"]]
+    for n in range(1, 7):
+        docs.append(dump((seq + [0.5])[:n]))
+    docs += [b"{}", b"[]", b"null"]
+    for doc in docs:
+        out = rc_try(serde_ps, doc)
+        m.row("pharmacology::PharmacologyState::from_json", "A", [g.sb(doc)],
+              [g.err("Deserialize")] if out is None else ps_read_out(out))
 
 
 def ph_custom(name, rb=(), tb=(), hl=100.0, od=10.0):

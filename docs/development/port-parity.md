@@ -617,3 +617,22 @@ every row).
   tick has no transcendental, so its cost is calls; `#inline` on the ledger's address helpers and the quiescence
   check written out took idle from 318 ns and three drugs from 4,911 ns (`docs/benchmarks-rust-v-cyrius.md`).
 - **Gates:** `scripts/gates.sh` exits 0 in 281 s: 51,367 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (122 of 124).
+
+### 4.11 pharmacology, part 3b: PharmacologyState's serde and Debug (M2b part 3b, 2026-12-02)
+
+- **Rows:** 36 more, all ok (pharmacology has 4,987): five states built by scenarios (the default, one drug, three
+  drugs mid-course, a state holding a 1.1 snapshot, a profile with odd fields) written and shown in both Debug forms,
+  and 26 documents read. The documents: 2.0's own; a 1.1 save (no `applied`, a `clearance_snapshot`), with the
+  snapshot null or short; the ledger short, without `active`, without its multipliers, as a sequence of 3 or 2; no
+  `gaba_pam_cache` or a null one; unknown `absorption` and `legacy_clearance` members; null drugs; no receptors; a
+  numeric `active`; the sequence form of 1 to 6; `{}`, `[]`, `null`.
+- **The serde attributes are read from the source** (`default`, `default = "…"`, `rename`, `skip_serializing`,
+  `skip`), and the model refuses to generate if the written or read keys differ from the port's lists.
+- **Debug shows the cache:** its entries in insertion order, each key the port's u64 bits of an f64 (ADR 002 row 1),
+  so the model now tracks the cache's bookkeeping; no value depends on it.
+- **Tests:** `test_legacy_save_mid_drug_restores_clearance` (a 1.1 save built by hand, read, ticked: clearance
+  reduced once, and the snapshot never written back) and `test_serde_roundtrip` (with a three-drug state read back to
+  the same bytes, its cache empty). pharmacology joins the PORTED lists: surface parity 48 of 48, every due test
+  ported.
+- **Fuzz:** 339 of 50,000 inputs read as a PharmacologyState, each dropped again.
+- **Gates:** `scripts/gates.sh` exits 0 in 257 s: 51,403 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (127 of 129). Before it: one run failed lint and audit on four long lines (rewrapped), and two runs caught a Wine-truncated PE log under load (load average 4–5): once `tests/json.tcyr` printed nothing and once the parity replay stopped after its math module, each exiting 0. The gates' summary checks exist for exactly this (gates.sh's header); the PE step then passed 5 of 5 full runs and 24 of 24 single-file runs on its own, and in the run above.
