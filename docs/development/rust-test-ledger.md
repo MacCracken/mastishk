@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 188 ported; 17 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 205 ported; 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -15,7 +15,7 @@
 | `src/brain.rs` | 24 | 0 | 0 | 24 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
-| `src/circuit.rs` | 16 | 0 | 0 | 16 (M4) |
+| `src/circuit.rs` | 16 | 16 | 0 | — |
 | `src/coupling.rs` | 20 | 0 | 0 | 20 (M6) |
 | `src/dmn.rs` | 9 | 9 | 0 | — |
 | `src/eeg.rs` | 4 | 4 | 0 | — |
@@ -29,8 +29,8 @@
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
-| `tests/integration.rs` | 36 | 13 | 0 | 1 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **188** | **0** | |
+| `tests/integration.rs` | 36 | 14 | 0 | 3 (M5), 18 (M6), 1 (M7) |
+| **Total** | **325** | **205** | **0** | |
 
 ## Where each is ported
 
@@ -55,6 +55,22 @@
 | `src/chronobiology.rs` `test_tick_advances_phase` | `tests/chronobiology.tcyr` `tick_advances_phase` |
 | `src/chronobiology.rs` `test_waveforms_are_continuous` | `tests/chronobiology.tcyr` `waveforms_are_continuous` |
 | `src/chronobiology.rs` `test_wrap_24_matches_rem_euclid` | `tests/chronobiology.tcyr` `wrap_24_matches_rem_euclid` |
+| `src/circuit.rs` `test_activation` | `tests/circuit.tcyr` `activation` |
+| `src/circuit.rs` `test_circuit_excitation` | `tests/circuit.tcyr` `circuit_excitation` |
+| `src/circuit.rs` `test_circuit_inhibition` | `tests/circuit.tcyr` `circuit_inhibition` |
+| `src/circuit.rs` `test_empty_circuit_tick` | `tests/circuit.tcyr` `empty_circuit_tick` |
+| `src/circuit.rs` `test_hand_built_invalid_synapse_ignored` | `tests/circuit.tcyr` `hand_built_invalid_synapse_ignored` |
+| `src/circuit.rs` `test_hebbian_preserves_sign` | `tests/circuit.tcyr` `hebbian_preserves_sign` |
+| `src/circuit.rs` `test_hebbian_zero_weight_takes_source_sign` | `tests/circuit.tcyr` `hebbian_zero_weight_takes_source_sign` |
+| `src/circuit.rs` `test_large_circuit_uses_heap_path` | `tests/circuit.tcyr` `large_circuit_uses_heap_path` |
+| `src/circuit.rs` `test_negative_dt_rejected` | `tests/circuit.tcyr` `negative_dt_rejected` |
+| `src/circuit.rs` `test_out_of_bounds_synapse_rejected` | `tests/circuit.tcyr` `out_of_bounds_synapse_rejected` |
+| `src/circuit.rs` `test_population_tick` | `tests/circuit.tcyr` `population_tick` |
+| `src/circuit.rs` `test_serde_roundtrip` | `tests/circuit.tcyr` `serde_roundtrip` |
+| `src/circuit.rs` `test_tick_with_gain_amplifies` | `tests/circuit.tcyr` `tick_with_gain_amplifies` |
+| `src/circuit.rs` `test_tick_with_gain_negative_dt_rejected` | `tests/circuit.tcyr` `tick_with_gain_negative_dt_rejected` |
+| `src/circuit.rs` `test_tick_with_gain_one_equals_tick` | `tests/circuit.tcyr` `tick_with_gain_one_equals_tick` |
+| `src/circuit.rs` `test_zero_tau_is_finite` | `tests/circuit.tcyr` `zero_tau_is_finite` |
 | `src/dmn.rs` `test_meditation_depth_fades` | `tests/dmn.tcyr` `meditation_depth_fades` |
 | `src/dmn.rs` `test_meditation_suppresses_dmn` | `tests/dmn.tcyr` `meditation_suppresses_dmn` |
 | `src/dmn.rs` `test_negative_dt_rejected` | `tests/dmn.tcyr` `negative_dt_rejected` |
@@ -212,6 +228,7 @@
 | `src/sleep.rs` `test_ultradian_cycle_progresses` | `tests/sleep.tcyr` `ultradian_cycle_progresses` |
 | `src/sleep.rs` `test_wake_up_transitions_to_wake` | `tests/sleep.tcyr` `wake_up_transitions_to_wake` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
+| `tests/integration.rs` `test_circuit_serde_roundtrip` | `tests/circuit.tcyr` `circuit_serde_roundtrip` |
 | `tests/integration.rs` `test_dmn_state_serde_roundtrip` | `tests/dmn.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_error_display_invalid_circuit` | `tests/error.tcyr` `display_invalid_circuit` |
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |

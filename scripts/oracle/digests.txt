@@ -2,6 +2,7 @@
 # MPFR 4.2.2; regenerate after a reviewed change: python3 -I -B scripts/oracle/gen.py --digests .
 a0faacfb9a7f943e4135d93c9c669c5d2c62c68f61c64ad02dd48c7bc76fe6b8  tests/golden/autonomic.tsv
 b88de096de72aa267664ae15e9a3d3458c657f7f24e110f3ca9fff3dfbd283d6  tests/golden/chronobiology.tsv
+8863732ec2839543e3ae5fc223205af467c584a688787d08d2d1f3d67206bc5a  tests/golden/circuit.tsv
 9c82c55b456e87ef2f2582ccd47503768edf2320f4cf6c23dab41aa2b6270449  tests/golden/constants.tsv
 ddf1eb70aa6a05d8dc03d36dd44610fb66685d3fcbd671b9276714d66b9c4daa  tests/golden/debug.tsv
 369016b7ed7098ab25a89e1bf71ac4ef85136529391f4668fa3e017f919328a3  tests/golden/dmn.tsv
@@ -13,7 +14,7 @@ a7366ea23114e340100fa43f638db92e6023e077380a44c60139c6a2b472cc66  tests/golden/g
 75e76909bff3fa918686a7c68d32afe7be7aa73a5c592ed8a298825f8d04d495  tests/golden/json.tsv
 b272cd61473cec383986fbfe53bb181126a6443b3315c3a7c3501498aa234a51  tests/golden/logging.tsv
 7e4f386a19017555327374cc9ab2684786b663206593c8cf39b5046aa2ca2aa1  tests/golden/math.tsv
-7a330fa6a4a568f42c67e20663998fcb222b9edd1b607441d724f28ae3589713  tests/golden/modules.txt
+e776d8730210df8c5b9184c693ee7c7396a09595b2c045920531d4ea4eb98c86  tests/golden/modules.txt
 1326444872a98623131d4f1f7a0238511c5e771eea1759161d4491414cff57f3  tests/golden/neurotransmitter.tsv
 573285386557d9df931d3f072ad86522e2b05d97e95880be52cb2a01d7ba57f8  tests/golden/pharmacology.tsv
 1ba4eed80818a2edcff3764b32f4f525159e13d67871bde759001f390b08d9ee  tests/golden/receptor.tsv

@@ -76,6 +76,8 @@ include "src/dmn_data.cyr"
 include "src/dmn.cyr"
 include "src/eeg_data.cyr"
 include "src/eeg.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -439,7 +441,7 @@ fn _par_json(fp, fl): i64 {
             rc = _msk_jw_opt_f64(a, sb, 1, z);
         }
     } elif (_par_eq(fp, fl, "serde_json::to_string<Vec<f64>>") == 1
-        || _par_eq(fp, fl, "serde_json::to_string<[f64; 12]>") == 1) {
+      || _par_eq(fp, fl, "serde_json::to_string<[f64; 12]>") == 1) {
         while (j < _par_in_n && j < 16) {
             store64(&arr + 8 * j, _par_in(j));
             j = j + 1;
@@ -3008,6 +3010,329 @@ fn _par_eeg(fp, fl): i64 {
     return _par_plain(22, fp, fl, "eeg::EegState::");
 }
 
+# ── circuit rows ────────────────────────────────────────────────────────────────────
+# src/circuit.cyr (M4 part 4). A population's row form is its name (s:, when named), rate, resting rate, tau and
+# excitatory flag; a synapse's its from, to (i:) and weight; a circuit's a length (v:) and its populations, then a
+# length and its synapses. Every circuit and population a row builds is dropped after it.
+
+# The population at `p` in row form (with its name when `named` is 1).
+fn _par_np_got(p: *MskNeuralPopulation, named) {
+    var w = p;
+    if (named == 1) { _par_got_text(p.name, p.name_len); }
+    _par_got_f(load64(w + 16));
+    _par_got_f(load64(w + 24));
+    _par_got_f(load64(w + 32));
+    _par_got_i(p.excitatory);
+    return 0;
+}
+
+# The circuit at `c` in row form.
+fn _par_ci_got(c: *MskCircuit, named) {
+    _par_got_seq(c.n_populations);
+    var k = 0;
+    while (k < c.n_populations) {
+        _par_np_got(msk_circuit_population(c, k), named);
+        k = k + 1;
+    }
+    _par_got_seq(c.n_synapses);
+    k = 0;
+    while (k < c.n_synapses) {
+        var s = c.synapses + 24 * k;
+        _par_got_i(load64(s));
+        _par_got_i(load64(s + 8));
+        _par_got_f(load64(s + 16));
+        k = k + 1;
+    }
+    return 0;
+}
+
+# A population from the row's inputs at k: its name (an s: token) when `named` is 1, then rate, resting rate, tau and
+# the flag, into *p (its name on the freelist). The next input index, or -1.
+fn _par_np_load(k, named, p: *MskNeuralPopulation): i64 {
+    var lw[8];
+    var nm = "";
+    var nl = 0;
+    if (named == 1) {
+        nm = _par_in_bytes(k, &lw);
+        if (nm == 0) { return 0 - 1; }
+        nl = load64(&lw);
+        k = k + 1;
+    }
+    var rest: f64 = _par_in(k + 1);
+    var tau: f64 = _par_in(k + 2);
+    var t, v = msk_neural_population_new(p, nm, nl, rest, tau, _par_in(k + 3));
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var w = p;
+    store64(w + 16, _par_in(k));
+    return k + 4;
+}
+
+# A circuit from the row's inputs from k in row form (named populations), into *c. The next input index, or -1.
+fn _par_ci_load(k, c: *MskCircuit): i64 {
+    msk_circuit_new(c);
+    var np = _par_in(k);
+    k = k + 1;
+    var j = 0;
+    while (j < np) {
+        var pop: MskNeuralPopulation;
+        k = _par_np_load(k, 1, &pop);
+        if (k < 0) { return 0 - 1; }
+        var t, v = msk_circuit_add_population(c, &pop);
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        j = j + 1;
+    }
+    var ns = _par_in(k);
+    k = k + 1;
+    j = 0;
+    while (j < ns) {
+        var w: f64 = _par_in(k + 2);
+        var t2, v2 = msk_circuit_push_synapse(c, _par_in(k), _par_in(k + 1), w);
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        k = k + 3;
+        j = j + 1;
+    }
+    return k;
+}
+
+# A circuit built and run from empty by the row's ops — 1 add_population (name, resting rate, tau, flag); 2
+# add_synapse (from, to, weight); 3 n ticks at dt; 4 n ticks with gain g at dt; 5 n Hebbian steps at a learning rate;
+# 6 a synapse pushed unchecked — then each add's result (an index; 0 or E:InvalidCircuit) and the circuit unnamed. A
+# refused tick ends the row with its error.
+fn _par_ci_run(n): i64 {
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var k = 0;
+    var r = 1;
+    while (k < n && r == 1) {
+        var op = _par_in(k);
+        if (op == 1) {
+            var pop: MskNeuralPopulation;
+            var lw[8];
+            var nm = _par_in_bytes(k + 1, &lw);
+            var rest: f64 = _par_in(k + 2);
+            var tau: f64 = _par_in(k + 3);
+            var t, v = msk_neural_population_new(&pop, nm, load64(&lw), rest, tau, _par_in(k + 4));
+            if (is_err_result(t) == 1) { r = 0 - 1; }
+            var t2, v2 = msk_circuit_add_population(&c, &pop);
+            if (is_err_result(t2) == 1) { r = 0 - 1; }
+            _par_got_i(v2);
+            k = k + 5;
+        } elif (op == 2 || op == 6) {
+            var w: f64 = _par_in(k + 3);
+            if (op == 2) {
+                var t3, v3 = msk_circuit_add_synapse(&c, _par_in(k + 1), _par_in(k + 2), w);
+                if (is_err_result(t3) == 1) {
+                    _par_got_err(v3);
+                } else {
+                    _par_got_i(0);
+                }
+            } else {
+                var t4, v4 = msk_circuit_push_synapse(&c, _par_in(k + 1), _par_in(k + 2), w);
+            }
+            k = k + 4;
+        } elif (op == 3 || op == 4) {
+            var g: f64 = 1.0;
+            if (op == 4) {
+                g = _par_in(k + 1);
+                k = k + 1;
+            }
+            var dt: f64 = _par_in(k + 1);
+            var steps = _par_in(k + 2);
+            var j = 0;
+            while (j < steps && r == 1) {
+                var t5 = 0;
+                var v5 = 0;
+                if (op == 3) {
+                    t5, v5 = msk_circuit_tick(&c, dt);
+                } else {
+                    t5, v5 = msk_circuit_tick_with_gain(&c, g, dt);
+                }
+                if (is_err_result(t5) == 1) {
+                    _par_got_err(v5);
+                    r = 2;
+                }
+                j = j + 1;
+            }
+            k = k + 3;
+        } elif (op == 5) {
+            var lr: f64 = _par_in(k + 1);
+            var hn = _par_in(k + 2);
+            var h = 0;
+            while (h < hn) {
+                msk_circuit_apply_hebbian(&c, lr);
+                h = h + 1;
+            }
+            k = k + 3;
+        } else {
+            r = 0 - 1;
+        }
+    }
+    if (r == 1) { _par_ci_got(&c, 0); }
+    msk_circuit_drop(&c);
+    if (r == 2) { return 1; }
+    return r;
+}
+
+# The circuit rows.
+fn _par_circuit(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "circuit::Circuit::run") == 1) { return _par_ci_run(n); }
+    var pop: MskNeuralPopulation;
+    if (_par_eq(fp, fl, "circuit::NeuralPopulation::new") == 1 && n == 4) {
+        var lw[8];
+        var nm = _par_in_bytes(0, &lw);
+        var rest: f64 = _par_in(1);
+        var tau: f64 = _par_in(2);
+        var t, v = msk_neural_population_new(&pop, nm, load64(&lw), rest, tau, _par_in(3));
+        if (is_err_result(t) == 1) {
+            _par_got_err(v);
+            return 1;
+        }
+        _par_np_got(&pop, 1);
+        msk_neural_population_drop(&pop);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "circuit::NeuralPopulation::tick") == 1 && n == 6) {
+        if (_par_np_load(0, 0, &pop) < 0) { return 0 - 1; }
+        var x: f64 = _par_in(4);
+        var dt: f64 = _par_in(5);
+        var t2, v2 = msk_neural_population_tick(&pop, x, dt);
+        if (is_err_result(t2) == 1) {
+            _par_got_err(v2);
+        } else {
+            _par_np_got(&pop, 0);
+        }
+        msk_neural_population_drop(&pop);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "circuit::NeuralPopulation::activation") == 1 && n == 4) {
+        if (_par_np_load(0, 0, &pop) < 0) { return 0 - 1; }
+        var r: f64 = msk_neural_population_activation(&pop);
+        _par_got_f(r);
+        msk_neural_population_drop(&pop);
+        return 1;
+    }
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    if (_par_eq(fp, fl, "circuit::Circuit::add_synapse_reason") == 1 && n == 3) {
+        if (_msk_circuit_synapse_reason(a, sb, _par_in(0), _par_in(1), _par_in(2)) != 0) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var kind = 0;
+    if (_par_eq(fp, fl, "circuit::NeuralPopulation::to_json") == 1 && n == 5) { kind = 1; }
+    if (_par_eq(fp, fl, "circuit::NeuralPopulation::debug") == 1 && n == 5) { kind = 2; }
+    if (kind > 0) {
+        if (_par_np_load(0, 1, &pop) < 0) { return 0 - 1; }
+        var e0 = 0;
+        if (kind == 1) {
+            var t3, v3 = msk_neural_population_to_json(sb, &pop);
+            e0 = is_err_result(t3);
+            _par_got_text(load64(sb), load64(sb + 8));
+        } else {
+            var alt = 0;
+            while (alt < 2) {
+                store64(sb + 8, 0);
+                var t4, v4 = msk_neural_population_debug(a, sb, alt, &pop);
+                e0 = e0 | is_err_result(t4);
+                _par_got_text(load64(sb), load64(sb + 8));
+                alt = alt + 1;
+            }
+        }
+        msk_neural_population_drop(&pop);
+        if (e0 != 0) { return 0 - 1; }
+        return 1;
+    }
+    var syn: MskSynapse;
+    if ((_par_eq(fp, fl, "circuit::Synapse::to_json") == 1 || _par_eq(fp, fl, "circuit::Synapse::debug") == 1)
+      && n == 3) {
+        _par_load_words(&syn, 0, 3);
+        if (_par_eq(fp, fl, "circuit::Synapse::to_json") == 1) {
+            var t5, v5 = msk_synapse_to_json(sb, &syn);
+            if (is_err_result(t5) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            return 1;
+        }
+        var alt2 = 0;
+        while (alt2 < 2) {
+            store64(sb + 8, 0);
+            var t6, v6 = msk_synapse_debug(a, sb, alt2, &syn);
+            if (is_err_result(t6) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt2 = alt2 + 1;
+        }
+        return 1;
+    }
+    var c: MskCircuit;
+    if (_par_eq(fp, fl, "circuit::Circuit::to_json") == 1 || _par_eq(fp, fl, "circuit::Circuit::debug") == 1) {
+        if (_par_ci_load(0, &c) != n) {
+            msk_circuit_drop(&c);
+            return 0 - 1;
+        }
+        var e1 = 0;
+        if (_par_eq(fp, fl, "circuit::Circuit::to_json") == 1) {
+            var t7, v7 = msk_circuit_to_json(sb, &c);
+            e1 = is_err_result(t7);
+            _par_got_text(load64(sb), load64(sb + 8));
+        } else {
+            var alt3 = 0;
+            while (alt3 < 2) {
+                store64(sb + 8, 0);
+                var t8, v8 = msk_circuit_debug(a, sb, alt3, &c);
+                e1 = e1 | is_err_result(t8);
+                _par_got_text(load64(sb), load64(sb + 8));
+                alt3 = alt3 + 1;
+            }
+        }
+        msk_circuit_drop(&c);
+        if (e1 != 0) { return 0 - 1; }
+        return 1;
+    }
+    var rk = 0;
+    if (_par_eq(fp, fl, "circuit::NeuralPopulation::from_json") == 1) { rk = 1; }
+    if (_par_eq(fp, fl, "circuit::Synapse::from_json") == 1) { rk = 2; }
+    if (_par_eq(fp, fl, "circuit::Circuit::from_json") == 1) { rk = 3; }
+    if (rk == 0 || n != 1) { return 0; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var dw[8];
+    var dp = _par_in_bytes(0, &dw);
+    if (dp == 0) { return 0 - 1; }
+    var len = load64(&dw);
+    if (rk == 1) {
+        var t9, v9 = msk_neural_population_from_json_a(_par_jarena, dp, len, &pop);
+        if (is_err_result(t9) == 1) {
+            _par_got_err(v9);
+            return 1;
+        }
+        _par_np_got(&pop, 1);
+        msk_neural_population_drop(&pop);
+        return 1;
+    }
+    if (rk == 2) {
+        var ta, va = msk_synapse_from_json_a(_par_jarena, dp, len, &syn);
+        if (is_err_result(ta) == 1) {
+            _par_got_err(va);
+            return 1;
+        }
+        _par_got_i(syn.from);
+        _par_got_i(syn.to);
+        var sw: f64 = syn.weight;
+        _par_got_f(sw);
+        return 1;
+    }
+    var tb, vb = msk_circuit_from_json_a(_par_jarena, dp, len, &c);
+    if (is_err_result(tb) == 1) {
+        _par_got_err(vb);
+        return 1;
+    }
+    _par_ci_got(&c, 1);
+    msk_circuit_drop(&c);
+    return 1;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -3033,6 +3358,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "regions") == 1) { return _par_regions(fp, fl); }
     if (_par_eq(mp, ml, "dmn") == 1) { return _par_plain(21, fp, fl, "dmn::DmnState::"); }
     if (_par_eq(mp, ml, "eeg") == 1) { return _par_eeg(fp, fl); }
+    if (_par_eq(mp, ml, "circuit") == 1) { return _par_circuit(fp, fl); }
     return 0;
 }
 

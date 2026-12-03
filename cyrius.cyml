@@ -88,4 +88,6 @@ modules = [
     "src/dmn.cyr",
     "src/eeg_data.cyr",
     "src/eeg.cyr",
+    "src/circuit_data.cyr",
+    "src/circuit.cyr",
 ]

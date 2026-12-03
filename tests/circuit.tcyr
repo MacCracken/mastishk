@@ -1,0 +1,547 @@
+# mastishk — src/circuit.cyr: Rust 1.3.0's circuit tests, ported (M4 part 4)
+# Stdlib auto-included via cyrius.cyml
+#
+# circuit.rs's 16 tests and tests/integration.rs's Circuit round trip, as they are written (D1: on f64; Rust's
+# `f32::EPSILON` tolerance kept as 2^-23). tests/golden/circuit.tsv holds every function's exact values and circuits
+# built and run (both Rust benches' among them) as class T rows; here also what no row reaches: add_population's move,
+# deep clones and drops, negative indices, a name that is not UTF-8, no allocation in a steady large-circuit tick,
+# refused allocations, and the events' text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# Adds a population (name, resting rate, tau, excitatory) to circuit `c`; returns its index, or -1.
+fn add_pop(c: *MskCircuit, name, rest: f64, tau: f64, exc) {
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, name, strlen(name), rest, tau, exc);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var t2, v2 = msk_circuit_add_population(c, &p);
+    if (is_err_result(t2) == 1) { return 0 - 1; }
+    return v2;
+}
+
+# The rate of population k of circuit `c`.
+fn rate_of(c: *MskCircuit, k): f64 {
+    var p: *MskNeuralPopulation = msk_circuit_population(c, k);
+    var r: f64 = p.rate;
+    return r;
+}
+
+# The weight of synapse k of circuit `c`.
+fn weight_of(c: *MskCircuit, k): f64 {
+    var s = c.synapses + 24 * k;
+    var w: f64 = load64(s + 16);
+    return w;
+}
+
+# The A → B circuit of several tests: A (resting 0.5, τ 0.1) excites B (resting 0.1, τ 0.1) with weight 0.5.
+fn build_ab(c: *MskCircuit) {
+    msk_circuit_new(c);
+    var a = add_pop(c, "A", 0.5, 0.1, 1);
+    var b = add_pop(c, "B", 0.1, 0.1, 1);
+    var t, v = msk_circuit_add_synapse(c, a, b, 0.5);
+    return 0;
+}
+
+# rust src/circuit.rs: test_population_tick
+fn population_tick() {
+    test_group("circuit: test_population_tick");
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, "test", 4, 0.2, 0.5, 1);
+    var t2, v2 = msk_neural_population_tick(&p, 0.5, 1.0);
+    assert_eq(p.rate > 0.2, 1, "the rate rises under input");
+    msk_neural_population_drop(&p);
+    return 0;
+}
+
+# rust src/circuit.rs: test_circuit_excitation
+fn circuit_excitation() {
+    test_group("circuit: test_circuit_excitation");
+    var c: MskCircuit;
+    build_ab(&c);
+    var t, v = msk_circuit_tick(&c, 0.5);
+    var rb: f64 = rate_of(&c, 1);
+    assert_eq(rb > 0.1, 1, "B excited");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_circuit_inhibition
+fn circuit_inhibition() {
+    test_group("circuit: test_circuit_inhibition");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "A", 0.8, 0.1, 1);
+    var b = add_pop(&c, "B", 0.5, 0.1, 0);
+    var t, v = msk_circuit_add_synapse(&c, a, b, -0.5);
+    var t2, v2 = msk_circuit_tick(&c, 0.5);
+    var rb: f64 = rate_of(&c, b);
+    assert_eq(rb < 0.5, 1, "B inhibited");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("circuit: test_serde_roundtrip");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var sb = str_builder_new();
+    var t, v = msk_circuit_to_json(sb, &c);
+    var c2: MskCircuit;
+    var t2, v2 = msk_circuit_from_json(load64(sb), load64(sb + 8), &c2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(c2.n_populations, 0, "no populations");
+    msk_circuit_drop(&c2);
+    return 0;
+}
+
+# rust tests/integration.rs: test_circuit_serde_roundtrip
+fn circuit_serde_roundtrip() {
+    test_group("circuit: test_circuit_serde_roundtrip");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "excitatory", 0.3, 0.1, 1);
+    var b = add_pop(&c, "inhibitory", 0.2, 0.2, 0);
+    var t, v = msk_circuit_add_synapse(&c, a, b, 0.5);
+    var t2, v2 = msk_circuit_add_synapse(&c, b, a, -0.3);
+    var sb = str_builder_new();
+    var t3, v3 = msk_circuit_to_json(sb, &c);
+    var d: MskCircuit;
+    var t4, v4 = msk_circuit_from_json(load64(sb), load64(sb + 8), &d);
+    assert_eq(is_err_result(t4), 0, "from_json Ok");
+    assert_eq(d.n_populations, 2, "two populations");
+    assert_eq(d.n_synapses, 2, "two synapses");
+    var r0: f64 = rate_of(&d, 0);
+    var r1: f64 = rate_of(&c, 0);
+    assert_eq(near(r0, r1), 1, "rate");
+    var p0: *MskNeuralPopulation = msk_circuit_population(&d, 0);
+    assert_eq(p0.name_len == 10 && memeq(p0.name, "excitatory", 10) == 1, 1, "the name");
+    var sb2 = str_builder_new();
+    var t5, v5 = msk_circuit_to_json(sb2, &d);
+    assert_eq(load64(sb + 8) == load64(sb2 + 8) && memeq(load64(sb), load64(sb2), load64(sb + 8)) == 1, 1,
+      "written again, the same text");
+    msk_circuit_drop(&c);
+    msk_circuit_drop(&d);
+    return 0;
+}
+
+# rust src/circuit.rs: test_negative_dt_rejected
+fn negative_dt_rejected() {
+    test_group("circuit: test_negative_dt_rejected");
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, "test", 4, 0.2, 0.5, 1);
+    var t2, v2 = msk_neural_population_tick(&p, 0.0, -1.0);
+    assert_eq(v2, MSK_ERR_NEGATIVE_TIME_DELTA, "population: NegativeTimeDelta");
+    msk_neural_population_drop(&p);
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "A", 0.5, 0.1, 1);
+    var t3, v3 = msk_circuit_tick(&c, -0.5);
+    assert_eq(v3, MSK_ERR_NEGATIVE_TIME_DELTA, "circuit: NegativeTimeDelta");
+    var nan: f64 = 0x7FF8000000000000;
+    var t4, v4 = msk_circuit_tick(&c, nan);
+    assert_eq(v4, MSK_ERR_NON_FINITE_TIME_DELTA, "NaN: NonFiniteTimeDelta");
+    var r: f64 = rate_of(&c, 0);
+    assert_eq(r == 0.5, 1, "the circuit untouched");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_activation
+fn activation() {
+    test_group("circuit: test_activation");
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, "test", 4, 0.2, 0.5, 1);
+    var a0: f64 = msk_neural_population_activation(&p);
+    assert_eq(near(a0, 0.0), 1, "at rest: 0");
+    var t2, v2 = msk_neural_population_tick(&p, 0.5, 1.0);
+    var a1: f64 = msk_neural_population_activation(&p);
+    assert_eq(a1 > 0.0, 1, "driven: above rest");
+    msk_neural_population_drop(&p);
+    return 0;
+}
+
+# rust src/circuit.rs: test_empty_circuit_tick
+fn empty_circuit_tick() {
+    test_group("circuit: test_empty_circuit_tick");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var t, v = msk_circuit_tick(&c, 1.0);
+    assert_eq(is_err_result(t), 0, "an empty circuit ticks");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_out_of_bounds_synapse_rejected
+fn out_of_bounds_synapse_rejected() {
+    test_group("circuit: test_out_of_bounds_synapse_rejected");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "A", 0.5, 0.1, 1);
+    var t, v = msk_circuit_add_synapse(&c, 0, 99, 0.5);
+    assert_eq(v, MSK_ERR_INVALID_CIRCUIT, "an invalid target");
+    var t2, v2 = msk_circuit_add_synapse(&c, 99, 0, 0.5);
+    assert_eq(v2, MSK_ERR_INVALID_CIRCUIT, "an invalid source");
+    var t3, v3 = msk_circuit_add_synapse(&c, 0 - 1, 0, 0.5);
+    assert_eq(v3, MSK_ERR_INVALID_CIRCUIT, "a negative index (a usize past 2^63)");
+    assert_eq(c.n_synapses, 0, "none added");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_tick_with_gain_amplifies
+fn tick_with_gain_amplifies() {
+    test_group("circuit: test_tick_with_gain_amplifies");
+    var c1: MskCircuit;
+    build_ab(&c1);
+    var c2: MskCircuit;
+    var t, v = msk_circuit_clone(&c2, &c1);
+    assert_eq(is_err_result(t), 0, "clone Ok");
+    var t2, v2 = msk_circuit_tick(&c1, 0.5);
+    var t3, v3 = msk_circuit_tick_with_gain(&c2, 2.0, 0.5);
+    var r1: f64 = rate_of(&c1, 1);
+    var r2: f64 = rate_of(&c2, 1);
+    assert_eq(r2 > r1, 1, "higher gain, higher rate on B");
+    msk_circuit_drop(&c1);
+    msk_circuit_drop(&c2);
+    return 0;
+}
+
+# rust src/circuit.rs: test_tick_with_gain_one_equals_tick
+fn tick_with_gain_one_equals_tick() {
+    test_group("circuit: test_tick_with_gain_one_equals_tick");
+    var c1: MskCircuit;
+    build_ab(&c1);
+    var c2: MskCircuit;
+    var t, v = msk_circuit_clone(&c2, &c1);
+    var t2, v2 = msk_circuit_tick(&c1, 0.5);
+    var t3, v3 = msk_circuit_tick_with_gain(&c2, 1.0, 0.5);
+    var r1: f64 = rate_of(&c1, 1);
+    var r2: f64 = rate_of(&c2, 1);
+    assert_eq(near(r1, r2), 1, "gain 1 is tick");
+    assert_eq(r1 == r2, 1, "bit for bit");
+    msk_circuit_drop(&c1);
+    msk_circuit_drop(&c2);
+    return 0;
+}
+
+# rust src/circuit.rs: test_hebbian_preserves_sign
+fn hebbian_preserves_sign() {
+    test_group("circuit: test_hebbian_preserves_sign");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var e = add_pop(&c, "E", 0.8, 0.1, 1);
+    var i = add_pop(&c, "I", 0.8, 0.1, 0);
+    var t, v = msk_circuit_add_synapse(&c, e, i, 0.2);
+    var t2, v2 = msk_circuit_add_synapse(&c, i, e, -0.2);
+    var k = 0;
+    while (k < 100) {
+        msk_circuit_apply_hebbian(&c, 0.05);
+        k = k + 1;
+    }
+    var w0: f64 = weight_of(&c, 0);
+    var w1: f64 = weight_of(&c, 1);
+    assert_eq(near(w0, 1.0), 1, "excitatory toward +1");
+    assert_eq(near(w1, -1.0), 1, "inhibitory toward -1");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_hebbian_zero_weight_takes_source_sign
+fn hebbian_zero_weight_takes_source_sign() {
+    test_group("circuit: test_hebbian_zero_weight_takes_source_sign");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var i = add_pop(&c, "I", 0.5, 0.1, 0);
+    var e = add_pop(&c, "E", 0.5, 0.1, 1);
+    var t, v = msk_circuit_add_synapse(&c, i, e, 0.0);
+    msk_circuit_apply_hebbian(&c, 0.1);
+    var w: f64 = weight_of(&c, 0);
+    assert_eq(w < 0.0, 1, "an inhibitory source's zero weight turns negative");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_zero_tau_is_finite
+fn zero_tau_is_finite() {
+    test_group("circuit: test_zero_tau_is_finite");
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, "instant", 7, 0.2, 0.0, 1);
+    var t2, v2 = msk_neural_population_tick(&p, 0.3, 0.0);
+    assert_eq(_msk_is_finite(p.rate), 1, "finite at dt 0");
+    var t3, v3 = msk_neural_population_tick(&p, 0.3, 1.0);
+    var d: f64 = p.rate - 0.5;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < 0.000001, 1, "at its target at once");
+    msk_neural_population_drop(&p);
+    return 0;
+}
+
+# rust src/circuit.rs: test_large_circuit_uses_heap_path
+fn large_circuit_uses_heap_path() {
+    test_group("circuit: test_large_circuit_uses_heap_path");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var nb[16];
+    var k = 0;
+    while (k < _MSK_CIRCUIT_STACK_POPULATIONS + 8) {
+        store64(&nb, 0);
+        store64(&nb + 8, 0);
+        store8(&nb, 112);
+        store8(&nb + 1, 48 + k / 10);
+        store8(&nb + 2, 48 + k % 10);
+        var x = add_pop(&c, &nb, 0.2, 0.5, 1);
+        k = k + 1;
+    }
+    var t, v = msk_circuit_add_synapse(&c, 0, _MSK_CIRCUIT_STACK_POPULATIONS + 7, 0.5);
+    var t2, v2 = msk_circuit_tick(&c, 1.0);
+    var r: f64 = rate_of(&c, _MSK_CIRCUIT_STACK_POPULATIONS + 7);
+    assert_eq(r > 0.2, 1, "the last population driven");
+    assert_eq(c.cap_scratch >= 40, 1, "the scratch holds every population");
+    # A steady tick allocates nothing: with a refusing allocator as the owner, 100 more ticks all succeed.
+    var keep = c.owner;
+    c.owner = fail_after_n_allocs(0);
+    var bad = 0;
+    k = 0;
+    while (k < 100) {
+        var t3, v3 = msk_circuit_tick(&c, 0.016);
+        bad = bad + is_err_result(t3);
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "no allocation in a steady tick (D8)");
+    c.owner = keep;
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_hand_built_invalid_synapse_ignored
+fn hand_built_invalid_synapse_ignored() {
+    test_group("circuit: test_hand_built_invalid_synapse_ignored");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "A", 0.5, 0.1, 1);
+    var t, v = msk_circuit_push_synapse(&c, 0, 7, 0.5);
+    assert_eq(is_err_result(t), 0, "pushed unchecked");
+    var t2, v2 = msk_circuit_tick(&c, 1.0);
+    assert_eq(is_err_result(t2), 0, "the tick skips it");
+    msk_circuit_apply_hebbian(&c, 0.1);
+    var w: f64 = weight_of(&c, 0);
+    assert_eq(w == 0.5, 1, "Hebbian learning skips it");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# rust src/circuit.rs: test_tick_with_gain_negative_dt_rejected
+fn tick_with_gain_negative_dt_rejected() {
+    test_group("circuit: test_tick_with_gain_negative_dt_rejected");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var t, v = msk_circuit_tick_with_gain(&c, 1.0, -1.0);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# Bit-exact round trips of a population (its name included) and a synapse through the default-allocator writers and
+# readers; Circuit::default() is an empty circuit.
+fn round_trips() {
+    test_group("circuit: population and synapse round trips, Default");
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, "caf\xC3\xA9 \"q\"", 9, 0.35, 0.12, 0);
+    var t1, v1 = msk_neural_population_tick(&p, 0.2, 0.05);
+    var sb = str_builder_new();
+    var t2, v2 = msk_neural_population_to_json(sb, &p);
+    var q: MskNeuralPopulation;
+    var t3, v3 = msk_neural_population_from_json(load64(sb), load64(sb + 8), &q);
+    assert_eq(is_err_result(t3), 0, "NeuralPopulation from_json Ok");
+    assert_eq(q.name_len == 9 && memeq(q.name, p.name, 9) == 1, 1, "the name, escapes and all");
+    assert_eq(q.rate == p.rate && q.tau == p.tau && q.excitatory == 0, 1, "the fields");
+    msk_neural_population_drop(&p);
+    msk_neural_population_drop(&q);
+    var s: MskSynapse;
+    s.from = 3;
+    s.to = 1;
+    s.weight = -0.25;
+    store64(sb + 8, 0);
+    var t4, v4 = msk_synapse_to_json(sb, &s);
+    var s2: MskSynapse;
+    var t5, v5 = msk_synapse_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(is_err_result(t5) == 0 && s2.from == 3 && s2.to == 1 && s2.weight == -0.25, 1, "Synapse");
+    var c: MskCircuit;
+    msk_circuit_default(&c);
+    assert_eq(c.n_populations == 0 && c.n_synapses == 0 && c.owner != 0, 1, "Default: empty, on the freelist");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# add_population takes the population over (Rust's move: the source is emptied, its name now the circuit's); a clone
+# is deep (its names are its own); drops empty and repeat safely; a name that is not UTF-8 is refused.
+fn ownership() {
+    test_group("circuit: move, clone, drop, names");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var p: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&p, "moved", 5, 0.4, 0.2, 1);
+    var nm = p.name;
+    var t2, v2 = msk_circuit_add_population(&c, &p);
+    assert_eq(v2, 0, "index 0");
+    assert_eq(p.name == 0 && p.name_len == 0, 1, "the source is emptied");
+    var q: *MskNeuralPopulation = msk_circuit_population(&c, 0);
+    assert_eq(q.name == nm, 1, "the circuit holds the same name");
+    var d: MskCircuit;
+    var t3, v3 = msk_circuit_clone(&d, &c);
+    var dq: *MskNeuralPopulation = msk_circuit_population(&d, 0);
+    assert_eq(dq.name != q.name && memeq(dq.name, "moved", 5) == 1, 1, "a clone's names are its own copies");
+    msk_circuit_drop(&c);
+    assert_eq(c.n_populations == 0 && c.populations == 0, 1, "drop empties");
+    msk_circuit_drop(&c);
+    var dq2: *MskNeuralPopulation = msk_circuit_population(&d, 0);
+    assert_eq(memeq(dq2.name, "moved", 5), 1, "the clone survives the original's drop");
+    msk_circuit_drop(&d);
+    var bad = "\xFFname";
+    var t4, v4 = msk_neural_population_new(&p, bad, 5, 0.4, 0.2, 1);
+    assert_eq(v4, MSK_ERR_INVALID_CIRCUIT, "a name that is not UTF-8 is refused");
+    var r = msk_circuit_population(&c, 0);
+    assert_eq(r == 0, 1, "an out-of-range population is 0");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: every writer returns
+# Err(MSK_ERR_OUT_OF_MEMORY), never exits, and never writes past the buffer; a circuit on a refusing allocator refuses
+# its first population with the population kept.
+fn refused_growth() {
+    test_group("circuit: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var c: MskCircuit;
+    build_ab(&c);
+    var t, v = msk_circuit_to_json_a(a, sb, &c);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "Circuit to_json");
+    var t2, v2 = msk_circuit_debug(a, sb, 1, &c);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "Circuit debug");
+    var t3, v3 = msk_neural_population_debug(a, sb, 0, msk_circuit_population(&c, 0));
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "NeuralPopulation debug");
+    var t4, v4 = msk_synapse_to_json_a(a, sb, msk_circuit_synapse(&c, 0));
+    assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "Synapse to_json");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    msk_circuit_drop(&c);
+    var r: MskCircuit;
+    msk_circuit_new_a(fail_after_n_allocs(0), &r);
+    var p: MskNeuralPopulation;
+    var t5, v5 = msk_neural_population_new(&p, "kept", 4, 0.3, 0.1, 1);
+    var t6, v6 = msk_circuit_add_population(&r, &p);
+    assert_eq(v6, MSK_ERR_OUT_OF_MEMORY, "add_population refused");
+    assert_eq(p.name_len == 4 && memeq(p.name, "kept", 4) == 1, 1, "the population kept");
+    msk_neural_population_drop(&p);
+    var t7, v7 = msk_neural_population_new_a(fail_after_n_allocs(0), &p, "x", 1, 0.3, 0.1, 1);
+    assert_eq(v7, MSK_ERR_OUT_OF_MEMORY, "a name copy refused");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's five events at TRACE (add_population's and add_synapse's DEBUG, the two ticks' and apply_hebbian's TRACE),
+# and add_synapse's refusal with its reason (ADR 002 row 2); none at INFO.
+fn events() {
+    test_group("circuit: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "A", 0.5, 0.1, 1);
+    assert_eq(_ev_is("mastishk::circuit: population added name=A idx=0 excitatory=true"), 1, "add_population");
+    var b = add_pop(&c, "B", 0.1, 0.1, 0);
+    var t, v = msk_circuit_add_synapse(&c, a, b, 0.5);
+    assert_eq(_ev_is("mastishk::circuit: synapse added from=0 to=1 weight=0.5"), 1, "add_synapse");
+    var t2, v2 = msk_circuit_add_synapse(&c, 0, 99, 0.5);
+    assert_eq(_ev_is("invalid circuit: synapse 0->99 out of bounds (population count: 2)"), 1, "the refusal's reason");
+    var t3, v3 = msk_circuit_tick(&c, 0.5);
+    assert_eq(_ev_is("mastishk::circuit: ticking circuit dt=0.5 populations=2 synapses=1"), 1, "tick");
+    var t4, v4 = msk_circuit_tick_with_gain(&c, 2.0, 0.5);
+    assert_eq(_ev_is("mastishk::circuit: ticking circuit with gain dt=0.5 gain=2 populations=2 synapses=1"), 1,
+      "tick_with_gain");
+    msk_circuit_apply_hebbian(&c, 0.05);
+    assert_eq(_ev_is("mastishk::circuit: Hebbian learning applied learning_rate=0.05"), 1, "apply_hebbian");
+    _msk_log_apply(LOG_INFO);
+    var before = _ev_count;
+    var x = add_pop(&c, "C", 0.5, 0.1, 1);
+    var t5, v5 = msk_circuit_tick(&c, 0.5);
+    msk_circuit_apply_hebbian(&c, 0.05);
+    assert_eq(_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# Runs the circuit suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    population_tick();
+    circuit_excitation();
+    circuit_inhibition();
+    serde_roundtrip();
+    circuit_serde_roundtrip();
+    negative_dt_rejected();
+    activation();
+    empty_circuit_tick();
+    out_of_bounds_synapse_rejected();
+    tick_with_gain_amplifies();
+    tick_with_gain_one_equals_tick();
+    hebbian_preserves_sign();
+    hebbian_zero_weight_takes_source_sign();
+    zero_tau_is_finite();
+    large_circuit_uses_heap_path();
+    hand_built_invalid_synapse_ignored();
+    tick_with_gain_negative_dt_rejected();
+    ownership();
+    round_trips();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

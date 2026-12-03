@@ -42,7 +42,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M4 part 1: regions (PFC, amygdala, hippocampus, basal ganglia, cerebellum) | done 2026-12-02 |
 | M4 part 2: regions (reward circuit, locus coeruleus, raphe, ACC, insula) | done 2026-12-02 |
 | M4 part 3: dmn, eeg | done 2026-12-02 |
-| M4 part 4: circuit | next |
+| M4 part 4: circuit | done 2026-12-02 |
+| **M4** | **done 2026-12-02** |
+| M5a: spiking neurons and rules | next |
 | M4–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -429,6 +431,27 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   same in all three runs, and within 2 ns at load 7): a DMN step at 1 s 96 ns, an EEG `tick_toward` at 60 fps 89 ns.
 - **Gates:** `scripts/gates.sh` exits 0 in 304 s: 82,994 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (338 of 340); surface parity dmn 11 of 11 and eeg 17 of 17, the ledger 188 of 325 with every due test ported.
 
+**M4 part 4, 2026-12-02** (closes M4):
+- **`src/circuit.cyr`:** NeuralPopulation (owning its UTF-8 name; `new`, `tick`, the crate-private `tick_unchecked`,
+  `activation`, `drop`, `clone`), Synapse, and Circuit (`new` / `default`, `add_population` by move, `add_synapse` with
+  InvalidCircuit and its reason, `tick`, `tick_with_gain`, `apply_hebbian`, `push_synapse` for the public vector,
+  `drop`, `clone`), codecs and Debug for all three, the five events. `propagate` is transcribed; past 32 populations
+  a scratch buffer that grows only with the population count stands in for Rust's per-tick heap vector (ADR 002 row
+  18). `src/circuit_data.cyr` is generated.
+- **Performance (ledger L4):** the stdlib's `memcpy` / `memset` are byte loops; `_msk_copy` / `_msk_zero` (word
+  loops, `src/owned.cyr`) replace them in the buffer helpers, the circuit and pharmacology: a five-population clone
+  and drop 1,854 → 678 ns, `circuit_tick_4pop_5syn` 2.43 → 1.23 µs, `pharmacology_tick_3drugs` 4.37–4.41 →
+  4.07–4.09 µs, every row unchanged. The upstream issue's mastishk addendum is drafted.
+- **Rows:** circuit has 2,811, all ok (C 2,640 at 0 ulp, A 125, B 24, T 22). The model checks the 16 tests'
+  assertions at f64. A harness bug of mine (typed-pointer offsets scaled by the struct size) failed rows on the first
+  run; the library was right.
+- **Tests:** `tests/circuit.tcyr`, 66 assertions: circuit.rs's 16 and the integration Circuit round trip. circuit
+  joins the PORTED lists: surface parity 22 of 22, ledger 205 of 325 with every due test ported.
+- **Fuzz:** 428 reads of 50,000 inputs by the three circuit readers (every accepted circuit dropped again).
+- **Benches** (medians of three at load ~4.3, the `hpa_tick` control at 345–348 ns): `circuit_tick_4pop_5syn` 1,207 ns against Rust's 95.22 ns (12.7×), `circuit_tick_32pop_64syn_inplace` 3,120 ns against 166.16 ns (18.8×);
+  `pharmacology_tick_3drugs` now 4,067 ns (15.0×).
+- **Gates:** `scripts/gates.sh` exits 0 in 326 s: 85,805 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (372 of 374); surface parity circuit 22 of 22, the ledger 205 of 325 with every due test ported. An earlier run at load ~4 lost five unchanged suites' output under wine (the known truncation) and caught a bench helper that had displaced `main`'s doc comment; wine passed alone, and the final run passed whole.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -443,27 +466,27 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
-    `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr` and
-    `src/eeg.cyr` (their data generated); `src/owned.cyr` holds the owned types'
+    `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
+    `src/eeg.cyr` and `src/circuit.cyr` (their data generated); `src/owned.cyr` holds the owned types'
     memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 83,010 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 85,821 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
-  inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606): 82,994 ok and 16 accepted
-  (ADR 004) on three targets.
+  inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811): 85,805 ok and
+  16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
-  25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19; the smoke
-  suite 2.
-- **Rust test ledger:** 188 of 325 (289 unit, 36 integration). None is due unported.
+  25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
+  `tests/circuit.tcyr` 66; the smoke suite 2.
+- **Rust test ledger:** 205 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
-  part 4 states', the region states', DmnState's and the EEG types' codecs). **Benches:** 42 in
-  `tests/mastishk.bcyr`, five Rust twins.
+  part 4 states', the region states', DmnState's, the EEG types' and the circuit types' codecs). **Benches:** 44 in
+  `tests/mastishk.bcyr`, seven Rust twins.
 
 ## Dependencies
 
@@ -479,10 +502,11 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M4 part 4: `circuit.rs`, which completes M4 — populations and synapses as owned buffers (ADR 002 row 4), propagation
-through the 32-population stack buffer, sign-preserving Hebbian learning, the τ ≤ 0 guard, `InvalidCircuit` errors,
-with its 16 tests and Rust's two circuit benches as the M4 twins. Open: the `exp` cache, once a decision on when. Two
-of the twins are past 12× (`neurotransmitter_tick_all` 14.0×, `pharmacology_tick_3drugs` 16.3×), and three of
-`hpa_tick`'s four `exp` arguments recur at a fixed `dt`.
+M5a, spiking neurons and rules: `spiking.rs`'s neurons — Izhikevich (0.5 ms sub-steps with the single-step fast path
+and the non-finite `dt` no-op) and LIF (the exact solution, the refractory split) — and the plasticity rules
+`StdpRule` and `BcmRule`, the first part of `spiking.rs` (53 public items in all); M5b is the event-driven network
+(the spike heap, D9; the f64 clock, D13; P5's soak). Open, now with circuit's numbers: the `exp` cache. Three twins
+are past 12× — `neurotransmitter_tick_all` 14.0×, `pharmacology_tick_3drugs` 15.0×, and `circuit_tick_32pop_64syn_inplace`
+(18.7×), whose tick makes 32 correctly rounded `exp` calls of which 31 share one argument.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

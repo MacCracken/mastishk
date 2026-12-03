@@ -5748,11 +5748,380 @@ def eeg_data():
                       [("_MSK_EEG_BAND_NAMES", eeg_bands(), "Rust: EegBand's variants")])
 
 
+# ── circuit (M4 part 4) ──
+#
+# circuit.rs read as text: NeuralPopulation (new, tick and the crate-private tick_unchecked, activation), Synapse,
+# Circuit (new / Default, add_population, add_synapse with InvalidCircuit, tick, tick_with_gain, the private
+# propagate through its 32-population stack buffer, apply_hebbian), their serde and Debug. In binary64 (D1), `exp`
+# correctly rounded (MPFR), in the source's operation order. A population is [name, rate, resting_rate, tau,
+# excitatory]; a synapse [from, to, weight]; a circuit (populations, synapses).
+
+CI_POP = ["name", "rate", "resting_rate", "tau", "excitatory"]
+CI_SYN = ["from", "to", "weight"]
+CI_CIRCUIT = ["populations", "synapses"]
+U64 = 2 ** 64
+
+
+def ci_src():
+    return rs.module_src("circuit")
+
+
+@functools.lru_cache(maxsize=None)
+def ci_check():
+    """The three structs' fields and types as the model and src/circuit.cyr are written, with no serde attribute."""
+    src = ci_src()
+    want = {"NeuralPopulation": (CI_POP, ["String", "f32", "f32", "f32", "bool"]),
+            "Synapse": (CI_SYN, ["usize", "usize", "f32"]),
+            "Circuit": (CI_CIRCUIT, ["Vec<NeuralPopulation>", "Vec<Synapse>"])}
+    for ty, (names, types) in want.items():
+        body = rs.block(src, rf"pub struct {ty}\b[^{{;]*\{{")
+        got = re.findall(r"^\s*pub \w+: ([\w<>]+),", body, re.M)
+        cont, attrs = struct_serde("circuit", ty)
+        if rs.struct_names(src, ty) != names or got != types or cont or any(a for _, a in attrs):
+            raise SystemExit(f"gen: circuit.rs's {ty} changed: {got}")
+    if module_consts("circuit")["STACK_POPULATIONS"] != 32:
+        raise SystemExit("gen: STACK_POPULATIONS changed")
+    return True
+
+
+def pop_new(name, resting, tau, exc):
+    return [name, resting, resting, tau, 1 if exc else 0]
+
+
+def pop_tick_unchecked(p, inp, dt):
+    p = list(p)
+    target = rclamp(p[2] + inp, 0.0, 1.0)
+    alpha = 1.0 - hpa_exp(-dt / p[3]) if p[3] > 0.0 else 1.0
+    p[1] = rclamp(p[1] + (target - p[1]) * alpha, 0.0, 1.0)
+    return p
+
+
+def pop_tick(p, inp, dt):
+    err = validate_dt(dt)
+    return err if err else pop_tick_unchecked(p, inp, dt)
+
+
+def ci_reason(fr, to, n):
+    """InvalidCircuit's reason for add_synapse: usize indices in decimal (the port's i64 read unsigned)."""
+    return f"synapse {fr % U64}->{to % U64} out of bounds (population count: {n})"
+
+
+def ci_valid(k, n):
+    """`k < n` for a usize index: an i64 below 0 reads as one past 2^63."""
+    return 0 <= k < n
+
+
+def ci_propagate(pops, syns, gain, dt):
+    n = len(pops)
+    inputs = [0.0] * n
+    for fr, to, w in syns:
+        if ci_valid(fr, n) and ci_valid(to, n):
+            inputs[to] = inputs[to] + pops[fr][1] * w * gain
+    return [pop_tick_unchecked(p, x, dt) for p, x in zip(pops, inputs)]
+
+
+def ci_hebbian(pops, syns, lr):
+    out = []
+    n = len(pops)
+    for fr, to, w in syns:
+        if ci_valid(fr, n) and ci_valid(to, n):
+            pre, post = pops[fr], pops[to]
+            sign = 1.0 if (w > 0.0 or (w == 0.0 and pre[4])) else -1.0
+            w = sign * rclamp(abs(w) + lr * pre[1] * post[1], 0.0, 1.0)
+        out.append([fr, to, w])
+    return out
+
+
+def ci_pop_toks(p, named=True):
+    return ([g.s(p[0])] if named else []) + [f(p[1]), f(p[2]), f(p[3]), g.b(p[4])]
+
+
+def ci_state_toks(pops, syns, named=False):
+    toks = [g.v(len(pops))]
+    for p in pops:
+        toks += ci_pop_toks(p, named)
+    toks.append(g.v(len(syns)))
+    for fr, to, w in syns:
+        toks += [i(fr), i(to), f(w)]
+    return toks
+
+
+CI_OPS = {"pop": 1, "syn": 2, "tick": 3, "gain": 4, "hebb": 5, "raw": 6}
+
+
+def ci_run(ops):
+    """A circuit built and run from empty: ("pop", name, resting, tau, exc) add_population; ("syn", from, to, w)
+    add_synapse; ("tick", dt, n); ("gain", g, dt, n) tick_with_gain; ("hebb", lr, n) apply_hebbian; ("raw", from, to,
+    w) a synapse pushed by hand (Rust's public `synapses` field). Returns (input tokens, output tokens): each add's
+    result (the population's index; 0 or E:InvalidCircuit for a synapse), then the populations (without names) and
+    synapses; the first refused tick ends the row."""
+    ins, outs = [], []
+    pops, syns = [], []
+    for op in ops:
+        ins.append(i(CI_OPS[op[0]]))
+        if op[0] == "pop":
+            ins += [g.s(op[1]), f(op[2]), f(op[3]), g.b(op[4])]
+            outs.append(i(len(pops)))
+            pops.append(pop_new(*op[1:]))
+        elif op[0] in ("syn", "raw"):
+            ins += [i(op[1]), i(op[2]), f(op[3])]
+            if op[0] == "raw" or (ci_valid(op[1], len(pops)) and ci_valid(op[2], len(pops))):
+                syns.append([op[1], op[2], op[3]])
+                if op[0] == "syn":
+                    outs.append(i(0))
+            else:
+                outs.append(g.err("InvalidCircuit"))
+        elif op[0] == "hebb":
+            ins += [f(op[1]), i(op[2])]
+            for _ in range(op[2]):
+                syns = ci_hebbian(pops, syns, op[1])
+        else:
+            gain, dt, n = (1.0, op[1], op[2]) if op[0] == "tick" else (op[1], op[2], op[3])
+            ins += ([] if op[0] == "tick" else [f(gain)]) + [f(dt), i(n)]
+            for _ in range(n):
+                err = validate_dt(dt)
+                if err:
+                    return ins, outs + [g.err(err)]
+                pops = ci_propagate(pops, syns, gain, dt)
+    return ins, outs + ci_state_toks(pops, syns)
+
+
+def ci_pop_json(p):
+    return ("{" + f'"name":{json.dumps(p[0], ensure_ascii=False)},"rate":{rs.json_f64(p[1])},'
+            f'"resting_rate":{rs.json_f64(p[2])},"tau":{rs.json_f64(p[3])},'
+            f'"excitatory":{"true" if p[4] else "false"}' + "}")
+
+
+def ci_syn_json(s):
+    return "{" + f'"from":{s[0]},"to":{s[1]},"weight":{rs.json_f64(s[2])}' + "}"
+
+
+def ci_json(pops, syns):
+    return ('{"populations":[' + ",".join(ci_pop_json(p) for p in pops) + '],"synapses":['
+            + ",".join(ci_syn_json(s) for s in syns) + "]}")
+
+
+def ci_pop_value(p):
+    return ("struct", "NeuralPopulation", [("name", ("str", p[0])), ("rate", ("f64", p[1])),
+                                           ("resting_rate", ("f64", p[2])), ("tau", ("f64", p[3])),
+                                           ("excitatory", ("bool", p[4]))])
+
+
+def ci_syn_value(s):
+    return ("struct", "Synapse", [("from", ("int", s[0])), ("to", ("int", s[1])), ("weight", ("f64", s[2]))])
+
+
+def ci_value(pops, syns):
+    return ("struct", "Circuit", [("populations", ("list", [ci_pop_value(p) for p in pops])),
+                                  ("synapses", ("list", [ci_syn_value(s) for s in syns]))])
+
+
+USIZE_MAX_I64 = 2 ** 63 - 1
+
+
+def serde_pop(v):
+    out = serde_mixed(v, [("name", lambda x: serde_str(_req(x))), ("rate", lambda x: serde_f64(_req(x))),
+                          ("resting_rate", lambda x: serde_f64(_req(x))), ("tau", lambda x: serde_f64(_req(x))),
+                          ("excitatory", lambda x: serde_bool(_req(x)))])
+    return out
+
+
+def serde_syn(v):
+    return serde_mixed(v, [("from", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
+                           ("to", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
+                           ("weight", lambda x: serde_f64(_req(x)))])
+
+
+def _req(x):
+    if x is MISSING:
+        raise ValueError("missing field")
+    return x
+
+
+def serde_circuit(v):
+    def vec(x, rd):
+        if not isinstance(_req(x), list):
+            raise ValueError("not a sequence")
+        return [rd(e) for e in x]
+    return serde_mixed(v, [("populations", lambda x: vec(x, serde_pop)), ("synapses", lambda x: vec(x, serde_syn))])
+
+
+def ci_bench_4():
+    """Rust's bench_circuit_tick circuit: five populations (the bench's name says 4) and five synapses."""
+    return [("pop", "excitatory_1", 0.3, 0.1, True), ("pop", "inhibitory_1", 0.2, 0.2, False),
+            ("pop", "excitatory_2", 0.25, 0.15, True), ("pop", "excitatory_3", 0.35, 0.12, True),
+            ("pop", "inhibitory_2", 0.2, 0.25, False),
+            ("syn", 0, 1, 0.5), ("syn", 1, 0, -0.3), ("syn", 0, 3, 0.4), ("syn", 3, 4, 0.6), ("syn", 4, 1, -0.2)]
+
+
+def ci_bench_32():
+    ops = [("pop", f"p{k}", 0.3, 0.1, k % 4 != 0) for k in range(32)]
+    for k in range(32):
+        w = -0.3 if k % 4 == 0 else 0.2
+        ops += [("syn", k, (k + 1) % 32, w), ("syn", k, (k + 7) % 32, w)]
+    return ops
+
+
+def circuit_rows():
+    """circuit.rs (M4 part 4): NeuralPopulation's new, tick (class C: the `exp` by MPFR; τ ≤ 0 and NaN take the
+    instant path) and activation; Circuit's add_synapse refusals and their reason text; circuits built and run (class
+    T): every Rust test's, both Rust benches' circuits, the 40-population heap path, Hebbian runs, gains and
+    hand-built synapses; serde documents and Debug text for all three types."""
+    ci_check()
+    m = g.Module("circuit")
+    rng = Rng(0x63697231)  # "cir1"
+    names = ["test", "A", "", "inhibitory_2", "é中😀", 'q"\\\n\t\x01', "p31"]
+    for nm in names:
+        for rest, tau, exc in [(0.2, 0.5, True), (0.5, 0.0, False), (-0.5, -1.0, True), (NAN, INF, False)]:
+            m.row("circuit::NeuralPopulation::new", "A", [g.s(nm), f(rest), f(tau), g.b(exc)],
+                  ci_pop_toks(pop_new(nm, rest, tau, exc)))
+    pops = [pop_new("t", 0.2, 0.5, True), pop_new("t", 0.5, 0.1, False), pop_new("t", 0.2, 0.0, True),
+            pop_new("t", 0.2, -0.5, True), pop_new("t", 0.2, NAN, True), pop_new("t", 0.2, INF, True),
+            pop_new("t", 0.2, SUB, True), ["t", 0.9, 0.1, 0.3, 1], ["t", NAN, 0.3, 0.1, 0], ["t", 0.0, 1.0, 2.0, 1],
+            ["t", -0.0, -0.0, 0.1, 0], ["t", 0.5, 0.5, 1e-300, 1]]
+    pops += [["t", rng.unit(), rng.unit(), rng.log_uniform(-2, 1), rng.int(0, 1)] for _ in range(12)]
+    inputs = [0.0, -0.0, 0.5, 0.3, -0.4, 1.5, -2.0, NAN, INF, -INF]
+    dts = [0.0, -0.0, 0.016, 0.5, 1.0, 60.0, 1e30, SUB, -1.0, NAN, INF]
+    for p in pops:
+        for x in inputs:
+            for dt in dts:
+                out = pop_tick(p, x, dt)
+                m.row("circuit::NeuralPopulation::tick", "C", ci_pop_toks(p, False) + [f(x), f(dt)],
+                      [g.err(out)] if isinstance(out, str) else ci_pop_toks(out, False))
+        m.row("circuit::NeuralPopulation::activation", "B", ci_pop_toks(p, False), [f(p[1] - p[2])])
+    for fr, to, n in [(0, 99, 1), (99, 0, 1), (5, 5, 5), (0, 0, 0), (12345678901, 3, 7), (2 ** 63 - 1, 0, 2)]:
+        m.row("circuit::Circuit::add_synapse_reason", "A", [i(fr), i(to), i(n)], [g.s(ci_reason(fr, to, n))])
+    # Circuits built and run (class T).
+    ab = [("pop", "A", 0.5, 0.1, True), ("pop", "B", 0.1, 0.1, True), ("syn", 0, 1, 0.5)]
+    ei = [("pop", "E", 0.8, 0.1, True), ("pop", "I", 0.8, 0.1, False), ("syn", 0, 1, 0.2), ("syn", 1, 0, -0.2)]
+    big = [("pop", f"p{k}", 0.2, 0.5, True) for k in range(40)] + [("syn", 0, 39, 0.5)]
+    scenarios = [
+        ab + [("tick", 0.5, 1)],
+        [("pop", "A", 0.8, 0.1, True), ("pop", "B", 0.5, 0.1, False), ("syn", 0, 1, -0.5), ("tick", 0.5, 1)],
+        [("tick", 1.0, 1)],
+        [("pop", "A", 0.5, 0.1, True), ("tick", -0.5, 1)],
+        [("pop", "A", 0.5, 0.1, True), ("syn", 0, 99, 0.5), ("syn", 99, 0, 0.5), ("syn", -1, 0, 0.5)],
+        ab + [("gain", 2.0, 0.5, 1)],
+        ab + [("gain", 1.0, 0.5, 1)],
+        ei + [("hebb", 0.05, 100)],
+        [("pop", "I", 0.5, 0.1, False), ("pop", "E", 0.5, 0.1, True), ("syn", 0, 1, 0.0), ("hebb", 0.1, 1)],
+        big + [("tick", 1.0, 1)],
+        [("pop", "A", 0.5, 0.1, True), ("raw", 0, 7, 0.5), ("raw", -3, 0, 0.5), ("tick", 1.0, 1), ("hebb", 0.1, 1)],
+        [("gain", 1.0, -1.0, 1)],
+        ci_bench_4() + [("tick", 0.016, 1)],
+        ci_bench_4() + [("tick", 0.016, 3750)],
+        ci_bench_32() + [("tick", 0.016, 1)],
+        ci_bench_32() + [("tick", 0.016, 3750)],
+        ci_bench_32() + [("tick", 1.0, 30), ("hebb", 0.01, 10), ("tick", 1.0, 30)],
+        [("pop", f"p{k}", 0.3, 0.1, k % 2 == 0) for k in range(33)]
+        + [("syn", k, (k + 1) % 33, 0.3 if k % 2 == 0 else -0.3) for k in range(33)] + [("tick", 0.1, 50)],
+        ab + [("gain", 0.0, 0.5, 1), ("gain", -1.0, 0.5, 1), ("gain", NAN, 0.5, 1), ("gain", INF, 0.5, 1)],
+        ab + [("syn", 1, 1, 1.0), ("syn", 0, 0, -1.0), ("tick", 0.1, 100), ("hebb", 0.5, 3), ("tick", 60.0, 2)],
+        [("pop", "Z", 0.3, 0.0, True), ("pop", "N", 0.3, NAN, False), ("pop", "M", 0.3, -1.0, True),
+         ("syn", 0, 1, 0.7), ("syn", 1, 2, -0.7), ("syn", 2, 0, 0.0), ("tick", 0.0, 1), ("tick", 0.2, 5),
+         ("hebb", 2.0, 1), ("hebb", -0.5, 2)],
+        ab + [("syn", 0, 1, NAN), ("syn", 1, 0, -0.0), ("hebb", 0.1, 2), ("tick", 0.5, 2), ("tick", INF, 1)],
+    ]
+    built = []
+    for ops in scenarios:
+        ins, outs = ci_run(ops)
+        m.row("circuit::Circuit::run", "T", ins, outs)
+    # serde and Debug: each type's documents written and read.
+    sample_pops = [pop_new(nm, 0.3, 0.1, k % 2 == 0) for k, nm in enumerate(names)] + [pops[7], pops[8], pops[10]]
+    for p in sample_pops:
+        m.row("circuit::NeuralPopulation::to_json", "A", ci_pop_toks(p), [g.s(ci_pop_json(p))])
+        v = ci_pop_value(p)
+        m.row("circuit::NeuralPopulation::debug", "A", ci_pop_toks(p),
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    sample_syns = [[0, 1, 0.5], [1, 0, -0.3], [0, 0, 0.0], [7, 99, -0.0], [2 ** 40, 3, NAN], [2 ** 63 - 1, 0, 1e-7]]
+    for s in sample_syns:
+        m.row("circuit::Synapse::to_json", "A", [i(s[0]), i(s[1]), f(s[2])], [g.s(ci_syn_json(s))])
+        v = ci_syn_value(s)
+        m.row("circuit::Synapse::debug", "A", [i(s[0]), i(s[1]), f(s[2])],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    circuits = [([], []), ([pop_new("excitatory", 0.3, 0.1, True), pop_new("inhibitory", 0.2, 0.2, False)],
+                           [[0, 1, 0.5], [1, 0, -0.3]]),
+                ([pop_new("A", 0.5, 0.1, True)], []), (sample_pops[:4], sample_syns[:4])]
+    for pops_c, syns_c in circuits:
+        toks = ci_state_toks(pops_c, syns_c, True)
+        m.row("circuit::Circuit::to_json", "A", toks, [g.s(ci_json(pops_c, syns_c))])
+        v = ci_value(pops_c, syns_c)
+        m.row("circuit::Circuit::debug", "A", toks, [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in ci_pop_docs(sample_pops):
+        try:
+            outs = ci_pop_toks(serde_pop(py_json(doc)))
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("circuit::NeuralPopulation::from_json", "A", [g.sb(doc)], outs)
+    for doc in ci_syn_docs():
+        try:
+            s = serde_syn(py_json(doc))
+            outs = [i(s[0]), i(s[1]), f(s[2])]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("circuit::Synapse::from_json", "A", [g.sb(doc)], outs)
+    for doc in ci_docs(circuits):
+        try:
+            pc, sc = serde_circuit(py_json(doc))
+            outs = ci_state_toks(pc, sc, True)
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("circuit::Circuit::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def ci_pop_docs(sample):
+    docs = [ci_pop_json(p).encode() for p in sample[:5]]
+    full = ci_pop_json(pop_new("A", 0.5, 0.1, True))
+    for old, new in [('"name":"A"', '"name":"\\u0041\\u00e9"'), ('"name":"A"', '"name":"\\ud800"'),
+                     ('"name":"A"', '"name":7'), ('"name":"A"', '"name":null'), ('"excitatory":true', '"excitatory":1'),
+                     ('"excitatory":true', '"excitatory":"true"'), ('"rate":0.5', '"rate":0.50000006'),
+                     ('"rate":0.5,', ''), ('"tau":0.1', '"tau":1e400'), ('"name":"A"', '"name":"A","name":"B"'),
+                     ('"name":"A"', '"name":"A","extra":[{"y":1}]')]:
+        assert old in full, old
+        docs.append(full.replace(old, new, 1).encode())
+    docs += [b'["A",0.5,0.5,0.1,true]', b'["A",0.5,0.5,0.1]', b'["A",0.5,0.5,0.1,true,1]', b"{}", b"null",
+             b'{"name":"a\x01b","rate":0.5,"resting_rate":0.5,"tau":0.1,"excitatory":false}']
+    return docs
+
+
+def ci_syn_docs():
+    return [b'{"from":0,"to":1,"weight":0.5}', b'{"from":3,"to":2,"weight":-0.30000001}', b"[0,1,0.5]", b"[0,1]",
+            b'{"from":-1,"to":1,"weight":0.5}', b'{"from":1.0,"to":1,"weight":0.5}', b'{"from":0,"weight":0.5}',
+            b'{"from":9223372036854775807,"to":0,"weight":0.5}', b'{"from":0,"to":"1","weight":0.5}',
+            b'{"from":0,"to":1,"weight":null}', b'{"to":1,"from":0,"weight":1e-7,"x":null}', b"{}", b"[]"]
+
+
+def ci_docs(circuits):
+    docs = [ci_json(p, s).encode() for p, s in circuits]
+    docs += [b'{"populations":[],"synapses":[]}', b'{"populations":[]}', b'{"synapses":[]}', b"[[],[]]", b"[[]]",
+             b'{"populations":null,"synapses":[]}', b'{"populations":[{}],"synapses":[]}',
+             b'{"populations":[["A",0.5,0.5,0.1,true]],"synapses":[[0,0,0.25]]}',
+             b'{"populations":[],"synapses":[{"from":5,"to":6,"weight":1.0}]}',
+             b'{"synapses":[],"populations":[],"populations":[]}', b"null", b"{}"]
+    return docs
+
+
+def circuit_data():
+    """src/circuit_data.cyr: the three structs' field names."""
+    ci_check()
+    out = ["# mastishk — circuit data: NeuralPopulation's, Synapse's and Circuit's field names", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Each name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
+           "# little-endian words. tests/golden/circuit.tsv pins every name.", ""]
+    out += cyr_names("_MSK_NEURAL_POPULATION_FIELDS", CI_POP, "Rust: circuit::NeuralPopulation's fields")
+    out += cyr_names("_MSK_SYNAPSE_FIELDS", CI_SYN, "Rust: circuit::Synapse's fields")
+    out += cyr_names("_MSK_CIRCUIT_FIELDS", CI_CIRCUIT, "Rust: circuit::Circuit's fields")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
            ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
-           ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows)]
+           ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows),
+           ("circuit", circuit_rows)]
 
 
 def outputs():
@@ -5774,6 +6143,7 @@ def outputs():
     out["src/regions_data.cyr"] = regions_data()
     out["src/dmn_data.cyr"] = dmn_data()
     out["src/eeg_data.cyr"] = eeg_data()
+    out["src/circuit_data.cyr"] = circuit_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

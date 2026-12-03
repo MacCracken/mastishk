@@ -1,0 +1,815 @@
+# circuit.cyr — neural circuit primitives: excitatory and inhibitory populations and their firing rates (Rust 1.3.0's
+# `circuit.rs`, M4 part 4).
+#
+# Rate-model neural populations with synaptic propagation: mean-field models at behavioural timescales, not a spiking
+# simulator (src/spiking.cyr is, at M5).
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). A
+# population owns its name and a circuit its two vectors (D8, ADR 002 row 4: src/owned.cyr's buffers, on the
+# allocator recorded as `owner`); `_drop` frees them and `_clone` deep-copies them. Rust's `usize` indices are i64
+# words read unsigned: a negative one is out of range, as an index past 2^63 would be. Rust's tick builds its input
+# buffer on the stack up to 32 populations and on the heap past that, every tick; here a larger circuit keeps a scratch
+# buffer that grows only when its population count does, so a steady tick allocates nothing (ADR 002 row 18). The
+# field names come from src/circuit_data.cyr, generated from the source.
+
+# ── the population ──
+
+# A neural population's activity: its label (a UTF-8 name, owned: `name` points to `name_len` bytes, NUL-terminated),
+# its firing rate (0.0 silent … 1.0 maximal), its resting rate, the time constant of rate changes (seconds), whether it
+# is excitatory (1) or inhibitory (0), and the allocator its name came from.
+struct MskNeuralPopulation {
+    name: i64;
+    name_len: i64;
+    rate: f64;
+    resting_rate: f64;
+    tau: f64;
+    excitatory: i64;
+    owner: i64;
+}
+
+# The bytes of one population (a circuit's buffer stride).
+const _MSK_NP_SIZE = 56;
+
+#assert _MSK_NP_SIZE == sizeof(MskNeuralPopulation), "MskNeuralPopulation: seven words";
+
+# Fills *out with a population named by the `name_len` bytes at `name` (copied), at its resting rate, its name on
+# allocator `owner`: Ok(0), Err(MSK_ERR_INVALID_CIRCUIT) for a name that is not UTF-8 (a Rust String is), or
+# Err(MSK_ERR_OUT_OF_MEMORY). *out is untouched on an error. Mirrors `NeuralPopulation::new`.
+#must_use
+fn msk_neural_population_new_a(owner, out: *MskNeuralPopulation, name, name_len, resting_rate: f64, tau: f64,
+  excitatory): Result {
+    if (name_len < 0 || _msk_utf8_valid(name, name_len) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, "the population name is not UTF-8", 32));
+    }
+    var copy = _msk_bytes_dup(owner, name, name_len);
+    if (copy == 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    out.name = copy;
+    out.name_len = name_len;
+    out.rate = resting_rate;
+    out.resting_rate = resting_rate;
+    out.tau = tau;
+    var ex = 0;
+    if (excitatory != 0) { ex = 1; }
+    out.excitatory = ex;
+    out.owner = owner;
+    return Ok(0);
+}
+
+# msk_neural_population_new_a on the freelist (msk_freelist_alloc).
+#must_use
+fn msk_neural_population_new(out: *MskNeuralPopulation, name, name_len, resting_rate: f64, tau: f64,
+  excitatory): Result {
+    return msk_neural_population_new_a(msk_freelist_alloc(), out, name, name_len, resting_rate, tau, excitatory);
+}
+
+# Frees the population's name and empties it; a second drop does nothing.
+fn msk_neural_population_drop(p: *MskNeuralPopulation) {
+    if (p.owner != 0 && p.name != 0) { free_via(p.owner, p.name); }
+    _msk_zero(p, _MSK_NP_SIZE);
+    return 0;
+}
+
+# Fills *dst with a copy of the population at `src`, its name copied on src's allocator: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped. Mirrors the derived `Clone`.
+#must_use
+fn msk_neural_population_clone(dst: *MskNeuralPopulation, src: *MskNeuralPopulation): Result {
+    var owner = src.owner;
+    if (owner == 0) { owner = msk_freelist_alloc(); }
+    var copy = _msk_bytes_dup(owner, src.name, src.name_len);
+    if (copy == 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_copy(dst, src, _MSK_NP_SIZE);
+    dst.name = copy;
+    dst.owner = owner;
+    return Ok(0);
+}
+
+# Advances the population by dt seconds under `input` without checking dt: the rate moves toward clamp(resting +
+# input, 0, 1) by 1 − exp(−dt / τ), or all the way when τ is not above 0 (τ ≤ 0 or NaN: an instant follower, which also
+# avoids 0 / 0 at dt = 0), then is clamped to 0–1. Mirrors the crate-private `NeuralPopulation::tick_unchecked`.
+fn _msk_neural_population_tick_unchecked(p: *MskNeuralPopulation, input: f64, dt: f64) {
+    var t0: f64 = p.resting_rate + input;
+    var target: f64 = _msk_clamp(t0, 0.0, 1.0);
+    var tau: f64 = p.tau;
+    var alpha: f64 = 1.0;
+    if (tau > 0.0) {
+        var nd: f64 = -dt;
+        var q: f64 = nd / tau;
+        var e: f64 = _msk_km_cr_exp(q);
+        var a1: f64 = 1.0 - e;
+        alpha = a1;
+    }
+    var gap: f64 = target - p.rate;
+    var step: f64 = gap * alpha;
+    var r0: f64 = p.rate + step;
+    var r: f64 = _msk_clamp(r0, 0.0, 1.0);
+    p.rate = r;
+    return 0;
+}
+
+# Applies `input` drive and the decay toward the resting rate over dt seconds (the unchecked step, after the check).
+# Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the population unchanged.
+# Mirrors `NeuralPopulation::tick`.
+#must_use
+fn msk_neural_population_tick(p: *MskNeuralPopulation, input: f64, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    _msk_neural_population_tick_unchecked(p, input, dt);
+    return Ok(0);
+}
+
+# How far the rate is from the resting rate: rate − resting rate. Mirrors `NeuralPopulation::activation`.
+#must_use
+#pure
+fn msk_neural_population_activation(p: *MskNeuralPopulation): f64 {
+    var r: f64 = p.rate - p.resting_rate;
+    return r;
+}
+
+# ── the synapse ──
+
+# A synaptic connection: the source and target population indices (Rust's usize) and the weight (−1.0 to 1.0,
+# negative inhibitory).
+struct MskSynapse {
+    from: i64;
+    to: i64;
+    weight: f64;
+}
+
+#assert sizeof(MskSynapse) == 24, "MskSynapse: two indices and a weight";
+
+# ── the circuit ──
+
+# A circuit of connected populations: its populations and synapses (two growable buffers: pointer, length, capacity),
+# the input scratch of a circuit past 32 populations (serde-skipped; see the header), and the allocator they came from.
+# `n_populations` and `n_synapses` are the vectors' lengths; msk_circuit_population(c, k) and msk_circuit_synapse(c, k)
+# give their elements (Rust's public fields).
+struct MskCircuit {
+    populations: i64;
+    n_populations: i64;
+    cap_populations: i64;
+    synapses: i64;
+    n_synapses: i64;
+    cap_synapses: i64;
+    scratch: i64;
+    n_scratch: i64;
+    cap_scratch: i64;
+    owner: i64;
+}
+
+# Byte offsets of the circuit's three buffers (pointer, length, capacity), for src/owned.cyr's helpers.
+const _MSK_CI_POPS = 0;
+const _MSK_CI_SYNS = 24;
+const _MSK_CI_SCRATCH = 48;
+const _MSK_CI_SIZE = 80;
+
+#assert _MSK_CI_SIZE == sizeof(MskCircuit), "MskCircuit: three buffers and the owner";
+
+# Fills *out with an empty circuit whose buffers will come from allocator `owner`. Mirrors `Circuit::new`.
+fn msk_circuit_new_a(owner, out: *MskCircuit) {
+    _msk_zero(out, _MSK_CI_SIZE);
+    out.owner = owner;
+    return 0;
+}
+
+# msk_circuit_new_a on the freelist (msk_freelist_alloc). Mirrors `Circuit::new`.
+fn msk_circuit_new(out: *MskCircuit) {
+    msk_circuit_new_a(msk_freelist_alloc(), out);
+    return 0;
+}
+
+# Fills *out with Rust's Circuit::default(): an empty circuit on the freelist.
+fn msk_circuit_default(out: *MskCircuit) {
+    msk_circuit_new(out);
+    return 0;
+}
+
+# The circuit's population `k` (a pointer into its buffer, valid until the next population is added), or 0 out of
+# range.
+#must_use
+#pure
+fn msk_circuit_population(c: *MskCircuit, k): *MskNeuralPopulation {
+    if (k < 0 || k >= c.n_populations) { return 0; }
+    return c.populations + _MSK_NP_SIZE * k;
+}
+
+# The circuit's synapse `k` (a pointer into its buffer, valid until the next synapse is added), or 0 out of range.
+#must_use
+#pure
+fn msk_circuit_synapse(c: *MskCircuit, k): *MskSynapse {
+    if (k < 0 || k >= c.n_synapses) { return 0; }
+    return c.synapses + 24 * k;
+}
+
+# Frees the circuit's populations' names and its buffers, and empties it; a second drop does nothing.
+fn msk_circuit_drop(c: *MskCircuit) {
+    var w = c;
+    var k = 0;
+    while (k < c.n_populations) {
+        msk_neural_population_drop(c.populations + _MSK_NP_SIZE * k);
+        k = k + 1;
+    }
+    var owner = c.owner;
+    if (owner != 0) {
+        _msk_buf_free(owner, w + _MSK_CI_POPS);
+        _msk_buf_free(owner, w + _MSK_CI_SYNS);
+        _msk_buf_free(owner, w + _MSK_CI_SCRATCH);
+    }
+    _msk_zero(c, _MSK_CI_SIZE);
+    return 0;
+}
+
+# Appends the population at `pop` to the circuit's buffer, taking over its name (the source is emptied): 0, or -1
+# with both unchanged.
+fn _msk_circuit_take_population(c: *MskCircuit, pop: *MskNeuralPopulation): i64 {
+    var w = c;
+    if (_msk_buf_push(c.owner, w + _MSK_CI_POPS, pop, _MSK_NP_SIZE) != 0) { return 0 - 1; }
+    _msk_zero(pop, _MSK_NP_SIZE);
+    return 0;
+}
+
+# Appends the synapse (from, to, weight) to the circuit's buffer, unchecked: 0, or -1 with it unchanged.
+fn _msk_circuit_push_synapse_raw(c: *MskCircuit, from, to, weight: f64): i64 {
+    var w = c;
+    var s[24];
+    store64(&s, from);
+    store64(&s + 8, to);
+    store64(&s + 16, weight);
+    return _msk_buf_push(c.owner, w + _MSK_CI_SYNS, &s, 24);
+}
+
+# add_population's DEBUG event, built in its own frame.
+fn _msk_circuit_ev_population(pop: *MskNeuralPopulation, idx) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::circuit", "population added");
+    _msk_ev_s(e, "name", pop.name, pop.name_len);
+    _msk_ev_i(e, "idx", idx);
+    _msk_ev_b(e, "excitatory", pop.excitatory);
+    _msk_debug(e);
+    return 0;
+}
+
+# Adds the population at `pop` to the circuit, which takes it over as Rust's move does (*pop is emptied): Ok(its
+# index), or Err(MSK_ERR_OUT_OF_MEMORY) with *pop and the circuit unchanged. Mirrors `Circuit::add_population`, and its
+# DEBUG event.
+#must_use
+fn msk_circuit_add_population(c: *MskCircuit, pop: *MskNeuralPopulation): Result {
+    var idx = c.n_populations;
+    if (_msk_debug_on() == 1) { _msk_circuit_ev_population(pop, idx); }
+    if (_msk_circuit_take_population(c, pop) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(idx);
+}
+
+# Appends InvalidCircuit's reason for a synapse from → to in a circuit of `n` populations, on allocator `a`:
+# "synapse {from}->{to} out of bounds (population count: {n})", the indices read unsigned. 0, or -1.
+fn _msk_circuit_synapse_reason(a, sb, from, to, n): i64 {
+    if (_msk_jw_reserve(a, sb, 8) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, "synapse ");
+    var e = _msk_jw_u64(a, sb, from);
+    if (e != 0 || _msk_jw_reserve(a, sb, 2) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, "->");
+    e = _msk_jw_u64(a, sb, to);
+    if (e != 0 || _msk_jw_reserve(a, sb, 34) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, " out of bounds (population count: ");
+    e = _msk_jw_u64(a, sb, n);
+    if (e != 0 || _msk_jw_reserve(a, sb, 1) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, ")");
+    return 0;
+}
+
+# add_synapse's DEBUG event, built in its own frame.
+fn _msk_circuit_ev_synapse(from, to, weight: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::circuit", "synapse added");
+    _msk_ev_i(e, "from", from);
+    _msk_ev_i(e, "to", to);
+    _msk_ev_f(e, "weight", weight);
+    _msk_debug(e);
+    return 0;
+}
+
+# Adds a synapse from population `from` to population `to`: Ok(0); Err(MSK_ERR_INVALID_CIRCUIT) when either index is
+# out of bounds (its reason, "synapse 0->99 out of bounds (population count: 1)", goes to the failure's DEBUG event);
+# or Err(MSK_ERR_OUT_OF_MEMORY). The circuit is unchanged on an error. Mirrors `Circuit::add_synapse`, and its DEBUG
+# event.
+#must_use
+fn msk_circuit_add_synapse(c: *MskCircuit, from, to, weight: f64): Result {
+    var n = c.n_populations;
+    if (from < 0 || from >= n || to < 0 || to >= n) {
+        var hd[24];
+        var b[160];
+        var sb = _msk_sb_on(&hd, &b, 160);
+        _msk_circuit_synapse_reason(default_alloc(), sb, from, to, n);
+        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8)));
+    }
+    if (_msk_debug_on() == 1) { _msk_circuit_ev_synapse(from, to, weight); }
+    if (_msk_circuit_push_synapse_raw(c, from, to, weight) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends the synapse (from, to, weight) unchecked, as Rust's public `synapses` vector takes a hand-built Synapse:
+# Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY). Ticks and Hebbian learning skip a synapse whose index is out of range.
+#must_use
+fn msk_circuit_push_synapse(c: *MskCircuit, from, to, weight: f64): Result {
+    if (_msk_circuit_push_synapse_raw(c, from, to, weight) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Accumulates the gain-scaled synaptic input of each population into the `n` f64 words at `inputs` (zeroed here),
+# from the rates before the step, then advances each population: inputs[to] += rate[from] · weight · gain, in synapse
+# order, for every synapse with both indices in range. Mirrors the private `Circuit::propagate_into`.
+fn _msk_circuit_propagate_into(c: *MskCircuit, inputs, n, gain: f64, dt: f64) {
+    var z: f64 = 0.0;
+    var k = 0;
+    while (k < n) {
+        store64(inputs + 8 * k, z);
+        k = k + 1;
+    }
+    var j = 0;
+    while (j < c.n_synapses) {
+        var s = c.synapses + 24 * j;
+        var from = load64(s);
+        var to = load64(s + 8);
+        if (from >= 0 && from < n && to >= 0 && to < n) {
+            var src = c.populations + _MSK_NP_SIZE * from;
+            var rate: f64 = load64(src + 16);
+            var w: f64 = load64(s + 16);
+            var rw: f64 = rate * w;
+            var x: f64 = rw * gain;
+            var cur: f64 = load64(inputs + 8 * to);
+            var sum: f64 = cur + x;
+            store64(inputs + 8 * to, sum);
+        }
+        j = j + 1;
+    }
+    var q = 0;
+    while (q < n) {
+        var inp: f64 = load64(inputs + 8 * q);
+        _msk_neural_population_tick_unchecked(c.populations + _MSK_NP_SIZE * q, inp, dt);
+        q = q + 1;
+    }
+    return 0;
+}
+
+# Accumulates the inputs and advances the populations (gain 1.0 for `tick`): up to 32 populations through a stack
+# buffer, past that through the circuit's scratch, which is grown here only when the population count has grown since
+# (ADR 002 row 18). Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with the circuit unchanged when that growth is refused.
+# Mirrors the private `Circuit::propagate`.
+#must_use
+fn _msk_circuit_propagate(c: *MskCircuit, gain: f64, dt: f64): Result {
+    var n = c.n_populations;
+    if (n <= _MSK_CIRCUIT_STACK_POPULATIONS) {
+        var inputs[256];
+        _msk_circuit_propagate_into(c, &inputs, n, gain, dt);
+        return Ok(0);
+    }
+    var w = c;
+    if (c.cap_scratch < n && _msk_buf_reserve(c.owner, w + _MSK_CI_SCRATCH, n, 8) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    _msk_circuit_propagate_into(c, c.scratch, n, gain, dt);
+    return Ok(0);
+}
+
+# The ticks' TRACE event (gain shown when `with_gain` is 1), built in its own frame.
+fn _msk_circuit_ev_tick(c: *MskCircuit, dt: f64, gain: f64, with_gain) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var msg = "ticking circuit";
+    if (with_gain == 1) { msg = "ticking circuit with gain"; }
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::circuit", msg);
+    _msk_ev_f(e, "dt", dt);
+    if (with_gain == 1) { _msk_ev_f(e, "gain", gain); }
+    _msk_ev_i(e, "populations", c.n_populations);
+    _msk_ev_i(e, "synapses", c.n_synapses);
+    _msk_trace(e);
+    return 0;
+}
+
+# Ticks the circuit by dt seconds: the inputs from every synapse, then every population's step. Ok(0), or
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the circuit unchanged (or
+# Err(MSK_ERR_OUT_OF_MEMORY), above). Mirrors `Circuit::tick`, and its TRACE event.
+#must_use
+fn msk_circuit_tick(c: *MskCircuit, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var one: f64 = 1.0;
+    if (_msk_trace_on() == 1) { _msk_circuit_ev_tick(c, dt, one, 0); }
+    return _msk_circuit_propagate(c, one, dt);
+}
+
+# Ticks the circuit by dt seconds with a global neuromodulatory gain on every synaptic input, for this tick only (the
+# stored weights are unchanged); the same as msk_circuit_tick at gain 1.0. Ok(0), or the errors of msk_circuit_tick.
+# Mirrors `Circuit::tick_with_gain`, and its TRACE event.
+#must_use
+fn msk_circuit_tick_with_gain(c: *MskCircuit, gain: f64, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    if (_msk_trace_on() == 1) { _msk_circuit_ev_tick(c, dt, gain, 1); }
+    return _msk_circuit_propagate(c, gain, dt);
+}
+
+# Applies Hebbian learning: each synapse whose two populations exist strengthens with their coactivity, its magnitude
+# growing by learning_rate · pre rate · post rate (clamped to 0–1) with its sign kept (Dale's principle: an
+# inhibitory synapse grows more inhibitory); a zero weight takes its source population's sign (+ for excitatory,
+# − else, as does a NaN weight). The rule only potentiates. Mirrors `Circuit::apply_hebbian`, and its TRACE event.
+fn msk_circuit_apply_hebbian(c: *MskCircuit, learning_rate: f64) {
+    var n = c.n_populations;
+    var j = 0;
+    while (j < c.n_synapses) {
+        var s = c.synapses + 24 * j;
+        var from = load64(s);
+        var to = load64(s + 8);
+        if (from >= 0 && from < n && to >= 0 && to < n) {
+            var pre = c.populations + _MSK_NP_SIZE * from;
+            var post = c.populations + _MSK_NP_SIZE * to;
+            var w: f64 = load64(s + 16);
+            var sign: f64 = -1.0;
+            if (w > 0.0 || (w == 0.0 && load64(pre + 40) != 0)) { sign = 1.0; }
+            var aw: f64 = f64_abs(w);
+            var pr: f64 = load64(pre + 16);
+            var po: f64 = load64(post + 16);
+            var l1: f64 = learning_rate * pr;
+            var l2: f64 = l1 * po;
+            var m0: f64 = aw + l2;
+            var mag: f64 = _msk_clamp(m0, 0.0, 1.0);
+            var nw: f64 = sign * mag;
+            store64(s + 16, nw);
+        }
+        j = j + 1;
+    }
+    if (_msk_trace_on() == 1) {
+        _msk_trace_f1("mastishk::circuit", "Hebbian learning applied", "learning_rate", learning_rate);
+    }
+    return 0;
+}
+
+# Fills *dst with a deep copy of the circuit at `src` (each population's name, both vectors), on src's allocator:
+# Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. The input scratch is not copied (the copy grows its own on
+# its first large tick). *dst is overwritten, not dropped. Mirrors the derived `Clone`.
+#must_use
+fn msk_circuit_clone(dst: *MskCircuit, src: *MskCircuit): Result {
+    var tmp[80];
+    var owner = src.owner;
+    if (owner == 0) { owner = msk_freelist_alloc(); }
+    msk_circuit_new_a(owner, &tmp);
+    var tw = &tmp;
+    var n = src.n_populations;
+    if (n > 0 && _msk_buf_reserve(owner, tw + _MSK_CI_POPS, n, _MSK_NP_SIZE) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    var k = 0;
+    while (k < n) {
+        var d = load64(tw + _MSK_CI_POPS) + _MSK_NP_SIZE * k;
+        var t, v = msk_neural_population_clone(d, src.populations + _MSK_NP_SIZE * k);
+        if (is_err_result(t) == 1) {
+            msk_circuit_drop(&tmp);
+            return Err(MSK_ERR_OUT_OF_MEMORY);
+        }
+        store64(tw + _MSK_CI_POPS + 8, k + 1);
+        k = k + 1;
+    }
+    var sw = src;
+    if (_msk_buf_clone(owner, tw + _MSK_CI_SYNS, sw + _MSK_CI_SYNS, 24) != 0) {
+        msk_circuit_drop(&tmp);
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    _msk_copy(dst, &tmp, _MSK_CI_SIZE);
+    return Ok(0);
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends the population at `p` as serde_json writes a NeuralPopulation: 0, or -1.
+fn _msk_neural_population_write(a, sb, p: *MskNeuralPopulation): i64 {
+    var w = p;
+    var name = &_MSK_NEURAL_POPULATION_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_str(a, sb, p.name, p.name_len);
+    var k = 2;
+    while (k < 5) {
+        name = name + strlen(name) + 1;
+        e = e | _msk_jw_key(a, sb, name, 0);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_jw_f64(a, sb, x);
+        k = k + 1;
+    }
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_bool(a, sb, p.excitatory);
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends NeuralPopulation `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_neural_population_to_json_a(a, sb, p: *MskNeuralPopulation): Result {
+    if (_msk_neural_population_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_neural_population_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_neural_population_to_json(sb, p: *MskNeuralPopulation): Result {
+    return msk_neural_population_to_json_a(default_alloc(), sb, p);
+}
+
+# Appends the synapse at `s` as serde_json writes a Synapse: 0, or -1.
+fn _msk_synapse_write(a, sb, s): i64 {
+    var name = &_MSK_SYNAPSE_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_u64(a, sb, load64(s));
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_u64(a, sb, load64(s + 8));
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    var x: f64 = load64(s + 16);
+    e = e | _msk_jw_f64(a, sb, x);
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends Synapse `s` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_synapse_to_json_a(a, sb, s: *MskSynapse): Result {
+    if (_msk_synapse_write(a, sb, s) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_synapse_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_synapse_to_json(sb, s: *MskSynapse): Result {
+    return msk_synapse_to_json_a(default_alloc(), sb, s);
+}
+
+# Appends Circuit `c` as serde_json writes it (its populations, then its synapses; the scratch is not part of it), on
+# allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_circuit_to_json_a(a, sb, c: *MskCircuit): Result {
+    var name = &_MSK_CIRCUIT_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_byte(a, sb, 91);
+    var k = 0;
+    while (k < c.n_populations) {
+        if (k > 0) { e = e | _msk_jw_byte(a, sb, 44); }
+        e = e | _msk_neural_population_write(a, sb, c.populations + _MSK_NP_SIZE * k);
+        k = k + 1;
+    }
+    e = e | _msk_jw_byte(a, sb, 93);
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_byte(a, sb, 91);
+    k = 0;
+    while (k < c.n_synapses) {
+        if (k > 0) { e = e | _msk_jw_byte(a, sb, 44); }
+        e = e | _msk_synapse_write(a, sb, c.synapses + 24 * k);
+        k = k + 1;
+    }
+    e = e | _msk_jw_byte(a, sb, 93);
+    e = e | _msk_jw_byte(a, sb, 125);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_circuit_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_circuit_to_json(sb, c: *MskCircuit): Result {
+    return msk_circuit_to_json_a(default_alloc(), sb, c);
+}
+
+# The NeuralPopulation at node `v` by serde's derive rules (every field required; by name, or the 5-entry sequence
+# form) into the 56 bytes at `w`, its name copied onto allocator `owner`: 1, 0 for a refusal, or -1 when the copy was
+# refused; *w holds a name only when it is 1.
+#must_use
+fn _msk_neural_population_from_node(owner, v, w): i64 {
+    var form = _msk_jr_form(v, 5);
+    if (form == 0) { return 0; }
+    var name = &_MSK_NEURAL_POPULATION_FIELDS;
+    var sp[8];
+    var sn[8];
+    if (_msk_jr_str(_msk_jr_at(v, form, 0, name), &sp, &sn) == 0) { return 0; }
+    var k = 2;
+    while (k < 5) {
+        name = name + strlen(name) + 1;
+        if (_msk_jr_f64(_msk_jr_at(v, form, k - 1, name), w + 8 * k) == 0) { return 0; }
+        k = k + 1;
+    }
+    name = name + strlen(name) + 1;
+    if (_msk_jr_bool(_msk_jr_at(v, form, 4, name), w + 40) == 0) { return 0; }
+    var copy = _msk_bytes_dup(owner, load64(&sp), load64(&sn));
+    if (copy == 0) { return 0 - 1; }
+    store64(w, copy);
+    store64(w + 8, load64(&sn));
+    store64(w + 48, owner);
+    return 1;
+}
+
+# Reads a NeuralPopulation from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a` and its
+# name on the freelist: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY); *out is
+# untouched on an error.
+#must_use
+fn msk_neural_population_from_json_a(a, buf, n, out: *MskNeuralPopulation): Result {
+    var w[56];
+    var r = _msk_neural_population_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "NeuralPopulation", 16)); }
+    if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_copy(out, &w, _MSK_NP_SIZE);
+    return Ok(0);
+}
+
+# msk_neural_population_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_neural_population_from_json(buf, n, out: *MskNeuralPopulation): Result {
+    return msk_neural_population_from_json_a(default_alloc(), buf, n, out);
+}
+
+# The Synapse at node `v` by serde's derive rules (every field required; by name, or the 3-entry sequence form) into
+# the 24 bytes at `w`: 1, or 0 for a refusal. An index is a JSON integer from 0 (bayan refuses one at or past 2^63, a
+# filed gap; ADR 004).
+#must_use
+fn _msk_synapse_from_node(v, w): i64 {
+    var form = _msk_jr_form(v, 3);
+    if (form == 0) { return 0; }
+    var name = &_MSK_SYNAPSE_FIELDS;
+    if (_msk_jr_int(_msk_jr_at(v, form, 0, name), 0, 0x7FFFFFFFFFFFFFFF, w) == 0) { return 0; }
+    name = name + strlen(name) + 1;
+    if (_msk_jr_int(_msk_jr_at(v, form, 1, name), 0, 0x7FFFFFFFFFFFFFFF, w + 8) == 0) { return 0; }
+    name = name + strlen(name) + 1;
+    return _msk_jr_f64(_msk_jr_at(v, form, 2, name), w + 16);
+}
+
+# Reads a Synapse from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with *out
+# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_synapse_from_json_a(a, buf, n, out: *MskSynapse): Result {
+    var w[24];
+    if (_msk_synapse_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "Synapse", 7));
+    }
+    _msk_copy(out, &w, 24);
+    return Ok(0);
+}
+
+# msk_synapse_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_synapse_from_json(buf, n, out: *MskSynapse): Result {
+    return msk_synapse_from_json_a(default_alloc(), buf, n, out);
+}
+
+# The Circuit at node `v` by serde's derive rules (both vectors required; by name, or the 2-entry sequence form) into
+# the 80 bytes at `w`, its buffers on allocator `owner`: 1, 0 for a refusal, or -1 when an allocation was refused; *w
+# holds buffers only when it is 1. No event is emitted (Rust's serde pushes without add_population's).
+#must_use
+fn _msk_circuit_from_node(owner, v, w): i64 {
+    var form = _msk_jr_form(v, 2);
+    if (form == 0) { return 0; }
+    var name = &_MSK_CIRCUIT_FIELDS;
+    var pv = _msk_jr_at(v, form, 0, name);
+    var sv = _msk_jr_at(v, form, 1, name + strlen(name) + 1);
+    var np = _msk_jr_len(pv);
+    var ns = _msk_jr_len(sv);
+    if (np < 0 || ns < 0) { return 0; }
+    msk_circuit_new_a(owner, w);
+    var syn[24];
+    var k = 0;
+    while (k < ns) {
+        if (_msk_synapse_from_node(bayan_json_v_arr_get(sv, k), &syn) == 0) {
+            msk_circuit_drop(w);
+            return 0;
+        }
+        if (_msk_buf_push(owner, w + _MSK_CI_SYNS, &syn, 24) != 0) {
+            msk_circuit_drop(w);
+            return 0 - 1;
+        }
+        k = k + 1;
+    }
+    var pop[56];
+    k = 0;
+    while (k < np) {
+        var r = _msk_neural_population_from_node(owner, bayan_json_v_arr_get(pv, k), &pop);
+        if (r != 1) {
+            msk_circuit_drop(w);
+            return r;
+        }
+        if (_msk_buf_push(owner, w + _MSK_CI_POPS, &pop, _MSK_NP_SIZE) != 0) {
+            msk_neural_population_drop(&pop);
+            msk_circuit_drop(w);
+            return 0 - 1;
+        }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Reads a Circuit from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a` and its buffers on
+# the freelist: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY); *out is untouched on
+# an error.
+#must_use
+fn msk_circuit_from_json_a(a, buf, n, out: *MskCircuit): Result {
+    var w[80];
+    var r = _msk_circuit_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "Circuit", 7)); }
+    if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_copy(out, &w, _MSK_CI_SIZE);
+    return Ok(0);
+}
+
+# msk_circuit_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_circuit_from_json(buf, n, out: *MskCircuit): Result {
+    return msk_circuit_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends the population at `p` at `depth` as the derive writes it: 0, or -1.
+fn _msk_neural_population_dbg(a, sb, alt, depth, p: *MskNeuralPopulation): i64 {
+    var w = p;
+    var nw[8];
+    var name = &_MSK_NEURAL_POPULATION_FIELDS;
+    var e = _msk_dbg_text(a, sb, "NeuralPopulation");
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
+    e = e | _msk_dbg_str(a, sb, p.name, p.name_len);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, w, 2, 5, name + strlen(name) + 1, &nw);
+    e = e | _msk_dbg_field(a, sb, alt, depth, load64(&nw), 0);
+    e = e | _msk_jw_bool(a, sb, p.excitatory);
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 5);
+}
+
+# Appends NeuralPopulation `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_neural_population_debug(a, sb, alt, p: *MskNeuralPopulation): Result {
+    if (_msk_neural_population_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends the synapse at `s` at `depth` as the derive writes it: 0, or -1.
+fn _msk_synapse_dbg(a, sb, alt, depth, s): i64 {
+    var name = &_MSK_SYNAPSE_FIELDS;
+    var e = _msk_dbg_text(a, sb, "Synapse");
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
+    e = e | _msk_jw_u64(a, sb, load64(s));
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_jw_u64(a, sb, load64(s + 8));
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    var x: f64 = load64(s + 16);
+    e = e | _msk_dbg_f64(a, sb, x);
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 3);
+}
+
+# Appends Synapse `s` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_synapse_debug(a, sb, alt, s: *MskSynapse): Result {
+    if (_msk_synapse_dbg(a, sb, alt, 0, s) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends Circuit `c` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_circuit_debug(a, sb, alt, c: *MskCircuit): Result {
+    var name = &_MSK_CIRCUIT_FIELDS;
+    var e = _msk_dbg_text(a, sb, "Circuit");
+    e = e | _msk_dbg_field(a, sb, alt, 0, name, 1);
+    e = e | _msk_dbg_text(a, sb, "[");
+    var k = 0;
+    while (k < c.n_populations) {
+        var f1 = 0;
+        if (k == 0) { f1 = 1; }
+        e = e | _msk_dbg_item(a, sb, alt, 1, f1);
+        e = e | _msk_neural_population_dbg(a, sb, alt, 2, c.populations + _MSK_NP_SIZE * k);
+        e = e | _msk_dbg_next(a, sb, alt);
+        k = k + 1;
+    }
+    e = e | _msk_dbg_list_end(a, sb, alt, 1, c.n_populations);
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, 0, name, 0);
+    e = e | _msk_dbg_text(a, sb, "[");
+    k = 0;
+    while (k < c.n_synapses) {
+        var f2 = 0;
+        if (k == 0) { f2 = 1; }
+        e = e | _msk_dbg_item(a, sb, alt, 1, f2);
+        e = e | _msk_synapse_dbg(a, sb, alt, 2, c.synapses + 24 * k);
+        e = e | _msk_dbg_next(a, sb, alt);
+        k = k + 1;
+    }
+    e = e | _msk_dbg_list_end(a, sb, alt, 1, c.n_synapses);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_struct_end(a, sb, alt, 0, 2);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}

@@ -9,8 +9,9 @@
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
 # and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState; part 4, InflammationState, GutBrainState
-# and AutonomicState. M4 parts 1 and 2: the ten region states; part 3, DmnState, EegBand and EegState. Each type's
-# codec joins with its module, set_inputs with its.
+# and AutonomicState. M4 parts 1 and 2: the ten region states; part 3, DmnState, EegBand and EegState; part 4,
+# NeuralPopulation, Synapse and Circuit (each accepted circuit dropped again). Each type's codec joins with its module,
+# set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -47,6 +48,8 @@ include "src/dmn_data.cyr"
 include "src/dmn.cyr"
 include "src/eeg_data.cyr"
 include "src/eeg.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -72,6 +75,7 @@ var _fz_circadian = 0;
 var _fz_sleep = 0;
 var _fz_body = 0;
 var _fz_regions = 0;
+var _fz_circuits = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -395,9 +399,38 @@ fn fuzz_regions(v) {
     fuzz_region(v, 4, &_MSK_INSULA_STATE_FIELDS);
     fuzz_region(v, 4, &_MSK_DMN_STATE_FIELDS);
     fuzz_region(v, 5, &_MSK_EEG_STATE_FIELDS);
+    fuzz_circuit(v);
     var kw[8];
     if (_msk_jr_unit(v, &_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, &kw) == 1) {
         if (load64(&kw) < 0 || load64(&kw) >= MSK_EEG_BAND_COUNT) { _fz_bad = _fz_bad + 1; }
+    }
+    return 0;
+}
+
+# The circuit readers on one parsed input: an accepted Synapse has indices from 0; an accepted NeuralPopulation a
+# UTF-8 name and a 0 / 1 flag; an accepted Circuit holds such populations and synapses, and is dropped again.
+fn fuzz_circuit(v) {
+    var sw[24];
+    if (_msk_synapse_from_node(v, &sw) == 1) {
+        _fz_circuits = _fz_circuits + 1;
+        if (load64(&sw) < 0 || load64(&sw + 8) < 0) { _fz_bad = _fz_bad + 1; }
+    }
+    var pw[56];
+    if (_msk_neural_population_from_node(msk_freelist_alloc(), v, &pw) == 1) {
+        _fz_circuits = _fz_circuits + 1;
+        if (_msk_utf8_valid(load64(&pw), load64(&pw + 8)) == 0 || load64(&pw + 40) > 1) { _fz_bad = _fz_bad + 1; }
+        msk_neural_population_drop(&pw);
+    }
+    var cw[80];
+    if (_msk_circuit_from_node(msk_freelist_alloc(), v, &cw) == 1) {
+        _fz_circuits = _fz_circuits + 1;
+        var k = 0;
+        while (k < load64(&cw + 8)) {
+            var pp = load64(&cw) + 56 * k;
+            if (_msk_utf8_valid(load64(pp), load64(pp + 8)) == 0) { _fz_bad = _fz_bad + 1; }
+            k = k + 1;
+        }
+        msk_circuit_drop(&cw);
     }
     return 0;
 }
@@ -421,7 +454,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 49);
+    var seeds = alloc(8 * 51);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -554,6 +587,13 @@ fn main() {
     store64(seeds + 368, "{\"firing_rate\":0.5,\"autoreceptor_inhibition\":0.0}");
     store64(seeds + 376, "{\"dmn_activation\":0.5,\"tpn_activation\":0.3,\"meditation_depth\":0.0,\"rumination\":0.0}");
     store64(seeds + 384, "[0.1,0.15,0.5,0.3,0.1]");
+    var cs1 = "{\"populations\":[{\"name\":\"A\",\"rate\":0.5,\"resting_rate\":0.5,\"tau\":0.1,\"excitatory\":true}],";
+    var csb3 = str_builder_new();
+    str_builder_add_cstr(csb3, cs1);
+    str_builder_add_cstr(csb3, "\"synapses\":[{\"from\":0,\"to\":0,\"weight\":0.5}]}");
+    str_builder_putc(csb3, 0);
+    store64(seeds + 392, load64(csb3));
+    store64(seeds + 400, "[[[\"B\",0.1,0.1,0.2,false]],[[0,0,-0.3]]]");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -565,7 +605,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(49)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(51)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -605,6 +645,8 @@ fn main() {
     fmt_int(_fz_body);
     print(", as a region, DMN or EEG state (reads, of 12 readers): ", 56);
     fmt_int(_fz_regions);
+    print(", as a circuit type (reads, of 3 readers): ", 43);
+    fmt_int(_fz_circuits);
     println(")");
     return 0;
 }

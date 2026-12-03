@@ -89,6 +89,33 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **circuit** (M4 part 4) — `src/circuit.cyr`, the port of `circuit.rs`, which closes M4:
+  - `MskNeuralPopulation` (`new`, `tick`, the crate-private `tick_unchecked`, `activation`, `drop`, `clone`), owning its
+    UTF-8 name; a τ that is not above 0 (τ ≤ 0 or NaN) follows its target at once, as in Rust;
+  - `MskSynapse`, and `MskCircuit` (`new` / `default`, `add_population`, which takes the population over as Rust's
+    move does, `add_synapse` with InvalidCircuit and its reason, `tick`, `tick_with_gain`, `apply_hebbian` with
+    Dale's principle, `drop`, `clone`), its populations and synapses in src/owned.cyr's buffers;
+  - the private `propagate`, transcribed: the inputs from every synapse in order (pre-step rates), then each
+    population's step. Up to 32 populations go through a stack buffer. Past that, a scratch buffer that grows only
+    with the population count replaces Rust's per-tick heap vector, so a steady tick allocates nothing (ADR 002 row
+    18);
+  - serde codecs and Debug for all three types, and the five events.
+
+  The field names are generated into `src/circuit_data.cyr`.
+- **The circuit rows** — 2,811 golden rows, all ok. Classes: C 2,640 at 0 ulp (the population step over 24 states
+  × 10 inputs × 11 `dt`, τ ≤ 0, NaN, +inf and subnormal among them), A 125, B 24, T 22.
+  - **Scenarios (class T):** every Rust test's circuit, both Rust benches' circuits for one tick and for 60 s at
+    60 fps, the 33- and 40-population heap path, Hebbian runs to saturation, gains of 0, −1, NaN and +inf, and
+    hand-built synapses out of range.
+  - **Model check:** the model checks the 16 tests' assertions at f64.
+- **`tests/circuit.tcyr`** (66 assertions) — circuit.rs's 16 tests and tests/integration.rs's Circuit round trip,
+  plus the move, deep clones and drops, negative indices, a name that is not UTF-8, no allocation in 100 steady ticks
+  of a 40-population circuit, bit-exact round trips, refused allocations, and the events' text with
+  InvalidCircuit's reason.
+- **Benchmarks** — the M4 twins, medians of three: `circuit_tick_4pop_5syn` 1,207 ns against Rust's 95.22 ns
+  (12.7×; clone, tick and drop) and `circuit_tick_32pop_64syn_inplace` 3,120 ns against 166.16 ns (18.8×; 32
+  correctly rounded `exp` calls, 31 on one argument).
+- **Tooling:** the parity harness builds circuits from the rows' op streams and drops each one after its row.
 - **dmn and eeg** (M4 part 3) — `src/dmn.cyr` and `src/eeg.cyr`, the ports of `dmn.rs` and `eeg.rs`:
   - `MskDmnState` with `default`, `engage_task`, `rest`, `meditate`, `update_rumination` (the rumination spiral for
     negative valence and a DMN above 0.5), `tick` (the meditation depth's 5-minute fade, applied only to a nonzero
@@ -406,6 +433,11 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   one at line 292. It would have checked only 34 of pharmacology's 48 public items when M2b ports it. It now cuts at
   the top-level one.
 ### Performance
+- **Word-at-a-time copies for owned types** (M4 part 4; ledger L4): `_msk_copy` / `_msk_zero` in `src/owned.cyr`
+  replace lib/string.cyr's byte-loop `memcpy` / `memset` in the buffer helpers, the circuit and pharmacology (an
+  80-byte copy 134 → 25 ns). Back to back at the same load: a five-population circuit's clone and drop 1,854 → 678
+  ns, `circuit_tick_4pop_5syn` 2.43 → 1.23 µs, and `pharmacology_tick_3drugs` 4.37–4.41 → 4.07–4.09 µs. Every golden
+  row is unchanged. The upstream issue's mastishk addendum carries the numbers.
 - **Call overhead in the receptor and pharmacology ticks** (M2b part 3a): `#inline` on the ledger's address helpers
   and the receptor quiescence check written out in the map's two loops. Medians of three runs (x86_64):
   `pharmacology_tick_idle` 318 → 219 ns, `pharmacology_tick_3drugs` 4,911 → 4,419 ns,

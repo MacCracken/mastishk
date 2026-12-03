@@ -809,3 +809,27 @@ every row).
   read the same in all three runs): a DmnState `meditate` then `tick` at 1 s, 96 ns; an EegState `tick_toward` at
   60 fps, 89 ns (one `exp` each).
 - **Gates:** `scripts/gates.sh` exits 0 in 304 s: 82,994 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (338 of 340); surface parity dmn 11 of 11 and eeg 17 of 17, the ledger 188 of 325 with every due test ported.
+
+### 4.19 circuit (M4 part 4, 2026-12-02)
+
+- **Rows:** 2,811, all ok: C 2,640, A 125, B 24, T 22.
+  - **The population step** (class C at 0 ulp): 24 states (τ 0.5, 0.1, 0, −0.5, NaN, +inf, the subnormal and 1e-300
+    among them; rates and resting rates at NaN, ±0 and past 1) × 10 inputs (±0, NaN, ±inf, past 1) × 11 `dt`.
+    `tau > 0` decides the path: τ ≤ 0 and NaN follow the target at once (α = 1), and a subnormal τ gives
+    `exp(−inf) = 0`, the same α by another road.
+  - **InvalidCircuit's reason** (class A), its indices printed as usize.
+  - **22 circuits** (class T): every Rust test's, the integration round trip's, Rust's two bench circuits (one tick,
+    and 60 s at 60 fps), a 33-population ring and the 40-population heap path, Hebbian runs that saturate at ±1 with
+    signs kept and a zero weight taking its source's sign, gains 0, −1, NaN and +inf, self-synapses, NaN and −0
+    weights, and hand-built synapses with indices 7 and −3 (skipped by the tick and by Hebbian learning).
+  - **Documents** for the three types: names with escapes and a lone surrogate (refused), a usize index at i64::MAX,
+    negative and fractional indices (refused), sequences, duplicates, a populations vector holding `{}` (refused).
+- **The model checks the 16 tests' assertions at f64.**
+- **A harness defect, not a port one:** the first replay failed 1,998 rows because the harness added byte offsets to
+  typed pointers, which step whole structs (CLAUDE.md's `p + n` rule). The library was right; the harness reads
+  through untyped words now.
+- **Fuzz:** 428 reads of 50,000 inputs by the three circuit readers; each accepted circuit is dropped again.
+- **Benches** (medians of three at a load of ~4.3, `hpa_tick` at 345–348 ns as the control): the twins
+  `circuit_tick_4pop_5syn` 1,207 ns against Rust's 95.22 ns (12.7×), `circuit_tick_32pop_64syn_inplace` 3,120 ns against 166.16 ns (18.8×). The first is the clone (word-at-a-time copies since this part, ledger L4: it was
+  2,425 ns on the byte loops) and five `exp`; the second is 32 `exp` calls, 31 on the same argument.
+- **Gates:** `scripts/gates.sh` exits 0 in 326 s: 85,805 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (372 of 374); surface parity circuit 22 of 22, the ledger 205 of 325 with every due test ported. An earlier run at load ~4 lost five unchanged suites' output under wine (the known truncation) and caught a bench helper that had displaced `main`'s doc comment; wine passed alone, and the final run passed whole.
