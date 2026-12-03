@@ -82,4 +82,6 @@ modules = [
     "src/gut_brain.cyr",
     "src/autonomic_data.cyr",
     "src/autonomic.cyr",
+    "src/regions_data.cyr",
+    "src/regions.cyr",
 ]

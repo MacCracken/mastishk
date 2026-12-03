@@ -70,6 +70,8 @@ include "src/gut_brain_data.cyr"
 include "src/gut_brain.cyr"
 include "src/autonomic_data.cyr"
 include "src/autonomic.cyr"
+include "src/regions_data.cyr"
+include "src/regions.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -2458,27 +2460,30 @@ fn _par_sleep_text(fp, fl): i64 {
     return 1;
 }
 
-# ── inflammation, gut_brain and autonomic rows ────────────────────────────────────────
-# src/inflammation.cyr, src/gut_brain.cyr and src/autonomic.cyr (M3 part 4): three plain states of f64 words, through
-# one dispatcher by kind (1 InflammationState, 2 GutBrainState, 3 AutonomicState).
+# ── plain-state rows: inflammation, gut_brain, autonomic, regions ──────────────────────
+# src/inflammation.cyr, src/gut_brain.cyr and src/autonomic.cyr (M3 part 4) and src/regions.cyr (M4): plain states of
+# f64 words, through one dispatcher by kind — 1 InflammationState, 2 GutBrainState, 3 AutonomicState, 11 PfcState,
+# 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState.
 
-var _par_pl[32];
+var _par_pl[64];
 
 # The number of f64 words of plain state `kind`.
 fn _par_pl_n(kind): i64 {
     if (kind == 3) { return 3; }
+    if (kind >= 11) { return 5; }
     return 4;
 }
 
 # Fills `w` with plain state `kind`'s Default.
 fn _par_pl_default(kind, w) {
-    if (kind == 1) {
-        msk_inflammation_state_default(w);
-    } elif (kind == 2) {
-        msk_gut_brain_state_default(w);
-    } else {
-        msk_autonomic_state_default(w);
-    }
+    if (kind == 1) { msk_inflammation_state_default(w); }
+    if (kind == 2) { msk_gut_brain_state_default(w); }
+    if (kind == 3) { msk_autonomic_state_default(w); }
+    if (kind == 11) { msk_pfc_state_default(w); }
+    if (kind == 12) { msk_amygdala_state_default(w); }
+    if (kind == 13) { msk_hippocampus_state_default(w); }
+    if (kind == 14) { msk_basal_ganglia_state_default(w); }
+    if (kind == 15) { msk_cerebellum_state_default(w); }
     return 0;
 }
 
@@ -2487,24 +2492,170 @@ fn _par_pl_default(kind, w) {
 fn _par_pl_tick(kind, w, dt: f64): Result {
     if (kind == 1) { return msk_inflammation_state_tick(w, dt); }
     if (kind == 2) { return msk_gut_brain_state_tick(w, dt); }
-    return msk_autonomic_state_tick(w, dt);
+    if (kind == 3) { return msk_autonomic_state_tick(w, dt); }
+    if (kind == 11) { return msk_pfc_state_tick(w, dt); }
+    if (kind == 12) { return msk_amygdala_state_tick(w, dt); }
+    if (kind == 13) { return msk_hippocampus_state_tick(w, dt); }
+    if (kind == 14) { return msk_basal_ganglia_state_tick(w, dt); }
+    return msk_cerebellum_state_tick(w, dt);
 }
 
-# A plain-state scenario from the row's start state (its nf words): the ops — 1 n ticks at dt; 2 the action (infect)
-# with x; 3 n ticks at dt tracking, for each of `nt` fields from `track` (word indices), the largest value and the
-# tick that first reached it, from (0.0, 0); 4 field k set to x — then the whole state and each scan's pairs. A
-# refused tick ends the row with its error.
-fn _par_pl_run(kind, w, n, track, nt): i64 {
+# Action `k` of plain state `kind` on `w` with argument x, in the source's declaration order: 1, 0 infect; 11, 0
+# exert_control, 1 load_working_memory; 12, 0 perceive_threat, 1 perceive_stimulus, 2 condition_fear, 3
+# extinguish_fear; 13, 0 encode, 1 provide_context; 14, 0 initiate_action, 1 suppress_action, 2 receive_reward; 15,
+# 0 signal_error, 1 practice. 1, or 0 when there is no such action.
+fn _par_pl_act(kind, w, k, x: f64): i64 {
+    if (kind == 1 && k == 0) { msk_inflammation_state_infect(w, x); return 1; }
+    if (kind == 11 && k == 0) { msk_pfc_state_exert_control(w, x); return 1; }
+    if (kind == 11 && k == 1) { msk_pfc_state_load_working_memory(w, x); return 1; }
+    if (kind == 12 && k == 0) { msk_amygdala_state_perceive_threat(w, x); return 1; }
+    if (kind == 12 && k == 1) { msk_amygdala_state_perceive_stimulus(w, x); return 1; }
+    if (kind == 12 && k == 2) { msk_amygdala_state_condition_fear(w, x); return 1; }
+    if (kind == 12 && k == 3) { msk_amygdala_state_extinguish_fear(w, x); return 1; }
+    if (kind == 13 && k == 0) { msk_hippocampus_state_encode(w, x); return 1; }
+    if (kind == 13 && k == 1) { msk_hippocampus_state_provide_context(w, x); return 1; }
+    if (kind == 14 && k == 0) { msk_basal_ganglia_state_initiate_action(w, x); return 1; }
+    if (kind == 14 && k == 1) { msk_basal_ganglia_state_suppress_action(w, x); return 1; }
+    if (kind == 14 && k == 2) { msk_basal_ganglia_state_receive_reward(w, x); return 1; }
+    if (kind == 15 && k == 0) { msk_cerebellum_state_signal_error(w, x); return 1; }
+    if (kind == 15 && k == 1) { msk_cerebellum_state_practice(w, x); return 1; }
+    return 0;
+}
+
+# The index of action `name` (the [mp, mp + ml) text after the type's prefix) of plain state `kind`, or -1.
+fn _par_pl_act_index(kind, mp, ml): i64 {
+    if (kind == 1 && _par_eq(mp, ml, "infect") == 1) { return 0; }
+    if (kind == 11 && _par_eq(mp, ml, "exert_control") == 1) { return 0; }
+    if (kind == 11 && _par_eq(mp, ml, "load_working_memory") == 1) { return 1; }
+    if (kind == 12 && _par_eq(mp, ml, "perceive_threat") == 1) { return 0; }
+    if (kind == 12 && _par_eq(mp, ml, "perceive_stimulus") == 1) { return 1; }
+    if (kind == 12 && _par_eq(mp, ml, "condition_fear") == 1) { return 2; }
+    if (kind == 12 && _par_eq(mp, ml, "extinguish_fear") == 1) { return 3; }
+    if (kind == 13 && _par_eq(mp, ml, "encode") == 1) { return 0; }
+    if (kind == 13 && _par_eq(mp, ml, "provide_context") == 1) { return 1; }
+    if (kind == 14 && _par_eq(mp, ml, "initiate_action") == 1) { return 0; }
+    if (kind == 14 && _par_eq(mp, ml, "suppress_action") == 1) { return 1; }
+    if (kind == 14 && _par_eq(mp, ml, "receive_reward") == 1) { return 2; }
+    if (kind == 15 && _par_eq(mp, ml, "signal_error") == 1) { return 0; }
+    if (kind == 15 && _par_eq(mp, ml, "practice") == 1) { return 1; }
+    return 0 - 1;
+}
+
+# Reading `name` of plain state `kind` on `w` into the got list: 1, or 0 when there is no such reading.
+fn _par_pl_read(kind, w, mp, ml): i64 {
+    var r: f64 = 0.0;
+    var found = 1;
+    if (kind == 1 && _par_eq(mp, ml, "tryptophan_depletion") == 1) {
+        r = msk_inflammation_state_tryptophan_depletion(w);
+    } elif (kind == 2 && _par_eq(mp, ml, "central_serotonin_modifier") == 1) {
+        r = msk_gut_brain_state_central_serotonin_modifier(w);
+    } elif (kind == 2 && _par_eq(mp, ml, "vagal_stress_buffer") == 1) {
+        r = msk_gut_brain_state_vagal_stress_buffer(w);
+    } elif (kind == 3 && _par_eq(mp, ml, "balance") == 1) {
+        r = msk_autonomic_state_balance(w);
+    } elif (kind == 11 && _par_eq(mp, ml, "impulse_control") == 1) {
+        r = msk_pfc_state_impulse_control(w);
+    } elif (kind == 11 && _par_eq(mp, ml, "available_capacity") == 1) {
+        r = msk_pfc_state_available_capacity(w);
+    } elif (kind == 12 && _par_eq(mp, ml, "threat_response") == 1) {
+        r = msk_amygdala_state_threat_response(w);
+    } elif (kind == 12 && _par_eq(mp, ml, "emotional_salience") == 1) {
+        r = msk_amygdala_state_emotional_salience(w);
+    } elif (kind == 13 && _par_eq(mp, ml, "memory_formation_rate") == 1) {
+        r = msk_hippocampus_state_memory_formation_rate(w);
+    } elif (kind == 13 && _par_eq(mp, ml, "context_quality") == 1) {
+        r = msk_hippocampus_state_context_quality(w);
+    } elif (kind == 14 && _par_eq(mp, ml, "action_selection") == 1) {
+        r = msk_basal_ganglia_state_action_selection(w);
+    } elif (kind == 14 && _par_eq(mp, ml, "is_habitual") == 1) {
+        _par_got_i(msk_basal_ganglia_state_is_habitual(w));
+        return 1;
+    } elif (kind == 15 && _par_eq(mp, ml, "motor_output_quality") == 1) {
+        r = msk_cerebellum_state_motor_output_quality(w);
+    } elif (kind == 15 && _par_eq(mp, ml, "timing_quality") == 1) {
+        r = msk_cerebellum_state_timing_quality(w);
+    } else {
+        found = 0;
+    }
+    if (found == 1) { _par_got_f(r); }
+    return found;
+}
+
+# Plain state `kind`'s to_json on `w` into `sb`: 1 when it failed.
+fn _par_pl_to_json(kind, sb, w): i64 {
+    if (kind == 1) { var t1, v1 = msk_inflammation_state_to_json(sb, w); return is_err_result(t1); }
+    if (kind == 2) { var t2, v2 = msk_gut_brain_state_to_json(sb, w); return is_err_result(t2); }
+    if (kind == 3) { var t3, v3 = msk_autonomic_state_to_json(sb, w); return is_err_result(t3); }
+    if (kind == 11) { var t4, v4 = msk_pfc_state_to_json(sb, w); return is_err_result(t4); }
+    if (kind == 12) { var t5, v5 = msk_amygdala_state_to_json(sb, w); return is_err_result(t5); }
+    if (kind == 13) { var t6, v6 = msk_hippocampus_state_to_json(sb, w); return is_err_result(t6); }
+    if (kind == 14) { var t7, v7 = msk_basal_ganglia_state_to_json(sb, w); return is_err_result(t7); }
+    var t8, v8 = msk_cerebellum_state_to_json(sb, w);
+    return is_err_result(t8);
+}
+
+# Plain state `kind`'s Debug (form `alt`) on `w` into `sb`: 1 when it failed.
+fn _par_pl_debug(kind, a, sb, alt, w): i64 {
+    if (kind == 1) { var t1, v1 = msk_inflammation_state_debug(a, sb, alt, w); return is_err_result(t1); }
+    if (kind == 2) { var t2, v2 = msk_gut_brain_state_debug(a, sb, alt, w); return is_err_result(t2); }
+    if (kind == 3) { var t3, v3 = msk_autonomic_state_debug(a, sb, alt, w); return is_err_result(t3); }
+    if (kind == 11) { var t4, v4 = msk_pfc_state_debug(a, sb, alt, w); return is_err_result(t4); }
+    if (kind == 12) { var t5, v5 = msk_amygdala_state_debug(a, sb, alt, w); return is_err_result(t5); }
+    if (kind == 13) { var t6, v6 = msk_hippocampus_state_debug(a, sb, alt, w); return is_err_result(t6); }
+    if (kind == 14) { var t7, v7 = msk_basal_ganglia_state_debug(a, sb, alt, w); return is_err_result(t7); }
+    var t8, v8 = msk_cerebellum_state_debug(a, sb, alt, w);
+    return is_err_result(t8);
+}
+
+# Plain state `kind`'s reader on the `n`-byte document at `dp` into `w`, on allocator `a`.
+#must_use
+fn _par_pl_from_json(kind, a, dp, n, w): Result {
+    if (kind == 1) { return msk_inflammation_state_from_json_a(a, dp, n, w); }
+    if (kind == 2) { return msk_gut_brain_state_from_json_a(a, dp, n, w); }
+    if (kind == 3) { return msk_autonomic_state_from_json_a(a, dp, n, w); }
+    if (kind == 11) { return msk_pfc_state_from_json_a(a, dp, n, w); }
+    if (kind == 12) { return msk_amygdala_state_from_json_a(a, dp, n, w); }
+    if (kind == 13) { return msk_hippocampus_state_from_json_a(a, dp, n, w); }
+    if (kind == 14) { return msk_basal_ganglia_state_from_json_a(a, dp, n, w); }
+    return msk_cerebellum_state_from_json_a(a, dp, n, w);
+}
+
+# The fields a scenario of plain state `kind` tracks (word indices into `tr`, as gen.py's track tuples): their count.
+fn _par_pl_track(kind, tr): i64 {
+    if (kind == 1) { store64(tr, 1); store64(tr + 8, 3); return 2; }
+    if (kind == 2) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 3); return 3; }
+    if (kind == 3) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 2); return 3; }
+    if (kind == 11) { store64(tr, 0); store64(tr + 8, 4); return 2; }
+    if (kind == 12) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 4); return 3; }
+    if (kind == 13) { store64(tr, 0); store64(tr + 8, 2); return 2; }
+    if (kind == 14) { store64(tr, 0); store64(tr + 8, 3); return 2; }
+    store64(tr, 0);
+    store64(tr + 8, 2);
+    store64(tr + 16, 4);
+    return 3;
+}
+
+# A plain-state scenario from the row's start state (its nf words): the ops — 1 n ticks at dt; 2 action 0 with x;
+# 3 n ticks at dt tracking, for each tracked field, the largest value and the tick that first reached it, from
+# (0.0, 0); 4 field k set to x; 5 action k with x — then the whole state and each scan's pairs. A refused tick ends the
+# row with its error.
+fn _par_pl_run(kind, w, n): i64 {
     var nf = _par_pl_n(kind);
+    var tr[24];
+    var nt = _par_pl_track(kind, &tr);
     var sc[384];
     var ns = 0;
     var k = nf;
     while (k < n) {
         var op = _par_in(k);
-        if (op == 2) {
+        if (op == 2 || op == 5) {
+            var ai = 0;
+            if (op == 5) {
+                ai = _par_in(k + 1);
+                k = k + 1;
+            }
             var x: f64 = _par_in(k + 1);
-            if (kind != 1) { return 0 - 1; }
-            msk_inflammation_state_infect(w, x);
+            if (_par_pl_act(kind, w, ai, x) == 0) { return 0 - 1; }
             k = k + 2;
         } elif (op == 4) {
             store64(w + 8 * _par_in(k + 1), _par_in(k + 2));
@@ -2530,7 +2681,7 @@ fn _par_pl_run(kind, w, n, track, nt): i64 {
                 }
                 var r = 0;
                 while (r < nt) {
-                    var cur: f64 = load64(w + 8 * load64(track + 8 * r));
+                    var cur: f64 = load64(w + 8 * load64(&tr + 8 * r));
                     var best: f64 = load64(pk + 16 * r);
                     if (cur > best) {
                         store64(pk + 16 * r, cur);
@@ -2567,7 +2718,7 @@ fn _par_plain(kind, fp, fl, ty): i64 {
     var n = _par_in_n;
     var nf = _par_pl_n(kind);
     var tl = strlen(ty);
-    if (fl <= tl || memeq(fp, ty, tl) == 0) { return _par_plain_extra(kind, fp, fl); }
+    if (fl <= tl || memeq(fp, ty, tl) == 0) { return 0; }
     var mp = fp + tl;
     var ml = fl - tl;
     if (_par_eq(mp, ml, "default") == 1 && n == 0) {
@@ -2584,22 +2735,15 @@ fn _par_plain(kind, fp, fl, ty): i64 {
     }
     if (_par_eq(mp, ml, "run") == 1 && n >= nf) {
         _par_load_words(w, 0, nf);
-        var tr[24];
-        if (kind == 1) {
-            store64(&tr, 1);
-            store64(&tr + 8, 3);
-            return _par_pl_run(kind, w, n, &tr, 2);
-        }
-        if (kind == 2) {
-            store64(&tr, 0);
-            store64(&tr + 8, 1);
-            store64(&tr + 16, 3);
-            return _par_pl_run(kind, w, n, &tr, 3);
-        }
-        store64(&tr, 0);
-        store64(&tr + 8, 1);
-        store64(&tr + 16, 2);
-        return _par_pl_run(kind, w, n, &tr, 3);
+        return _par_pl_run(kind, w, n);
+    }
+    var ai = _par_pl_act_index(kind, mp, ml);
+    if (ai >= 0 && n == nf + 1) {
+        _par_load_words(w, 0, nf);
+        var x: f64 = _par_in(nf);
+        if (_par_pl_act(kind, w, ai, x) == 0) { return 0 - 1; }
+        _par_got_words(w, nf);
+        return 1;
     }
     if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
     var sb = _par_jsb;
@@ -2607,18 +2751,7 @@ fn _par_plain(kind, fp, fl, ty): i64 {
     var a = default_alloc();
     if (_par_eq(mp, ml, "to_json") == 1 && n == nf) {
         _par_load_words(w, 0, nf);
-        var e0 = 0;
-        if (kind == 1) {
-            var t1, v1 = msk_inflammation_state_to_json(sb, w);
-            e0 = is_err_result(t1);
-        } elif (kind == 2) {
-            var t2, v2 = msk_gut_brain_state_to_json(sb, w);
-            e0 = is_err_result(t2);
-        } else {
-            var t3, v3 = msk_autonomic_state_to_json(sb, w);
-            e0 = is_err_result(t3);
-        }
-        if (e0 == 1) { return 0 - 1; }
+        if (_par_pl_to_json(kind, sb, w) == 1) { return 0 - 1; }
         _par_got_text(load64(sb), load64(sb + 8));
         return 1;
     }
@@ -2627,18 +2760,7 @@ fn _par_plain(kind, fp, fl, ty): i64 {
         var alt = 0;
         while (alt < 2) {
             store64(sb + 8, 0);
-            var e1 = 0;
-            if (kind == 1) {
-                var t4, v4 = msk_inflammation_state_debug(a, sb, alt, w);
-                e1 = is_err_result(t4);
-            } elif (kind == 2) {
-                var t5, v5 = msk_gut_brain_state_debug(a, sb, alt, w);
-                e1 = is_err_result(t5);
-            } else {
-                var t6, v6 = msk_autonomic_state_debug(a, sb, alt, w);
-                e1 = is_err_result(t6);
-            }
-            if (e1 == 1) { return 0 - 1; }
+            if (_par_pl_debug(kind, a, sb, alt, w) == 1) { return 0 - 1; }
             _par_got_text(load64(sb), load64(sb + 8));
             alt = alt + 1;
         }
@@ -2650,60 +2772,36 @@ fn _par_plain(kind, fp, fl, ty): i64 {
         var lw[8];
         var dp = _par_in_bytes(0, &lw);
         if (dp == 0) { return 0 - 1; }
-        var len = load64(&lw);
-        if (kind == 1) {
-            var t7, v7 = msk_inflammation_state_from_json_a(_par_jarena, dp, len, w);
-            _par_got_result_words(t7, v7, w, nf);
-        } elif (kind == 2) {
-            var t8, v8 = msk_gut_brain_state_from_json_a(_par_jarena, dp, len, w);
-            _par_got_result_words(t8, v8, w, nf);
-        } else {
-            var t9, v9 = msk_autonomic_state_from_json_a(_par_jarena, dp, len, w);
-            _par_got_result_words(t9, v9, w, nf);
-        }
+        var t2, v2 = _par_pl_from_json(kind, _par_jarena, dp, load64(&lw), w);
+        _par_got_result_words(t2, v2, w, nf);
         return 1;
     }
-    return _par_plain_extra(kind, fp, fl);
-}
-
-# Each plain state's own functions: infect and tryptophan_depletion, the two gut-brain modifiers, balance.
-fn _par_plain_extra(kind, fp, fl): i64 {
-    var w = &_par_pl;
-    var n = _par_in_n;
-    if (kind == 1 && _par_eq(fp, fl, "inflammation::InflammationState::infect") == 1 && n == 5) {
-        _par_load_words(w, 0, 4);
-        var x: f64 = _par_in(4);
-        msk_inflammation_state_infect(w, x);
-        _par_got_words(w, 4);
-        return 1;
+    # A reading: of the state (a region's), or of the fields the row names (the M3 part 4 modules').
+    if (kind >= 11 && n == nf) {
+        _par_load_words(w, 0, nf);
+        return _par_pl_read(kind, w, mp, ml);
     }
     _par_pl_default(kind, w);
-    if (kind == 1 && _par_eq(fp, fl, "inflammation::InflammationState::tryptophan_depletion") == 1 && n == 1) {
-        store64(w + 16, _par_in(0));
-        var r1: f64 = msk_inflammation_state_tryptophan_depletion(w);
-        _par_got_f(r1);
-        return 1;
-    }
-    if (kind == 2 && _par_eq(fp, fl, "gut_brain::GutBrainState::central_serotonin_modifier") == 1 && n == 1) {
+    if (kind == 1 && n == 1) { store64(w + 16, _par_in(0)); }
+    if (kind == 2 && n == 1) {
         store64(w, _par_in(0));
-        var r2: f64 = msk_gut_brain_state_central_serotonin_modifier(w);
-        _par_got_f(r2);
-        return 1;
-    }
-    if (kind == 2 && _par_eq(fp, fl, "gut_brain::GutBrainState::vagal_stress_buffer") == 1 && n == 1) {
         store64(w + 8, _par_in(0));
-        var r3: f64 = msk_gut_brain_state_vagal_stress_buffer(w);
-        _par_got_f(r3);
-        return 1;
     }
-    if (kind == 3 && _par_eq(fp, fl, "autonomic::AutonomicState::balance") == 1 && n == 2) {
+    if (kind == 3 && n == 2) {
         store64(w, _par_in(0));
         store64(w + 8, _par_in(1));
-        var r4: f64 = msk_autonomic_state_balance(w);
-        _par_got_f(r4);
-        return 1;
     }
-    return 0;
+    return _par_pl_read(kind, w, mp, ml);
+}
+
+# The regions rows, by the type their function names.
+fn _par_regions(fp, fl): i64 {
+    var r = _par_plain(11, fp, fl, "regions::PfcState::");
+    if (r == 0) { r = _par_plain(12, fp, fl, "regions::AmygdalaState::"); }
+    if (r == 0) { r = _par_plain(13, fp, fl, "regions::HippocampusState::"); }
+    if (r == 0) { r = _par_plain(14, fp, fl, "regions::BasalGangliaState::"); }
+    if (r == 0) { r = _par_plain(15, fp, fl, "regions::CerebellumState::"); }
+    return r;
 }
 
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
@@ -2728,6 +2826,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     }
     if (_par_eq(mp, ml, "gut_brain") == 1) { return _par_plain(2, fp, fl, "gut_brain::GutBrainState::"); }
     if (_par_eq(mp, ml, "autonomic") == 1) { return _par_plain(3, fp, fl, "autonomic::AutonomicState::"); }
+    if (_par_eq(mp, ml, "regions") == 1) { return _par_regions(fp, fl); }
     return 0;
 }
 

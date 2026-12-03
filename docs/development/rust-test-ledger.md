@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 144 ported; 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 170 ported; 35 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -26,11 +26,11 @@
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
 | `src/pharmacology.rs` | 31 | 31 | 0 | — |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
-| `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
+| `src/regions.rs` | 30 | 26 | 0 | 4 (M4) |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 12 | 0 | 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **144** | **0** | |
+| **Total** | **325** | **170** | **0** | |
 
 ## Where each is ported
 
@@ -147,6 +147,32 @@
 | `src/receptor.rs` `test_upregulation_does_not_apply_when_above_baseline` | `tests/receptor.tcyr` `upregulation_not_above_baseline` |
 | `src/receptor.rs` `test_upregulation_on_withdrawal` | `tests/receptor.tcyr` `upregulation_on_withdrawal` |
 | `src/receptor.rs` `test_zero_occupancy_maintains_baseline` | `tests/receptor.tcyr` `zero_occupancy_maintains_baseline` |
+| `src/regions.rs` `test_amygdala_activation_decays` | `tests/regions.tcyr` `amygdala_activation_decays` |
+| `src/regions.rs` `test_amygdala_fear_conditioning` | `tests/regions.tcyr` `amygdala_fear_conditioning` |
+| `src/regions.rs` `test_amygdala_habituation_reduces_effective_threat` | `tests/regions.tcyr` `amygdala_habituation_reduces_effective_threat` |
+| `src/regions.rs` `test_amygdala_serde_roundtrip` | `tests/regions.tcyr` `amygdala_serde_roundtrip` |
+| `src/regions.rs` `test_amygdala_threat_spikes_activation` | `tests/regions.tcyr` `amygdala_threat_spikes_activation` |
+| `src/regions.rs` `test_basal_ganglia_action_selection` | `tests/regions.tcyr` `basal_ganglia_action_selection` |
+| `src/regions.rs` `test_basal_ganglia_habit_strengthens_on_positive_rpe` | `tests/regions.tcyr` `basal_ganglia_habit_strengthens_on_positive_rpe` |
+| `src/regions.rs` `test_basal_ganglia_is_habitual` | `tests/regions.tcyr` `basal_ganglia_is_habitual` |
+| `src/regions.rs` `test_basal_ganglia_reward_updates_prediction` | `tests/regions.tcyr` `basal_ganglia_reward_updates_prediction` |
+| `src/regions.rs` `test_basal_ganglia_serde_roundtrip` | `tests/regions.tcyr` `basal_ganglia_serde_roundtrip` |
+| `src/regions.rs` `test_cerebellum_coordination_derived` | `tests/regions.tcyr` `cerebellum_coordination_derived` |
+| `src/regions.rs` `test_cerebellum_error_decays` | `tests/regions.tcyr` `cerebellum_error_decays` |
+| `src/regions.rs` `test_cerebellum_motor_output_quality` | `tests/regions.tcyr` `cerebellum_motor_output_quality` |
+| `src/regions.rs` `test_cerebellum_practice_improves` | `tests/regions.tcyr` `cerebellum_practice_improves` |
+| `src/regions.rs` `test_cerebellum_serde_roundtrip` | `tests/regions.tcyr` `cerebellum_serde_roundtrip` |
+| `src/regions.rs` `test_hippocampus_context_quality` | `tests/regions.tcyr` `hippocampus_context_quality` |
+| `src/regions.rs` `test_hippocampus_encode_boosts_strength` | `tests/regions.tcyr` `hippocampus_encode_boosts_strength` |
+| `src/regions.rs` `test_hippocampus_memory_formation_rate` | `tests/regions.tcyr` `hippocampus_memory_formation_rate` |
+| `src/regions.rs` `test_hippocampus_serde_roundtrip` | `tests/regions.tcyr` `hippocampus_serde_roundtrip` |
+| `src/regions.rs` `test_pfc_default` | `tests/regions.tcyr` `pfc_default` |
+| `src/regions.rs` `test_pfc_exert_control_increases_fatigue` | `tests/regions.tcyr` `pfc_exert_control_increases_fatigue` |
+| `src/regions.rs` `test_pfc_fatigue_recovers` | `tests/regions.tcyr` `pfc_fatigue_recovers` |
+| `src/regions.rs` `test_pfc_impulse_control` | `tests/regions.tcyr` `pfc_impulse_control` |
+| `src/regions.rs` `test_pfc_negative_dt` | `tests/regions.tcyr` `pfc_negative_dt` |
+| `src/regions.rs` `test_pfc_serde_roundtrip` | `tests/regions.tcyr` `pfc_serde_roundtrip` |
+| `src/regions.rs` `test_pfc_working_memory_capped` | `tests/regions.tcyr` `pfc_working_memory_capped` |
 | `src/sleep.rs` `test_adenosine_clears_during_sleep` | `tests/sleep.tcyr` `adenosine_clears_during_sleep` |
 | `src/sleep.rs` `test_consolidation_rate` | `tests/sleep.tcyr` `consolidation_rate` |
 | `src/sleep.rs` `test_default_is_awake` | `tests/sleep.tcyr` `default_is_awake` |

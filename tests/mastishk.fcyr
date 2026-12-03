@@ -9,7 +9,8 @@
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
 # and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState; part 4, InflammationState, GutBrainState
-# and AutonomicState. Each type's codec joins with its module, set_inputs with its.
+# and AutonomicState. M4 part 1: the five region states. Each type's codec joins with its module, set_inputs with
+# its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -40,6 +41,8 @@ include "src/gut_brain_data.cyr"
 include "src/gut_brain.cyr"
 include "src/autonomic_data.cyr"
 include "src/autonomic.cyr"
+include "src/regions_data.cyr"
+include "src/regions.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -64,6 +67,7 @@ var _fz_hpa = 0;
 var _fz_circadian = 0;
 var _fz_sleep = 0;
 var _fz_body = 0;
+var _fz_regions = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -368,6 +372,26 @@ fn fuzz_body(v) {
         if (fz_finite(load64(&bw + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
         j = j + 1;
     }
+    fuzz_regions(v);
+    return 0;
+}
+
+# The region readers on one parsed input: an accepted region state holds finite f64s only.
+fn fuzz_regions(v) {
+    var rw[40];
+    var hit = 0;
+    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_PFC_STATE_FIELDS) == 1) { hit = 1; }
+    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_AMYGDALA_STATE_FIELDS) == 1) { hit = 1; }
+    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_HIPPOCAMPUS_STATE_FIELDS) == 1) { hit = 1; }
+    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_BASAL_GANGLIA_STATE_FIELDS) == 1) { hit = 1; }
+    if (_msk_jr_f64_fields(v, &rw, 5, &_MSK_CEREBELLUM_STATE_FIELDS) == 1) { hit = 1; }
+    if (hit == 0) { return 0; }
+    _fz_regions = _fz_regions + 1;
+    var j = 0;
+    while (j < 5) {
+        if (fz_finite(load64(&rw + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+        j = j + 1;
+    }
     return 0;
 }
 
@@ -377,7 +401,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 43);
+    var seeds = alloc(8 * 45);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -493,6 +517,19 @@ fn main() {
     var gbs = "{\"gut_serotonin\":0.5,\"vagal_tone\":0.5,\"microbiome_diversity\":0.6,\"interoceptive_signal\":0.3}";
     store64(seeds + 328, gbs);
     store64(seeds + 336, "{\"sympathetic\":0.3,\"parasympathetic\":0.5,\"hrv\":0.6}");
+    var pst: MskPfcState;
+    msk_pfc_state_default(&pst);
+    msk_pfc_state_exert_control(&pst, 0.6);
+    var psb2 = str_builder_new();
+    var tpf, vpf = msk_pfc_state_to_json(psb2, &pst);
+    str_builder_putc(psb2, 0);
+    store64(seeds + 344, load64(psb2));
+    var cst2: MskCerebellumState;
+    msk_cerebellum_state_default(&cst2);
+    var csb2 = str_builder_new();
+    var tcb, vcb = msk_cerebellum_state_to_json(csb2, &cst2);
+    str_builder_putc(csb2, 0);
+    store64(seeds + 352, load64(csb2));
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -504,7 +541,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(43)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(45)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -542,6 +579,8 @@ fn main() {
     fmt_int(_fz_sleep);
     print(", as an inflammation, gut-brain or autonomic state: ", 52);
     fmt_int(_fz_body);
+    print(", as a region state: ", 21);
+    fmt_int(_fz_regions);
     println(")");
     return 0;
 }

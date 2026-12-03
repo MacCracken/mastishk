@@ -89,6 +89,28 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **regions, part 1** (M4 part 1) — `src/regions.cyr`, the first five of `regions.rs`'s ten region states:
+  - `MskPfcState` (`exert_control`, `load_working_memory`, `impulse_control`, `available_capacity`),
+    `MskAmygdalaState` (`perceive_threat` with habituation, `perceive_stimulus`, `condition_fear`, `extinguish_fear`,
+    `threat_response`, `emotional_salience`), `MskHippocampusState` (`encode`, `provide_context`,
+    `memory_formation_rate`, `context_quality`), `MskBasalGangliaState` (`initiate_action`, `suppress_action`,
+    `receive_reward` with the prediction error and habit, `action_selection`, `is_habitual`) and `MskCerebellumState`
+    (`signal_error`, `practice`, `motor_output_quality`, `timing_quality`);
+  - each state's `default` and `tick`, transcribed in the source's order through one relaxation helper
+    (`_msk_region_relax`), with serde codecs and Debug, and the twelve events.
+
+  The field names and Defaults are generated into `src/regions_data.cyr`. The other five regions follow in part 2.
+- **The regions rows** — 6,965 golden rows, all ok: C 2,880 at 0 ulp (every tick), B 3,795, A 259, T 31. Every
+  action is tested over the states and its argument's edges, and every reading over the states. The cerebellum's
+  consolidation branch is tested at its 0.2 threshold ±1 ulp, and `is_habitual` at 0.6 ±1 ulp. The 31 scenarios
+  (class T) are every Rust test's run, each region at 60 fps, and refused steps. The model checks the 26 tests'
+  assertions at f64.
+- **`tests/regions.tcyr`** (85 assertions) — the 26 Rust tests of these five regions, plus Rust's `min` and `max` on
+  NaN, the 0.2 branch, sequence forms, refused allocations, and the twelve events' text.
+- **Benchmarks** (no Rust twins), medians of three runs at 60 fps: a PfcState tick 252 ns and an AmygdalaState tick
+  239 ns (four `exp`s each), a CerebellumState tick 210 ns (three).
+- **Tooling:** `gen.py`'s plain-state helpers now key by type, so one module (regions) can hold several states, and a
+  scenario can take any of a state's actions. The parity harness drives every plain state through one dispatcher.
 - **inflammation, gut_brain and autonomic** (M3 part 4), which closes M3:
   - `src/inflammation.cyr`: `MskInflammationState` with `default`, `infect`, `tick` and `tryptophan_depletion`. The
     tick runs microglia → cytokines (τ 1 h) → neuroinflammation (τ 2 h) → sickness (τ 2 h), then the microglia's

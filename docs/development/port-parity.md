@@ -747,3 +747,24 @@ every row).
   tick at 60 fps, 127 ns (two); an AutonomicState tick at 60 fps, 90 ns (one). The cost tracks the `exp` count:
   about 55 ns each, plus 15–35 ns for the rest of the tick.
 - **Gates:** `scripts/gates.sh` exits 0 in 325 s: 64,155 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (203 of 205); surface parity inflammation 9 of 9, gut_brain 8 of 8, autonomic 7 of 7, the ledger 144 of 325 with every due test ported.
+
+### 4.16 regions, part 1 (M4 part 1, 2026-12-02)
+
+- **Rows:** 6,965, all ok: C 2,880, B 3,795, A 259, T 31. By state: PfcState 1,255, AmygdalaState 1,778,
+  HippocampusState 1,189, BasalGangliaState 1,507, CerebellumState 1,236.
+  - **Each tick** (class C at 0 ulp): 27–30 states (the Default, fields at 0, 1, past their ranges, NaN, ±inf and
+    −0, each state's branch points, 20 random) at the 20 `dt` of the M3 part 4 states.
+  - **Each action** (class B): 16 of the states × 17 arguments (0, −0, the tests' values, past 1, negatives, MAX,
+    ±inf, NaN, the subnormal), so every `min` / `max` bound and its NaN case is crossed. **Each reading** over every
+    state (`is_habitual` class A).
+  - **Branch points:** the cerebellum's consolidation, which runs only while the decayed error is below 0.2 (at 0.2
+    and ±1 ulp), and `is_habitual`'s 0.6 (±1 ulp).
+  - **31 scenarios** (class T): every Rust test's run (1,000 s of fatigue recovery; 20 threats with 5 s between them;
+    100 s of threat decay; 50 s of error decay; …), each region at 60 fps for 60 s, repeated actions, refused steps.
+- **The model checks the Rust tests' claims at f64:** each assertion of the 26 tests holds on it (habituation reaches
+  0.777 after the 20 threats).
+- **Benches** (no Rust twins; medians of three at a load of ~3.5, `hpa_tick` at 341–347 ns as the control against
+  its quiet 329–336): a PfcState tick at 60 fps after `exert_control(0.6)`, 252 ns (four `exp`s); an AmygdalaState
+  tick after `perceive_threat(0.8)`, 239 ns (four); a CerebellumState tick from the default, 210 ns (three).
+- **Fuzz:** 469 of 50,000 inputs read as a region state.
+- **Gates:** `scripts/gates.sh` exits 0 in 325 s: 71,120 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (261 of 263); surface parity 0 missing (regions scheduled until part 2), the ledger 170 of 325 with every due test ported.

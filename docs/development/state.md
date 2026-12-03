@@ -39,7 +39,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M3 part 3: sleep | done 2026-12-02 |
 | M3 part 4: inflammation, gut_brain, autonomic | done 2026-12-02 |
 | **M3** | **done 2026-12-02** |
-| M4 part 1: regions (first part) | next |
+| M4 part 1: regions (PFC, amygdala, hippocampus, basal ganglia, cerebellum) | done 2026-12-02 |
+| M4 part 2: regions (reward circuit, locus coeruleus, raphe, ACC, insula) | next |
 | M4–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -377,6 +378,23 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   tick at 1 min 248 ns, the gut-brain tick 127 ns, the autonomic tick 90 ns (both at 60 fps).
 - **Gates:** `scripts/gates.sh` exits 0 in 325 s: 64,155 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (203 of 205); surface parity inflammation 9 of 9, gut_brain 8 of 8, autonomic 7 of 7, the ledger 144 of 325 with every due test ported.
 
+**M4 part 1, 2026-12-02:**
+- **Split:** M4 is four parts. `regions.rs` is two: part 1 the PFC, amygdala, hippocampus, basal ganglia and
+  cerebellum (26 of its 30 tests); part 2 the reward circuit, locus coeruleus (`tick_toward`), raphe (the
+  autoreceptor tick) and the ACC and insula (its 4 other tests). Part 3 is dmn and eeg; part 4 circuit.
+- **`src/regions.cyr`:** the five states with every method (each `tick` through `_msk_region_relax`, in source
+  order), codecs (every field required) and Debug, the twelve events. `src/regions_data.cyr` is generated: five name
+  lists and five Defaults. `gen.py`'s plain-state helpers key by type now (one module, several states); the parity
+  harness drives every plain state through one dispatcher.
+- **Rows:** regions has 6,965, all ok: every tick class C at 0 ulp, every action and reading, the cerebellum's 0.2
+  branch and `is_habitual`'s 0.6 at ±1 ulp, 31 scenarios (class T). The model checks the 26 tests' assertions at f64.
+- **Tests:** `tests/regions.tcyr`, 85 assertions: the 26 Rust tests. regions joins the PORTED lists at part 2; a
+  trial run of surface parity finds part 1's 54 of its 99 items. Ledger 170 of 325 with every due test ported.
+- **Fuzz:** 469 of 50,000 inputs read as a region state.
+- **Benches** (no Rust twins; medians of three at load ~3.5, the `hpa_tick` control at 341–347 ns): the PFC tick
+  252 ns, the amygdala tick 239 ns, the cerebellum tick 210 ns, each at 60 fps.
+- **Gates:** `scripts/gates.sh` exits 0 in 325 s: 71,120 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (261 of 263); surface parity 0 missing (regions scheduled until part 2), the ledger 170 of 325 with every due test ported.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -391,23 +409,25 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
-    `src/inflammation.cyr`, `src/gut_brain.cyr` and `src/autonomic.cyr` (their data generated); `src/owned.cyr` holds the owned types'
+    `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr` and part of `src/regions.cyr` (their data
+    generated); `src/owned.cyr` holds the owned types'
     memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 64,171 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 71,136 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
-  inflammation 868, gut_brain 720, autonomic 734): 64,155 ok and 16 accepted (ADR 004) on three targets.
+  inflammation 868, gut_brain 720, autonomic 734, regions 6,965): 71,120 ok and 16 accepted (ADR 004) on three
+  targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
-  25, `tests/autonomic.tcyr` 24; the smoke suite 2.
-- **Rust test ledger:** 144 of 325 (289 unit, 36 integration). None is due unported.
+  25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 85; the smoke suite 2.
+- **Rust test ledger:** 170 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
-  part 4 states' codecs). **Benches:** 35 in `tests/mastishk.bcyr`, five Rust twins.
+  part 4 states' and the region states' codecs). **Benches:** 38 in `tests/mastishk.bcyr`, five Rust twins.
 
 ## Dependencies
 
@@ -423,10 +443,10 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M4, regions and cognition: `regions.rs` first (1,123 lines: 10 region states and their 48 functions, the LC's sleep
-gating and `tick_toward`, the raphe autoreceptor; 99 public items, 30 tests), split into parts as pharmacology was,
-the split decided at part 1's start; then dmn, eeg and circuit (the 32-population stack buffer, sign-preserving
-Hebbian learning, the τ ≤ 0 guard). Open: the `exp` cache, once a decision on when. Two of the twins are past 12×
+M4 part 2: the rest of `regions.rs` — RewardCircuitState (wanting and craving), LocusCoeruleusState (tonic and
+phasic modes, `tick_toward` with the sleep gating), RapheState (`tick` and `tick_with_autoreceptor`), AccState and
+InsulaState (`update_from_body`), with their 4 Rust tests; regions then joins the PORTED lists (99 of 99). Then part 3
+(dmn, eeg) and part 4 (circuit). Open: the `exp` cache, once a decision on when. Two of the twins are past 12×
 (`neurotransmitter_tick_all` 14.0×, `pharmacology_tick_3drugs` 16.3×), and three of `hpa_tick`'s four `exp` arguments
 recur at a fixed `dt`.
 

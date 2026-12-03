@@ -4707,15 +4707,15 @@ def sleep_data():
 IF_FIELDS = ["microglial_activation", "cytokine_level", "neuroinflammation", "sickness_behavior"]
 GB_FIELDS = ["gut_serotonin", "vagal_tone", "microbiome_diversity", "interoceptive_signal"]
 AU_FIELDS = ["sympathetic", "parasympathetic", "hrv"]
-PLAIN = {"inflammation": ("InflammationState", IF_FIELDS), "gut_brain": ("GutBrainState", GB_FIELDS),
-         "autonomic": ("AutonomicState", AU_FIELDS)}
+PLAIN = {"InflammationState": ("inflammation", IF_FIELDS), "GutBrainState": ("gut_brain", GB_FIELDS),
+         "AutonomicState": ("autonomic", AU_FIELDS)}
 
 
 @functools.lru_cache(maxsize=None)
-def plain_default(module):
-    """<module>'s state Default literal, after checking the struct's fields (all f32) and that serde has no attribute
-    on it or its fields."""
-    ty, fields = PLAIN[module]
+def plain_default(ty):
+    """The Default literal of plain state `ty`, after checking the struct's fields (all f32) and that serde has no
+    attribute on it or its fields."""
+    module, fields = PLAIN[ty]
     src = rs.module_src(module)
     body = rs.block(src, rf"pub struct {ty}\b[^{{;]*\{{")
     types = re.findall(r"^\s*pub \w+: (\w+),", body, re.M)
@@ -4725,32 +4725,32 @@ def plain_default(module):
     return tuple(float(rs.eval_const(t, {})) for _, t in rs.default_fields(src, ty, fields))
 
 
-def plain_with(module, **changes):
-    s = list(plain_default(module))
+def plain_with(ty, **changes):
+    s = list(plain_default(ty))
     for name, x in changes.items():
-        s[PLAIN[module][1].index(name)] = x
+        s[PLAIN[ty][1].index(name)] = x
     return s
 
 
-def plain_json(module, s):
-    return "{" + ",".join(f'"{n}":{rs.json_f64(x)}' for n, x in zip(PLAIN[module][1], s)) + "}"
+def plain_json(ty, s):
+    return "{" + ",".join(f'"{n}":{rs.json_f64(x)}' for n, x in zip(PLAIN[ty][1], s)) + "}"
 
 
-def plain_value(module, s):
-    ty, fields = PLAIN[module]
+def plain_value(ty, s):
+    fields = PLAIN[ty][1]
     return ("struct", ty, [(n, ("f64", x)) for n, x in zip(fields, s)])
 
 
-def serde_plain(module, v):
+def serde_plain(ty, v):
     """serde's derive with every field required: by name from an object, or a sequence of exactly the field count."""
-    return serde_defaulted(v, [(n, serde_f64, MISSING) for n in PLAIN[module][1]], PLAIN[module][0])
+    return serde_defaulted(v, [(n, serde_f64, MISSING) for n in PLAIN[ty][1]], ty)
 
 
-def plain_run(module, start, ops, tick, act=None, track=()):
-    """A scenario from `start`: ("tick", dt, n) n ticks; ("act", x) the module's action (infect); ("scan", dt, n) n
-    ticks tracking the largest value of each field in `track` and the tick that first reached it, from (0.0, 0) as the
-    Rust tests' folds start; ("set", k, x) field k set. Returns (input tokens, output tokens): the final state and each
-    scan's (peak, index) pairs, or the first refusal."""
+def plain_run(start, ops, tick, act=None, track=(), acts=()):
+    """A scenario from `start`: ("tick", dt, n) n ticks; ("act", x) the state's first action (op 2); ("do", k, x)
+    action k of `acts` (op 5); ("scan", dt, n) n ticks tracking the largest value of each field in `track` and the
+    tick that first reached it, from (0.0, 0) as the Rust tests' folds start; ("set", k, x) field k set. Returns (input
+    tokens, output tokens): the final state and each scan's (peak, index) pairs, or the first refusal."""
     ins = [f(x) for x in start]
     s = list(start)
     scans = []
@@ -4758,6 +4758,10 @@ def plain_run(module, start, ops, tick, act=None, track=()):
         if op[0] == "act":
             ins += [i(2), f(op[1])]
             s = act(s, op[1])
+            continue
+        if op[0] == "do":
+            ins += [i(5), i(op[1]), f(op[2])]
+            s = acts[op[1]](s, op[2])
             continue
         if op[0] == "set":
             ins += [i(4), i(op[1]), f(op[2])]
@@ -4778,34 +4782,34 @@ def plain_run(module, start, ops, tick, act=None, track=()):
     return ins, [f(x) for x in s] + scans
 
 
-def plain_rows(m, module, states, dts, tick, cls="C"):
+def plain_rows(m, ty, states, dts, tick, cls="C"):
     """The rows every plain state gets: Default, tick over states × dts, to_json, Debug and from_json."""
-    ty = PLAIN[module][0]
-    m.row(f"{module}::{ty}::default", "A", [], [f(x) for x in plain_default(module)])
+    module = PLAIN[ty][0]
+    m.row(f"{module}::{ty}::default", "A", [], [f(x) for x in plain_default(ty)])
     for s in states:
         for dt in dts:
             out = tick(s, dt)
             m.row(f"{module}::{ty}::tick", cls, [f(x) for x in s] + [f(dt)],
                   [g.err(out)] if isinstance(out, str) else [f(x) for x in out])
     for s in states[:10]:
-        m.row(f"{module}::{ty}::to_json", "A", [f(x) for x in s], [g.s(plain_json(module, s))])
-        v = plain_value(module, s)
+        m.row(f"{module}::{ty}::to_json", "A", [f(x) for x in s], [g.s(plain_json(ty, s))])
+        v = plain_value(ty, s)
         m.row(f"{module}::{ty}::debug", "A", [f(x) for x in s],
               [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
-    for doc in plain_docs(module, states):
+    for doc in plain_docs(ty, states):
         try:
-            outs = [f(x) for x in serde_plain(module, py_json(doc))]
+            outs = [f(x) for x in serde_plain(ty, py_json(doc))]
         except (ValueError, RecursionError):
             outs = [g.err("Deserialize")]
         m.row(f"{module}::{ty}::from_json", "A", [g.sb(doc)], outs)
 
 
-def plain_docs(module, states):
+def plain_docs(ty, states):
     """Documents of a plain state: 2.0's own, 1.x saves in f32 text, each field missing, sequences of n − 1 to n + 1,
     an unknown field (ignored), serde's refusals."""
-    fields = PLAIN[module][1]
-    docs = [plain_json(module, s).encode() for s in states[:3]]
-    obj = json.loads(plain_json(module, states[0]))
+    fields = PLAIN[ty][1]
+    docs = [plain_json(ty, s).encode() for s in states[:3]]
+    obj = json.loads(plain_json(ty, states[0]))
     for k in fields:
         docs.append(json.dumps({a: b for a, b in obj.items() if a != k}, separators=(",", ":")).encode())
     f32_text = {k: float(f"{x:.8g}") for k, x in zip(fields, [0.1, 0.33333334, 0.6666667, 0.016666668])}
@@ -4813,7 +4817,7 @@ def plain_docs(module, states):
     seq = list(obj.values())
     for n in (len(fields) - 1, len(fields), len(fields) + 1):
         docs.append(json.dumps((seq + [0.0])[:n], separators=(",", ":")).encode())
-    full = plain_json(module, states[0])
+    full = plain_json(ty, states[0])
     first = f'"{fields[0]}":{rs.json_f64(states[0][0])}'
     for new in (f'"{fields[0]}":null', f'"{fields[0]}":"0.5"', f'"{fields[0]}":true', f'"{fields[0]}":1e400',
                 first + "," + first, first + ',"extra":{"x":[1,2]}', f'"{fields[0]}":1', f'"{fields[0]}":-2.5e-3'):
@@ -4822,19 +4826,28 @@ def plain_docs(module, states):
     return docs
 
 
-def plain_data(module, prefix, extra=()):
-    """src/<module>_data.cyr: the state's field names and its Default's literal."""
-    ty, fields = PLAIN[module]
-    out = [f"# mastishk — {module} data: {ty}'s field names and default literal", "#",
+def plain_data(module, items):
+    """src/<module>_data.cyr: each plain state's field names and its Default's literal; `items` is [(type, the
+    constants' prefix)]."""
+    tys = [ty for ty, _ in items]
+    what = tys[0] if len(tys) == 1 else f"the {len(tys)} region states"
+    out = [f"# mastishk — {module} data: {what}' field names and default literals" if len(tys) > 1 else
+           f"# mastishk — {module} data: {tys[0]}'s field names and default literal", "#",
            "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
            f"# Regenerate: {REGENERATE}", "#",
-           "# The name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
-           f"# little-endian words. The values are {ty}::default()'s struct literal. D1: every f32 literal is the",
+           f"# {'The name list is' if len(tys) == 1 else 'Each name list is'} NUL-separated in declaration order, as "
+           "Debug and serde write the fields, packed as",
+           f"# little-endian words. The values are {tys[0] + '::default()' if len(tys) == 1 else 'each state'}'s "
+           "struct literal. D1: every f32 literal is the" if len(tys) == 1 else
+           "# little-endian words. The values are each state's Default struct literal. D1: every f32 literal is the",
            f"# nearest f64 of its decimal text. tests/golden/{module}.tsv pins every name and value.", ""]
-    out += cyr_names(f"_MSK_{prefix}_FIELDS", fields, f"Rust: {module}::{ty}'s fields")
-    out.append(f"# Rust: {ty}::default()'s literal")
-    for n, x in zip(fields, plain_default(module)):
-        out.append(f"const MSK_{prefix}_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    for ty, prefix in items:
+        fields = PLAIN[ty][1]
+        out += cyr_names(f"_MSK_{prefix}_FIELDS", fields, f"Rust: {module}::{ty}'s fields")
+        out.append(f"# Rust: {ty}::default()'s literal")
+        for n, x in zip(fields, plain_default(ty)):
+            out.append(f"const MSK_{prefix}_DEFAULT_{n.upper()} = {cyr_value(x)};")
+        out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -4874,10 +4887,10 @@ PLAIN_DTS = [0.0, -0.0, 0.0005, 0.016, 1.0, 60.0, 600.0, 3600.0, 7200.0, 43200.0
              -1.0, -SUB, NAN, INF, -INF]
 
 
-def plain_states(module, rng, fixed):
+def plain_states(ty, rng, fixed):
     """`fixed` plus 20 random states, each field in [0, 1)."""
-    n = len(PLAIN[module][1])
-    return [list(plain_default(module))] + fixed + [[rng.unit() for _ in range(n)] for _ in range(20)]
+    n = len(PLAIN[ty][1])
+    return [list(plain_default(ty))] + fixed + [[rng.unit() for _ in range(n)] for _ in range(20)]
 
 
 def inflammation_rows():
@@ -4885,21 +4898,21 @@ def inflammation_rows():
     tryptophan_depletion, the Rust tests' time courses as scenarios (class T), serde documents and Debug text."""
     m = g.Module("inflammation")
     rng = Rng(0x696E6631)  # "inf1"
-    w = lambda **c: plain_with("inflammation", **c)  # noqa: E731
-    states = plain_states("inflammation", rng, [
+    w = lambda **c: plain_with("InflammationState", **c)  # noqa: E731
+    states = plain_states("InflammationState", rng, [
         w(microglial_activation=0.45), w(microglial_activation=1.0, cytokine_level=0.8, neuroinflammation=0.6),
         w(cytokine_level=0.05), w(cytokine_level=next_up(0.05)), w(cytokine_level=next_down(0.05)),
         w(cytokine_level=0.55), w(cytokine_level=0.525), w(microglial_activation=NAN), w(cytokine_level=INF),
         w(neuroinflammation=-0.5, sickness_behavior=2.0), w(microglial_activation=-0.0, cytokine_level=-0.0)])
-    plain_rows(m, "inflammation", states, PLAIN_DTS, if_tick)
+    plain_rows(m, "InflammationState", states, PLAIN_DTS, if_tick)
     for s in states[:12]:
         for x in [0.0, -0.0, 0.8, 1.0, 0.5, 2.5, 3.0, -1.0, 1e300, INF, -INF, NAN, SUB]:
             m.row("inflammation::InflammationState::infect", "B", [f(v) for v in s] + [f(x)],
                   [f(v) for v in if_infect(s, x)])
     for x in [0.0, -0.0, 0.8, 1.0, 1.5, 1.0 / 0.6, next_up(1.0 / 0.6), -1.0, 1e308, MAX, INF, NAN, SUB]:
         m.row("inflammation::InflammationState::tryptophan_depletion", "B", [f(x)], [f(if_tryptophan(x))])
-    D = list(plain_default("inflammation"))
-    run = lambda start, ops: plain_run("inflammation", start, ops, if_tick, if_infect, (1, 3))  # noqa: E731
+    D = list(plain_default("InflammationState"))
+    run = lambda start, ops: plain_run(start, ops, if_tick, if_infect, (1, 3))  # noqa: E731
     scenarios = [
         (D, [("act", 0.8), ("tick", 60.0, 60)]),
         (D, [("act", 1.0), ("scan", 60.0, 72 * 60)]),
@@ -4923,7 +4936,7 @@ def inflammation_rows():
 
 
 def inflammation_data():
-    return plain_data("inflammation", "INFLAMMATION_STATE")
+    return plain_data("inflammation", [("InflammationState", "INFLAMMATION_STATE")])
 
 
 # gut_brain.rs
@@ -4946,18 +4959,18 @@ def gut_brain_rows():
     (class B), scenarios (class T), serde documents and Debug text."""
     m = g.Module("gut_brain")
     rng = Rng(0x67757431)  # "gut1"
-    w = lambda **c: plain_with("gut_brain", **c)  # noqa: E731
-    states = plain_states("gut_brain", rng, [
+    w = lambda **c: plain_with("GutBrainState", **c)  # noqa: E731
+    states = plain_states("GutBrainState", rng, [
         w(gut_serotonin=1.0, vagal_tone=0.0, microbiome_diversity=1.0, interoceptive_signal=1.0),
         w(gut_serotonin=0.0, vagal_tone=1.0, microbiome_diversity=0.0, interoceptive_signal=0.0),
         w(microbiome_diversity=2.0), w(microbiome_diversity=-1.0), w(interoceptive_signal=5.0),
         w(gut_serotonin=NAN), w(vagal_tone=INF), w(microbiome_diversity=NAN), w(gut_serotonin=-0.0, vagal_tone=-0.0)])
-    plain_rows(m, "gut_brain", states, PLAIN_DTS, gb_tick)
+    plain_rows(m, "GutBrainState", states, PLAIN_DTS, gb_tick)
     for x in [0.0, -0.0, 0.5, 1.0, 0.3, 2.0, -1.0, 1e308, MAX, INF, -INF, NAN, SUB] + [rng.unit() for _ in range(20)]:
         m.row("gut_brain::GutBrainState::central_serotonin_modifier", "B", [f(x)], [f(0.8 + x * 0.4)])
         m.row("gut_brain::GutBrainState::vagal_stress_buffer", "B", [f(x)], [f(x * 0.3)])
-    D = list(plain_default("gut_brain"))
-    run = lambda start, ops: plain_run("gut_brain", start, ops, gb_tick, None, (0, 1, 3))  # noqa: E731
+    D = list(plain_default("GutBrainState"))
+    run = lambda start, ops: plain_run(start, ops, gb_tick, None, (0, 1, 3))  # noqa: E731
     scenarios = [
         (D, [("scan", 1.0, 600)]),
         (D, [("set", 1, 1.0), ("set", 2, 0.9), ("scan", 0.016, 37500)]),
@@ -4976,7 +4989,7 @@ def gut_brain_rows():
 
 
 def gut_brain_data():
-    return plain_data("gut_brain", "GUT_BRAIN_STATE")
+    return plain_data("gut_brain", [("GutBrainState", "GUT_BRAIN_STATE")])
 
 
 # autonomic.rs
@@ -5006,12 +5019,12 @@ def autonomic_rows():
     `f32::EPSILON` guard ±1 ulp (class B), scenarios (class T), serde documents and Debug text."""
     m = g.Module("autonomic")
     rng = Rng(0x61757431)  # "aut1"
-    w = lambda **c: plain_with("autonomic", **c)  # noqa: E731
-    states = plain_states("autonomic", rng, [
+    w = lambda **c: plain_with("AutonomicState", **c)  # noqa: E731
+    states = plain_states("AutonomicState", rng, [
         w(sympathetic=0.9, parasympathetic=0.1), w(sympathetic=0.0, parasympathetic=0.0), w(parasympathetic=1.0),
         w(sympathetic=1.0, parasympathetic=1.0), w(parasympathetic=1.25), w(sympathetic=1.5), w(sympathetic=NAN),
         w(parasympathetic=INF), w(hrv=NAN), w(sympathetic=-0.0, parasympathetic=-0.0)])
-    plain_rows(m, "autonomic", states, PLAIN_DTS, au_tick)
+    plain_rows(m, "AutonomicState", states, PLAIN_DTS, au_tick)
     E = rs.GUARD_EPSILON
     pairs = [(0.3, 0.5), (0.9, 0.1), (0.0, 0.0), (-0.0, 0.0), (0.0, E), (0.0, next_up(E)), (0.0, next_down(E)),
              (E, 0.0), (next_up(E), 0.0), (E / 2.0, E / 2.0), (next_up(E / 2.0), E / 2.0), (-1.0, 2.0), (1.0, -1.0),
@@ -5019,8 +5032,8 @@ def autonomic_rows():
     pairs += [(rng.unit(), rng.unit()) for _ in range(40)]
     for sy, pa in pairs:
         m.row("autonomic::AutonomicState::balance", "B", [f(sy), f(pa)], [f(au_balance(sy, pa))])
-    D = list(plain_default("autonomic"))
-    run = lambda start, ops: plain_run("autonomic", start, ops, au_tick, None, (0, 1, 2))  # noqa: E731
+    D = list(plain_default("AutonomicState"))
+    run = lambda start, ops: plain_run(start, ops, au_tick, None, (0, 1, 2))  # noqa: E731
     scenarios = [
         (w(sympathetic=0.9, parasympathetic=0.1), [("tick", 0.0, 1)]),
         (D, [("scan", 1.0, 120)]),
@@ -5039,13 +5052,301 @@ def autonomic_rows():
 
 
 def autonomic_data():
-    return plain_data("autonomic", "AUTONOMIC_STATE")
+    return plain_data("autonomic", [("AutonomicState", "AUTONOMIC_STATE")])
+
+
+# ── regions (M4) ──
+#
+# regions.rs read as text: ten plain region states, each with a Default, a tick of correctly rounded `exp`s (MPFR) in
+# the source's operation order, single-argument actions and readings. Part 1: PfcState, AmygdalaState,
+# HippocampusState, BasalGangliaState, CerebellumState.
+
+PLAIN.update({
+    "PfcState": ("regions", ["executive_control", "working_memory_load", "working_memory_capacity",
+                             "goal_maintenance", "fatigue"]),
+    "AmygdalaState": ("regions", ["activation", "threat_level", "fear_conditioning", "salience", "habituation"]),
+    "HippocampusState": ("regions", ["encoding_strength", "consolidation_rate", "context_signal",
+                                     "retrieval_strength", "neurogenesis"]),
+    "BasalGangliaState": ("regions", ["go_signal", "nogo_signal", "reward_prediction", "prediction_error",
+                                      "habit_strength"]),
+    "CerebellumState": ("regions", ["motor_precision", "timing_accuracy", "error_signal", "adaptation_rate",
+                                    "coordination"]),
+})
+
+
+def pfc_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    ec, wl, wc, gm, fa = s
+    fa = fa + (0.0 - fa) * (1.0 - hpa_exp(-0.01 * dt))
+    resting = 0.5 * (1.0 - fa * 0.5)
+    ec = rclamp(ec + (resting - ec) * (1.0 - hpa_exp(-0.05 * dt)), 0.0, 1.0)
+    wl = rclamp(wl + (0.0 - wl) * (1.0 - hpa_exp(-0.02 * dt)), 0.0, 1.0)
+    gm = gm + (0.3 - gm) * (1.0 - hpa_exp(-0.01 * dt))
+    return [ec, wl, wc, gm, fa]
+
+
+def pfc_exert(s, effort):
+    s = list(s)
+    s[0] = rmin(s[0] + effort * 0.3, 1.0)
+    s[4] = rmin(s[4] + effort * 0.1, 1.0)
+    return s
+
+
+def pfc_load(s, items):
+    s = list(s)
+    s[1] = rmin(s[1] + items, s[2])
+    return s
+
+
+def amy_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    ac, th, fc, sa, hb = s
+    resting = 0.1 + fc * 0.1
+    ac = rclamp(ac + (resting - ac) * (1.0 - hpa_exp(-0.15 * dt)), 0.0, 1.0)
+    th = th + (0.0 - th) * (1.0 - hpa_exp(-0.2 * dt))
+    sa = sa + (0.1 - sa) * (1.0 - hpa_exp(-0.1 * dt))
+    hb = hb + (0.0 - hb) * (1.0 - hpa_exp(-0.005 * dt))
+    return [ac, th, fc, sa, hb]
+
+
+def amy_threat(s, intensity):
+    ac, th, fc, sa, hb = s
+    eff = intensity * (1.0 - hb * 0.7)
+    return [rmin(ac + eff * 0.4, 1.0), rmin(th + eff * 0.5, 1.0), fc, sa, rmin(hb + 0.05, 1.0)]
+
+
+def amy_stimulus(s, x):
+    ac, th, fc, sa, hb = s
+    return [rmin(ac + x * 0.2, 1.0), th, fc, rmin(sa + x * 0.4, 1.0), hb]
+
+
+def amy_condition(s, x):
+    s = list(s)
+    s[2] = rmin(s[2] + x * 0.05, 1.0)
+    return s
+
+
+def amy_extinguish(s, x):
+    s = list(s)
+    s[2] = rmax(s[2] - x * 0.03, 0.0)
+    return s
+
+
+def hip_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    en, co, cx, rt, ng = s
+    return [en + (0.4 - en) * (1.0 - hpa_exp(-0.08 * dt)), co + (0.2 - co) * (1.0 - hpa_exp(-0.03 * dt)),
+            cx + (0.3 - cx) * (1.0 - hpa_exp(-0.05 * dt)), rt + (0.4 - rt) * (1.0 - hpa_exp(-0.04 * dt)),
+            ng + (0.5 - ng) * (1.0 - hpa_exp(-0.001 * dt))]
+
+
+def hip_encode(s, x):
+    s = list(s)
+    s[0] = rmin(s[0] + x * 0.3, 1.0)
+    return s
+
+
+def hip_context(s, x):
+    s = list(s)
+    s[2] = rmin(s[2] + x * 0.3, 1.0)
+    return s
+
+
+def bg_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    go, ng, rp, pe, hb = s
+    go = go + (0.3 - go) * (1.0 - hpa_exp(-0.1 * dt))
+    ng = ng + (0.3 - ng) * (1.0 - hpa_exp(-0.1 * dt))
+    pe = pe + (0.0 - pe) * (1.0 - hpa_exp(-0.3 * dt))
+    rp = rp + (0.3 - rp) * (1.0 - hpa_exp(-0.005 * dt))
+    return [go, ng, rp, pe, hb]
+
+
+def bg_initiate(s, x):
+    s = list(s)
+    s[0] = rmin(s[0] + x * 0.3, 1.0)
+    return s
+
+
+def bg_suppress(s, x):
+    s = list(s)
+    s[1] = rmin(s[1] + x * 0.3, 1.0)
+    return s
+
+
+def bg_reward(s, actual):
+    go, ng, rp, pe, hb = s
+    pe = rclamp(actual - rp, -1.0, 1.0)
+    rp = rclamp(rp + (actual - rp) * 0.1, 0.0, 1.0)
+    if pe > 0.0:
+        hb = rmin(hb + pe * 0.02, 1.0)
+    return [go, ng, rp, pe, hb]
+
+
+def cb_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    mp, ta, es, ar, _ = s
+    es = es + (0.0 - es) * (1.0 - hpa_exp(-0.2 * dt))
+    if es < 0.2:
+        cons = 1.0 - hpa_exp(-0.002 * dt)
+        mp = mp + (0.8 - mp) * cons
+    mp = rclamp(mp - es * ar * 0.05 * dt, 0.0, 1.0)
+    ta = rclamp(ta + (0.7 - ta) * (1.0 - hpa_exp(-0.003 * dt)), 0.0, 1.0)
+    return [mp, ta, es, ar, rclamp(mp * 0.6 + ta * 0.4, 0.0, 1.0)]
+
+
+def cb_error(s, x):
+    s = list(s)
+    s[2] = rmin(s[2] + x * 0.5, 1.0)
+    return s
+
+
+def cb_practice(s, dt):
+    s = list(s)
+    s[0] = rmin(s[0] + 0.01 * dt, 1.0)
+    s[1] = rmin(s[1] + 0.005 * dt, 1.0)
+    return s
+
+
+# Each region of part 1: (tick, [(action, fn)], [(reading, fn, kind)], tracked fields, fixed probe states).
+REGIONS_1 = {
+    "PfcState": (pfc_tick, [("exert_control", pfc_exert), ("load_working_memory", pfc_load)],
+                 [("impulse_control", lambda s: rclamp(s[0] * (1.0 - s[4] * 0.5), 0.0, 1.0), "f"),
+                  ("available_capacity", lambda s: rmax(s[2] - s[1], 0.0), "f")], (0, 4)),
+    "AmygdalaState": (amy_tick, [("perceive_threat", amy_threat), ("perceive_stimulus", amy_stimulus),
+                                 ("condition_fear", amy_condition), ("extinguish_fear", amy_extinguish)],
+                      [("threat_response", lambda s: rclamp(s[0] * s[1] * (1.0 - s[4] * 0.5), 0.0, 1.0), "f"),
+                       ("emotional_salience", lambda s: rclamp(s[3] * s[0], 0.0, 1.0), "f")], (0, 1, 4)),
+    "HippocampusState": (hip_tick, [("encode", hip_encode), ("provide_context", hip_context)],
+                         [("memory_formation_rate", lambda s: s[0] * s[1] * (0.5 + s[4] * 0.5), "f"),
+                          ("context_quality", lambda s: s[2] * s[3], "f")], (0, 2)),
+    "BasalGangliaState": (bg_tick, [("initiate_action", bg_initiate), ("suppress_action", bg_suppress),
+                                    ("receive_reward", bg_reward)],
+                          [("action_selection", lambda s: rclamp(s[0] - s[1], 0.0, 1.0), "f"),
+                           ("is_habitual", lambda s: s[4] > 0.6, "b")], (0, 3)),
+    "CerebellumState": (cb_tick, [("signal_error", cb_error), ("practice", cb_practice)],
+                        [("motor_output_quality", lambda s: rclamp(s[4] * (1.0 - s[2] * 0.5), 0.0, 1.0), "f"),
+                         ("timing_quality", lambda s: rclamp(s[1] * (1.0 - s[2] * 0.3), 0.0, 1.0), "f")], (0, 2, 4)),
+}
+
+REGION_ARGS = [0.0, -0.0, 0.1, 0.5, 0.8, 1.0, 2.0, 3.5, 10.0, -0.5, -2.0, 1e300, MAX, INF, -INF, NAN, SUB]
+
+
+def region_rows(m, ty, rng, fixed, scenarios):
+    """A region's rows: the plain ones, each action over states × arguments (class B), each reading over the states
+    (class B, or A for a bool), and its scenarios (class T)."""
+    tick, acts, reads, track = REGIONS_1[ty]
+    states = plain_states(ty, rng, fixed)
+    plain_rows(m, ty, states, PLAIN_DTS, tick)
+    for name, fn in acts:
+        for s in states[:12] + states[-4:]:
+            for x in REGION_ARGS:
+                m.row(f"regions::{ty}::{name}", "B", [f(v) for v in s] + [f(x)], [f(v) for v in fn(s, x)])
+    for name, fn, kind in reads:
+        for s in states:
+            out = fn(s)
+            m.row(f"regions::{ty}::{name}", "A" if kind == "b" else "B", [f(v) for v in s],
+                  [g.b(out)] if kind == "b" else [f(out)])
+    for start, ops in scenarios:
+        ins, outs = plain_run(start, ops, tick, acts[0][1], track, [fn for _, fn in acts])
+        m.row(f"regions::{ty}::run", "T", ins, outs)
+
+
+def regions_rows():
+    """regions.rs (M4 part 1): PfcState, AmygdalaState, HippocampusState, BasalGangliaState and CerebellumState —
+    each Default, tick (class C: the `exp`s by MPFR), action and reading, the Rust tests' runs as scenarios (class T),
+    serde documents and Debug text."""
+    m = g.Module("regions")
+    rng = Rng(0x72656731)  # "reg1"
+    pw = lambda **c: plain_with("PfcState", **c)  # noqa: E731
+    region_rows(m, "PfcState", rng, [
+        pw(fatigue=0.8), pw(fatigue=1.0, executive_control=1.0), pw(working_memory_load=0.7),
+        pw(working_memory_load=0.9, working_memory_capacity=0.4), pw(fatigue=NAN), pw(executive_control=INF),
+        pw(goal_maintenance=-1.0), pw(fatigue=-0.0, working_memory_load=-0.0), pw(working_memory_capacity=NAN)], [
+        (pw(fatigue=0.8), [("tick", 1.0, 1000)]),
+        (list(plain_default("PfcState")), [("act", 0.8), ("scan", 1.0, 120)]),
+        (list(plain_default("PfcState")), [("do", 1, 2.0), ("do", 1, 0.3), ("scan", 0.016, 3750)]),
+        (list(plain_default("PfcState")), [("act", 1.0), ("act", 1.0), ("act", 1.0), ("tick", 60.0, 10)]),
+        (list(plain_default("PfcState")), [("act", 0.5), ("tick", 600.0, 1), ("tick", -1.0, 1)]),
+    ])
+    aw = lambda **c: plain_with("AmygdalaState", **c)  # noqa: E731
+    AD = list(plain_default("AmygdalaState"))
+    region_rows(m, "AmygdalaState", rng, [
+        aw(habituation=1.0), aw(habituation=0.5, threat_level=0.9), aw(fear_conditioning=1.0, activation=0.9),
+        aw(activation=NAN), aw(threat_level=INF), aw(salience=-0.5), aw(habituation=2.0),
+        aw(activation=-0.0, threat_level=-0.0)], [
+        (AD, [("act", 0.5), ("tick", 5.0, 1)] * 20),
+        (AD, [("do", 2, 1.0), ("do", 3, 1.0)]),
+        (AD, [("act", 1.0), ("scan", 1.0, 100)]),
+        (AD, [("do", 1, 0.9), ("act", 0.4), ("scan", 0.016, 3750)]),
+        (AD, [("do", 2, 1.0)] * 30 + [("scan", 10.0, 60)]),
+        (AD, [("act", 1.0), ("tick", NAN, 1)]),
+    ])
+    hw = lambda **c: plain_with("HippocampusState", **c)  # noqa: E731
+    HD = list(plain_default("HippocampusState"))
+    region_rows(m, "HippocampusState", rng, [
+        hw(encoding_strength=1.0, neurogenesis=1.0), hw(neurogenesis=0.0), hw(consolidation_rate=NAN),
+        hw(context_signal=INF), hw(retrieval_strength=-1.0), hw(encoding_strength=-0.0)], [
+        (HD, [("act", 0.8)]),
+        (HD, [("act", 0.8), ("do", 1, 0.5), ("scan", 1.0, 300)]),
+        (HD, [("tick", 3600.0, 24)]),
+        (HD, [("act", 1.0), ("scan", 0.016, 3750)]),
+        (HD, [("tick", -0.5, 1)]),
+    ])
+    bw = lambda **c: plain_with("BasalGangliaState", **c)  # noqa: E731
+    BD = list(plain_default("BasalGangliaState"))
+    region_rows(m, "BasalGangliaState", rng, [
+        bw(habit_strength=0.6), bw(habit_strength=next_up(0.6)), bw(habit_strength=next_down(0.6)),
+        bw(reward_prediction=1.0), bw(reward_prediction=0.0, prediction_error=-1.0), bw(go_signal=NAN),
+        bw(nogo_signal=INF), bw(prediction_error=-0.0)], [
+        (BD, [("act", 0.8)]),
+        (BD, [("do", 2, 0.9)]),
+        (BD, [("do", 2, 1.0)]),
+        (BD, [("do", 2, 1.0), ("tick", 1.0, 1)] * 100),
+        (BD, [("act", 0.8), ("do", 1, 0.4), ("scan", 0.5, 60)]),
+        (BD, [("do", 2, 0.0), ("do", 2, -3.0), ("do", 2, 4.0), ("scan", 60.0, 60)]),
+        (BD, [("tick", INF, 1)]),
+    ])
+    cw = lambda **c: plain_with("CerebellumState", **c)  # noqa: E731
+    CD = list(plain_default("CerebellumState"))
+    region_rows(m, "CerebellumState", rng, [
+        cw(error_signal=0.2), cw(error_signal=next_up(0.2)), cw(error_signal=next_down(0.2)),
+        cw(error_signal=1.0, adaptation_rate=1.0), cw(motor_precision=1.0, timing_accuracy=1.0),
+        cw(error_signal=NAN), cw(adaptation_rate=INF), cw(motor_precision=-0.0)], [
+        (CD, [("act", 0.8), ("tick", 1.0, 50)]),
+        (CD, [("do", 1, 10.0)]),
+        (CD, [("tick", 0.0, 1)]),
+        (CD, [("act", 0.8), ("scan", 0.016, 3750)]),
+        (CD, [("act", 0.8), ("scan", 1.0, 60)]),
+        (CD, [("act", 1.0), ("tick", 60.0, 1)]),
+        (CD, [("do", 1, 100.0), ("act", 0.3), ("scan", 10.0, 90)]),
+        (CD, [("tick", -1.0, 1)]),
+    ])
+    return m
+
+
+def regions_data():
+    return plain_data("regions", [("PfcState", "PFC_STATE"), ("AmygdalaState", "AMYGDALA_STATE"),
+                                  ("HippocampusState", "HIPPOCAMPUS_STATE"),
+                                  ("BasalGangliaState", "BASAL_GANGLIA_STATE"),
+                                  ("CerebellumState", "CEREBELLUM_STATE")])
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
-           ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows)]
+           ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
+           ("regions", regions_rows)]
 
 
 def outputs():
@@ -5064,6 +5365,7 @@ def outputs():
     out["src/inflammation_data.cyr"] = inflammation_data()
     out["src/gut_brain_data.cyr"] = gut_brain_data()
     out["src/autonomic_data.cyr"] = autonomic_data()
+    out["src/regions_data.cyr"] = regions_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"
