@@ -25,6 +25,8 @@
 #   is accepted under ADR 004;
 # - `debug` rows (M1 part 3b): src/debug.cyr's `{:?}` of an f64 and the derived Debug of each shape, `{:?}` and
 #   `{:#?}`, class A;
+# - `neurotransmitter` rows (M2a part 1): every public method of TransmitterState and NeurotransmitterProfile, the
+#   profile's Default, serde documents and Debug text; ticks class C (0 ulp), trajectories class T, the rest A;
 # - `math` rows: classes A and B on the builtins (abs, ceil), unary minus and src/mathx.cyr's Rust-semantics helpers;
 #   class C (exp, ln, cos, powf) on src/crmath.cyr's correctly rounded primitives (vendored from kimiya 2.0.1), at
 #   0 ulp (ADR 003). The stdlib's counterparts run as ungated shadow lines (port-parity.md §0, §2).
@@ -40,6 +42,8 @@ include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
 include "src/debug.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -543,6 +547,204 @@ fn _par_debug(fp, fl): i64 {
     return 1;
 }
 
+# ── neurotransmitter rows ───────────────────────────────────────────────────────────
+# src/neurotransmitter.cyr (M2a part 1). A TransmitterState is its 4 f64 words and a NeurotransmitterProfile its 49 (12
+# states and the phasic burst, in declaration order): a row's inputs load straight into the struct's memory.
+
+var _par_ntp[392];
+var _par_nts[32];
+
+# Loads `n` input words, from input `k0` on, into `w`.
+fn _par_load_words(w, k0, n) {
+    var j = 0;
+    while (j < n) {
+        store64(w + 8 * j, _par_in(k0 + j));
+        j = j + 1;
+    }
+    return 0;
+}
+
+# A Result's refusal as E:<variant>, or the `n` words at `w`.
+fn _par_got_result_words(t, v, w, n) {
+    if (is_err_result(t) == 1) {
+        _par_got_err(v);
+    } else {
+        _par_got_words(w, n);
+    }
+    return 0;
+}
+
+# The neurotransmitter rows.
+fn _par_neurotransmitter(fp, fl): i64 {
+    var ts = &_par_nts;
+    var pr = &_par_ntp;
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "neurotransmitter::TransmitterState::at_baseline") == 1 && n == 3) {
+        var b: f64 = _par_in(0);
+        var s: f64 = _par_in(1);
+        var c: f64 = _par_in(2);
+        msk_transmitter_state_at_baseline(ts, b, s, c);
+        _par_got_words(ts, 4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::TransmitterState::stimulate") == 1 && n == 5) {
+        _par_load_words(ts, 0, 4);
+        var dl: f64 = _par_in(4);
+        msk_transmitter_state_stimulate(ts, dl);
+        _par_got_words(ts, 4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::TransmitterState::deviation") == 1 && n == 4) {
+        _par_load_words(ts, 0, 4);
+        var d: f64 = msk_transmitter_state_deviation(ts);
+        _par_got_f(d);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::TransmitterState::tick") == 1 && n == 5) {
+        _par_load_words(ts, 0, 4);
+        var dt: f64 = _par_in(4);
+        var t, v = msk_transmitter_state_tick(ts, dt);
+        _par_got_result_words(t, v, ts, 4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::default") == 1) {
+        msk_neurotransmitter_profile_default(pr);
+        _par_got_words(pr, 49);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::tick_all") == 1 && n == 50) {
+        _par_load_words(pr, 0, 49);
+        var dt2: f64 = _par_in(49);
+        var t2, v2 = msk_neurotransmitter_profile_tick_all(pr, dt2);
+        _par_got_result_words(t2, v2, pr, 49);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::tick_all_n") == 1 && n == 51) {
+        _par_load_words(pr, 0, 49);
+        var dt3: f64 = _par_in(49);
+        var steps = _par_in(50);
+        var k = 0;
+        while (k < steps) {
+            var t3, v3 = msk_neurotransmitter_profile_tick_all(pr, dt3);
+            if (is_err_result(t3) == 1) { return 0 - 1; }
+            k = k + 1;
+        }
+        _par_got_words(pr, 49);
+        return 1;
+    }
+    msk_neurotransmitter_profile_default(pr);
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::fire_dopamine_burst") == 1 && n == 2) {
+        var ph: f64 = _par_in(0);
+        var mag: f64 = _par_in(1);
+        store64(pr + _MSK_NTP_PHASIC, ph);
+        msk_neurotransmitter_profile_fire_dopamine_burst(pr, mag);
+        var r1: f64 = load64(pr + _MSK_NTP_PHASIC);
+        _par_got_f(r1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::inhibition_ratio") == 1 && n == 2) {
+        var ga: f64 = _par_in(0);
+        var gl: f64 = _par_in(1);
+        store64(pr + _MSK_NTP_GABA, ga);
+        store64(pr + _MSK_NTP_GLUTAMATE, gl);
+        var r2: f64 = msk_neurotransmitter_profile_inhibition_ratio(pr);
+        _par_got_f(r2);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::arousal") == 1 && n == 3) {
+        var ne: f64 = _par_in(0);
+        var gl2: f64 = _par_in(1);
+        var ga2: f64 = _par_in(2);
+        store64(pr + _MSK_NTP_NOREPINEPHRINE, ne);
+        store64(pr + _MSK_NTP_GLUTAMATE, gl2);
+        store64(pr + _MSK_NTP_GABA, ga2);
+        var r3: f64 = msk_neurotransmitter_profile_arousal(pr);
+        _par_got_f(r3);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::reward_sensitivity") == 1 && n == 1) {
+        var da: f64 = _par_in(0);
+        store64(pr + _MSK_NTP_DOPAMINE, da);
+        var r4: f64 = msk_neurotransmitter_profile_reward_sensitivity(pr);
+        _par_got_f(r4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::plasticity_rate") == 1 && n == 1) {
+        var bd: f64 = _par_in(0);
+        store64(pr + _MSK_NTP_BDNF, bd);
+        var r5: f64 = msk_neurotransmitter_profile_plasticity_rate(pr);
+        _par_got_f(r5);
+        return 1;
+    }
+    return _par_neurotransmitter_text(fp, fl);
+}
+
+# The neurotransmitter serde and Debug rows.
+fn _par_neurotransmitter_text(fp, fl): i64 {
+    var ts = &_par_nts;
+    var pr = &_par_ntp;
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::to_json") == 1 && n == 49) {
+        _par_load_words(pr, 0, 49);
+        var t, v = msk_neurotransmitter_profile_to_json(sb, pr);
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::TransmitterState::to_json") == 1 && n == 4) {
+        _par_load_words(ts, 0, 4);
+        var t2, v2 = msk_transmitter_state_to_json(sb, ts);
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var alt = 0;
+    if (_par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::debug") == 1 && n == 49) {
+        _par_load_words(pr, 0, 49);
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t3, v3 = msk_neurotransmitter_profile_debug(a, sb, alt, pr);
+            if (is_err_result(t3) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    if (_par_eq(fp, fl, "neurotransmitter::TransmitterState::debug") == 1 && n == 4) {
+        _par_load_words(ts, 0, 4);
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t4, v4 = msk_transmitter_state_debug(a, sb, alt, ts);
+            if (is_err_result(t4) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    var lw[8];
+    var is_ntp = _par_eq(fp, fl, "neurotransmitter::NeurotransmitterProfile::from_json");
+    var is_ts = _par_eq(fp, fl, "neurotransmitter::TransmitterState::from_json");
+    if (is_ntp == 1 || is_ts == 1) {
+        if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+        reset_via(_par_jarena);
+        var dp = _par_in_bytes(0, &lw);
+        if (dp == 0) { return 0 - 1; }
+        if (is_ntp == 1) {
+            var t5, v5 = msk_neurotransmitter_profile_from_json_a(_par_jarena, dp, load64(&lw), pr);
+            _par_got_result_words(t5, v5, pr, 49);
+        } else {
+            var t6, v6 = msk_transmitter_state_from_json_a(_par_jarena, dp, load64(&lw), ts);
+            _par_got_result_words(t6, v6, ts, 4);
+        }
+        return 1;
+    }
+    return 0;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -554,6 +756,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "logging") == 1) { return _par_logging(fp, fl); }
     if (_par_eq(mp, ml, "json") == 1) { return _par_json(fp, fl); }
     if (_par_eq(mp, ml, "debug") == 1) { return _par_debug(fp, fl); }
+    if (_par_eq(mp, ml, "neurotransmitter") == 1) { return _par_neurotransmitter(fp, fl); }
     return 0;
 }
 
@@ -625,16 +828,17 @@ fn _par_shadows(mp, ml, fp, fl, cls) {
     return 0;
 }
 
-# The class-C bound for a function, in ulps; -1 when none is set. Every class-C function runs on a correctly rounded
-# primitive and is compared at 0 ulp against the accurate value (ADR 003). A shadow line is no function here, so it
-# stays measured.
+# The class-C bound for a function, in ulps: 0 for every golden function (port plan §6.1: class C is 0 ulp against the
+# MPFR-evaluated reference, the four primitives and every integrator step that calls one; ADR 003), and -1 for a
+# shadow line (`f64::exp ~ f64_exp builtin`: the stdlib's counterpart, measured, never gated).
 #must_use
 fn _par_c_bound(fp, fl): i64 {
-    if (_par_eq(fp, fl, "f64::exp") == 1) { return 0; }
-    if (_par_eq(fp, fl, "f64::ln") == 1) { return 0; }
-    if (_par_eq(fp, fl, "f64::cos") == 1) { return 0; }
-    if (_par_eq(fp, fl, "f64::powf") == 1) { return 0; }
-    return 0 - 1;
+    var k = 0;
+    while (k + 2 < fl) {
+        if (load8(fp + k) == 32 && load8(fp + k + 1) == 126 && load8(fp + k + 2) == 32) { return 0 - 1; }
+        k = k + 1;
+    }
+    return 0;
 }
 
 # The ADR accepting a divergent row, or 0. ADR 002 row 15 (the `as u64` ceiling) and row 8 (a refused MASTISHK_LOG

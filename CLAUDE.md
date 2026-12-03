@@ -54,7 +54,7 @@ python3 -I -B scripts/oracle/debug_xcheck.py .    # the Debug models against rus
 python3 -I -B scripts/vendor_str_debug.py . --check  # src/str_debug_data.cyr against pravash's tag 2.0.1
 ```
 
-Generated files are never edited by hand: `src/constants.cyr`, `tests/parity_const.cyr` (gen.py),
+Generated files are never edited by hand: `src/constants.cyr`, `src/<module>_data.cyr`, `tests/parity_const.cyr` (gen.py),
 `src/crmath.cyr`, `src/crmath_data.cyr` (vendor_crmath.py) and `src/str_debug_data.cyr` (vendor_str_debug.py).
 
 ## Development Process

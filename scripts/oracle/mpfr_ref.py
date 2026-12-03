@@ -157,9 +157,11 @@ def _same(x, y):
 
 
 def check(root):
-    """Every class-C math row: one call, its golden output exactly the correctly rounded value."""
+    """Every class-C math row: one call, its golden output exactly the correctly rounded value. A module's class C and
+    T rows (a tick calling these primitives) come from gen.py's model on this binding; `gen.py --check` re-derives
+    them, so here they are counted. A primitive (`f64::…`) with no model here refuses, so none is skipped."""
     golden = pathlib.Path(root) / "tests" / "golden"
-    rows = bad = 0
+    rows = bad = module_rows = 0
     for path in sorted(golden.glob("*.tsv")):
         for line in path.read_text().splitlines():
             if line.startswith("#"):
@@ -167,8 +169,11 @@ def check(root):
             fn, cls, ins, outs, _ = line.split("\t")
             if cls not in ("C", "T"):
                 continue
+            if fn not in CR_FN and not fn.startswith("f64::"):
+                module_rows += 1
+                continue
             if fn not in CR_FN:
-                raise SystemExit(f"mpfr_ref: {path.name}: no model for class-{cls} fn {fn} (add it with its module)")
+                raise SystemExit(f"mpfr_ref: {path.name}: no model for class-{cls} fn {fn} (add it here)")
             args = [_f(t) for t in ins.split()]
             want = CR_FN[fn](*args)
             got = _f(outs.split()[0])
@@ -176,7 +181,8 @@ def check(root):
             if not _same(want, got):
                 bad += 1
                 print(f"FAILED {path.name}: {fn}{tuple(args)} golden {got!r} != MPFR {want!r}")
-    print(f"mpfr_ref --check: {rows} class C/T rows, {bad} failed (MPFR {VERSION})")
+    print(f"mpfr_ref --check: {rows} class C/T rows, {bad} failed (MPFR {VERSION}); {module_rows} module rows on "
+          f"these primitives, re-derived by gen.py --check")
     return bad
 
 

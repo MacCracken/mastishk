@@ -446,3 +446,31 @@ every row).
   and the reserve bound.
 - **Benchmarks** (x86_64): `{:?}` of 1/60, 3.50 µs (17 digits); a TransmitterState in `{:#?}`, 2.93 µs.
 - **Gates:** every check of `scripts/gates.sh` passes (185 s), `debug_xcheck.py` and `vendor_str_debug.py --check` among them; the four targets print one parity summary line (36,689 ok, 16 accepted), warning-free.
+
+### 4.5 neurotransmitter (M2a part 1, 2026-12-02)
+
+- **Rows:** 2,094, all ok:
+  - TransmitterState: `at_baseline`, `stimulate` (12 levels × 12 deltas: ±0, the clamps, ±1e-17, ±inf, NaN),
+    `deviation`, and `tick` (53 states × 17 time steps: 0, −0, 0.5 ms to 1 day, 1e30, f64::MAX, the refused
+    negatives and non-finites), class C;
+  - NeurotransmitterProfile: the Default (49 values), `tick_all` (32 profiles × 17 time steps, class C),
+    `fire_dopamine_burst`, `inhibition_ratio` (its guard at 2⁻²³ and one ulp either side, NaN levels), `arousal`,
+    `reward_sensitivity` and `plasticity_rate`;
+  - five trajectories (class T): a stimulated profile ticked 3,750 times at 16 ms, 3,600 at 1 s, 1,440 at 1 min,
+    144 at 10 min and 2,000 at 0.5 ms, every field at the end, bit for bit;
+  - the serde documents (27 profile readings, among them a 1.x save without histamine, endocannabinoid and orexin and
+    in f32 text, sequence forms of 9 to 14 entries, a null field, a short inner struct, a repeated field, a string
+    level), the writers, and the Debug text of both types in both forms.
+- **The ticks are 0 ulp.** Every class C row matches the MPFR-evaluated model bit for bit. That is now gated: the
+  harness's class C bound had been set only for the four primitives, so until this part a class C row of any other
+  function would have been counted as measured. It is 0 for every golden function and -1 only for the stdlib's
+  shadow lines.
+- **Tests:** `tests/neurotransmitter.tcyr` has 28 assertions: neurotransmitter.rs's 12 tests and tests/integration.rs's
+  `test_neurotransmitter_profile_serde_roundtrip` and `test_stress_raises_arousal`, as written, plus the three
+  events' text. Surface parity finds all 19 public items.
+- **Fuzz:** the profile's reader joins the harness, seeded with the default document: 410 of 50,000 mutated inputs
+  read as a profile, every value finite.
+- **Benchmark:** `neurotransmitter_tick_all`, 938 ns against Rust's 67.07 ns (14.0×; `docs/benchmarks-rust-v-cyrius.md`).
+  The 13 correctly rounded `exp` calls account for about 660 ns of it, at P11's ~51 ns each.
+- **The reference checks:** `mpfr_ref.py --check` re-derives the 2,680 primitive rows from MPFR as before. It now counts the module rows built on those primitives (1,450 class C and T), which `gen.py --check` re-derives with the module's model. An `f64::` primitive with no model there still refuses.
+- **Gates:** `scripts/gates.sh` exits 0 in 216 s; the four targets print one parity summary line (38,783 ok, 16 accepted), warning-free.

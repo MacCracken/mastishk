@@ -62,4 +62,6 @@ modules = [
     "src/logging.cyr",
     "src/json.cyr",
     "src/debug.cyr",
+    "src/neurotransmitter_data.cyr",
+    "src/neurotransmitter.cyr",
 ]

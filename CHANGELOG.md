@@ -89,6 +89,24 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **neurotransmitter** (M2a part 1) — `src/neurotransmitter.cyr`, the port of `neurotransmitter.rs`, the first spec
+  module:
+  - `MskTransmitterState` and `MskNeurotransmitterProfile` (twelve transmitters and the phasic dopamine burst), with
+    every method: `at_baseline`, `stimulate`, `tick`, `deviation`, `tick_all`, `fire_dopamine_burst`,
+    `inhibition_ratio` (its `f32::EPSILON` guard kept as `_MSK_GUARD_EPSILON` = 2⁻²³, D12), `arousal`,
+    `reward_sensitivity`, `plasticity_rate`, and the profile's Default;
+  - serde codecs for both types, reading a 1.x save that lacks histamine, endocannabinoid and orexin with their
+    serde defaults, in object or sequence form;
+  - Debug writers for both types, in `{:?}` and `{:#?}`;
+  - the three tracing events.
+- **`src/neurotransmitter_data.cyr`** — generated from `NeurotransmitterProfile::default()`'s literal and its serde
+  default functions.
+- **The neurotransmitter rows** — 2,094 golden rows, all ok: every method over each field's edges and seeded states
+  (the ticks class C at 0 ulp), five trajectories of 144 to 3,750 ticks (class T), and the documents and Debug text.
+- **`tests/neurotransmitter.tcyr`** (28 assertions) — neurotransmitter.rs's 12 tests, tests/integration.rs's two that
+  need only the profile, and the three events' text. The profile's readers join the fuzz harness.
+- **`docs/benchmarks-rust-v-cyrius.md`** — the record of every Rust benchmark's twin. First: `neurotransmitter_tick_all`,
+  938 ns against Rust's 67.07 ns (14.0×), most of it the 13 correctly rounded `exp` calls.
 - **debug** (M1 part 3b) — `src/debug.cyr`, the primitives of Rust's derived Debug (D11, ADR 004):
   - `{:?}` of an f64 (core's `float_to_general_debug`), on fmtf's digit core;
   - the `{:?}` / `{:#?}` layout of core's DebugStruct, DebugTuple and DebugList, four spaces a nesting level;
@@ -115,6 +133,9 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   reuse and each helper's edges. The JSON readers join the fuzz harness, and their benches join the bench file.
 
 ### Fixed
+- **The parity harness gates every class C row at 0 ulp.** Its bound table listed only the four math primitives, so a
+  class C row of any other function was counted as measured, not compared. The neurotransmitter ticks were the first
+  such rows; every one is at 0 ulp. Only the stdlib's shadow lines stay measured.
 - **Rust's `{:?}` of a str escapes what rustc escapes.** Part 1 rebuilt rustc's escape set from the general category
   and Grapheme_Extend, and pravash's recording of rustc showed that rule wrong on 6 code points: rustc escapes the four
   Hangul fillers and writes U+FF9E and U+FF9F as they are. The set is now rustc's own (`src/str_debug_data.cyr`), which

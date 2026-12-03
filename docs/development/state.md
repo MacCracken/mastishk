@@ -25,7 +25,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M1 part 3a: `src/json.cyr`, its rows, `json_xcheck.py` | done 2026-12-02 |
 | M1 part 3b: Debug's primitives, rustc's str escape set | done 2026-12-02 |
 | **M1** | **done 2026-12-02** |
-| M2a Neurotransmitters and receptors | next |
+| M2a part 1: neurotransmitter | done 2026-12-02 |
+| M2a part 2: receptor's enums, ReceptorState, ReceptorOccupancies | next |
+| M2a part 3: ReceptorMap | — |
 | M2–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -190,6 +192,18 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 
 **M1 done 2026-12-02.**
 
+**M2a part 1, 2026-12-02:**
+- **`src/neurotransmitter.cyr`:** TransmitterState and NeurotransmitterProfile, every method, the Default (generated:
+  `src/neurotransmitter_data.cyr`), the serde codecs with 1.x's missing fields defaulted, the Debug writers and the
+  three events. `_MSK_GUARD_EPSILON` (2⁻²³, D12) joins `src/mathx.cyr` with the first guard.
+- **Rows:** 2,094, all ok (1,445 class C at 0 ulp, 644 A, 5 trajectories T). The harness now gates every class C
+  row; its bound table had covered only the four primitives.
+- **Tests:** `tests/neurotransmitter.tcyr`, 28 assertions: the 12 Rust unit tests, 2 integration tests and the events.
+  Surface parity: neurotransmitter 19 of 19. Ledger: 21 of 325.
+- **Bench:** `neurotransmitter_tick_all` 938 ns against Rust's 67.07 ns (14.0×), recorded in
+  `docs/benchmarks-rust-v-cyrius.md`; the `exp` cache is its named remedy.
+- **Gates:** `scripts/gates.sh` exits 0 in 216 s: 38,783 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them. `mpfr_ref.py --check` now counts a module's class C rows (1,450), which `gen.py --check` re-derives, and still re-checks the 2,680 primitive rows against MPFR
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -202,17 +216,18 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/constants.cyr` is generated;
   - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
   - `src/mathx.cyr` holds the helpers;
-  - `src/error.cyr` and `src/logging.cyr` are the ported spec modules; `src/json.cyr` and `src/debug.cyr` hold the
-    codecs' and Debug writers' helpers.
+  - the ported spec modules are `src/error.cyr`, `src/logging.cyr` and `src/neurotransmitter.cyr` (its data
+    generated); `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers' helpers.
 
 ## Tests
 
-- **Parity corpus:** 36,705 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544): 36,689 ok and 16 accepted (ADR 004) on three targets.
+- **Parity corpus:** 38,799 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544, neurotransmitter 2,094): 38,783 ok and 16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32; the smoke suite 2.
-- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers). **Benches:** 13 in
-  `tests/mastishk.bcyr`.
+  32, `tests/neurotransmitter.tcyr` 28; the smoke suite 2.
+- **Rust test ledger:** 21 of 325.
+- **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's codec). **Benches:** 14
+  in `tests/mastishk.bcyr`, one a Rust twin.
 - **Rust test ledger:** 7 of 325 (289 unit, 36 integration): error.rs's 3 and tests/integration.rs's 4
   error-Display tests. None is due unported.
 
@@ -230,8 +245,8 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M2a, Neurotransmitters and receptors (port plan §7): `neurotransmitter.rs` and `receptor.rs`, the first spec modules,
-each with its Defaults, its serde codecs on src/json.cyr, its Debug writers on src/debug.cyr, its golden rows and its
-Rust tests (33 due at M2a).
+M2a part 2: receptor.rs's TransporterType and ReceptorSubtype enums, ReceptorState with its exact per-regime `relax`
+and `time_to_reach` (class C, `ln` and `exp`), and ReceptorOccupancies. Part 3: ReceptorMap, its quiescent fast path
+and `tick_all`, and the `receptor_map_tick_occupied` twin. Open: the `exp` cache, once a decision on when.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 7 ported; 33 at M2a, 32 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 21 ported; 19 at M2a, 32 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -23,14 +23,14 @@
 | `src/gut_brain.rs` | 3 | 0 | 0 | 3 (M3) |
 | `src/hpa.rs` | 17 | 0 | 0 | 17 (M3) |
 | `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
-| `src/neurotransmitter.rs` | 12 | 0 | 0 | 12 (M2a) |
+| `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
 | `src/pharmacology.rs` | 31 | 0 | 0 | 31 (M2b) |
 | `src/receptor.rs` | 19 | 0 | 0 | 19 (M2a) |
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
-| `tests/integration.rs` | 36 | 4 | 0 | 2 (M2a), 1 (M2b), 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **7** | **0** | |
+| `tests/integration.rs` | 36 | 6 | 0 | 1 (M2b), 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
+| **Total** | **325** | **21** | **0** | |
 
 ## Where each is ported
 
@@ -39,7 +39,21 @@
 | `src/error.rs` `test_validate_dt_accepts_zero_and_positive` | `tests/error.tcyr` `accepts_zero_and_positive` |
 | `src/error.rs` `test_validate_dt_rejects_negative` | `tests/error.tcyr` `rejects_negative` |
 | `src/error.rs` `test_validate_dt_rejects_non_finite` | `tests/error.tcyr` `rejects_non_finite` |
+| `src/neurotransmitter.rs` `test_arousal_boundary_clamp` | `tests/neurotransmitter.tcyr` `arousal_boundary_clamp` |
+| `src/neurotransmitter.rs` `test_inhibition_ratio_zero_glutamate` | `tests/neurotransmitter.tcyr` `inhibition_ratio_zero_glutamate` |
+| `src/neurotransmitter.rs` `test_negative_dt_rejected` | `tests/neurotransmitter.tcyr` `negative_dt_rejected` |
+| `src/neurotransmitter.rs` `test_plasticity_rate` | `tests/neurotransmitter.tcyr` `plasticity_rate` |
+| `src/neurotransmitter.rs` `test_profile_default` | `tests/neurotransmitter.tcyr` `profile_default` |
+| `src/neurotransmitter.rs` `test_reward_sensitivity` | `tests/neurotransmitter.tcyr` `reward_sensitivity` |
+| `src/neurotransmitter.rs` `test_serde_roundtrip` | `tests/neurotransmitter.tcyr` `serde_roundtrip` |
+| `src/neurotransmitter.rs` `test_stimulate_clamps` | `tests/neurotransmitter.tcyr` `stimulate_clamps` |
+| `src/neurotransmitter.rs` `test_tick_all` | `tests/neurotransmitter.tcyr` `tick_all` |
+| `src/neurotransmitter.rs` `test_tick_toward_baseline` | `tests/neurotransmitter.tcyr` `tick_toward_baseline` |
+| `src/neurotransmitter.rs` `test_transmitter_at_baseline` | `tests/neurotransmitter.tcyr` `transmitter_at_baseline` |
+| `src/neurotransmitter.rs` `test_zero_dt_is_noop` | `tests/neurotransmitter.tcyr` `zero_dt_is_noop` |
 | `tests/integration.rs` `test_error_display_invalid_circuit` | `tests/error.tcyr` `display_invalid_circuit` |
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |
 | `tests/integration.rs` `test_error_display_level_out_of_range` | `tests/error.tcyr` `display_level_out_of_range` |
 | `tests/integration.rs` `test_error_display_negative_time_delta` | `tests/error.tcyr` `display_negative_time_delta` |
+| `tests/integration.rs` `test_neurotransmitter_profile_serde_roundtrip` | `tests/neurotransmitter.tcyr` `profile_serde_roundtrip` |
+| `tests/integration.rs` `test_stress_raises_arousal` | `tests/neurotransmitter.tcyr` `stress_raises_arousal` |

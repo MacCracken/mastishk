@@ -83,9 +83,10 @@ length.
 
 ## As built (M1 part 3b, 2026-12-02)
 
-`src/debug.cyr` holds Debug's primitives. A type's writer is `msk_<type>_debug(a, sb, alt, depth, p)`: it takes the
-builder's allocator, as the JSON writers do, so it can reserve first and never abort. Point 4's `(sb, alternate)`
-gains the allocator and the nesting depth.
+`src/debug.cyr` holds Debug's primitives. A type's writer is `msk_<type>_debug(a, sb, alt, p): Result` over a
+nestable `_msk_<type>_dbg(a, sb, alt, depth, p)` that returns 0 or -1 for a containing type's writer to OR (M2a
+part 1: `msk_transmitter_state_debug`, `msk_neurotransmitter_profile_debug`). It takes the builder's allocator, as
+the JSON writers do, so it can reserve first and never abort. Point 4's `(sb, alternate)` gains the allocator.
 
 - **An f64:** `_msk_fmt_f64_debug` is core's `float_to_general_debug`, on fmtf's digit core. It writes the shortest
   digits with an exact tie rounded up, as Display does: exponent form `d.ddde<k>` when x is not 0 and |x| < 1e-4 or

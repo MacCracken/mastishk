@@ -30,10 +30,10 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
-PORTED = ["error", "logging"]
+PORTED = ["error", "logging", "neurotransmitter"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "neurotransmitter": "M2a", "receptor": "M2a", "pharmacology": "M2b",
+    "receptor": "M2a", "pharmacology": "M2b",
     "hpa": "M3", "chronobiology": "M3", "sleep": "M3", "inflammation": "M3", "gut_brain": "M3", "autonomic": "M3",
     "regions": "M4", "dmn": "M4", "eeg": "M4", "circuit": "M4",
     "spiking": "M5",
@@ -48,6 +48,8 @@ PREFIX = {"logging": "msk_log_"}
 # Rust type -> (Cyrius type, the `msk_<t>_` prefix of its functions). Each module adds its types at its milestone.
 TYPES = {
     "MastishkError": ("MskError", "error"),
+    "TransmitterState": ("MskTransmitterState", "transmitter_state"),
+    "NeurotransmitterProfile": ("MskNeurotransmitterProfile", "neurotransmitter_profile"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {

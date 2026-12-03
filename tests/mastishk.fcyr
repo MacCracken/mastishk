@@ -4,8 +4,9 @@
 # quarter random bytes, the rest mutations of seeds (rasayan's harness: xorshift64*, byte edits, insertions,
 # deletions, truncations, case flips). M1 part 2: MASTISHK_LOG, which comes from the environment, and the text
 # writers that read a caller's bytes (Rust's Display and `{:?}` of a String, the error writers). M1 part 3a: the JSON
-# readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. Each
-# type's codec joins with its module, set_inputs with its.
+# readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. M2a
+# part 1: NeurotransmitterProfile's and TransmitterState's codecs. Each type's codec joins with its module, set_inputs
+# with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -16,6 +17,9 @@ include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
+include "src/debug.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -26,6 +30,8 @@ var _fz_hdr[24];
 var _fz_out[256];
 var _fz_arena = 0;
 var _fz_json_read = 0;
+var _fz_profiles = 0;
+var _fz_profile_doc = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -184,6 +190,15 @@ fn fuzz_json(data, len) {
             k = k + 1;
         }
     }
+    var prof[392];
+    if (_msk_ntp_from_node(v, &prof) == 1) {
+        _fz_profiles = _fz_profiles + 1;
+        var j2 = 0;
+        while (j2 < 49) {
+            if (fz_finite(load64(&prof + 8 * j2)) == 0) { _fz_bad = _fz_bad + 1; }
+            j2 = j2 + 1;
+        }
+    }
     if (_msk_jr_f64_fields(v, &w, 4, "level\0baseline\0synthesis_rate\0clearance_rate\0") == 1) {
         _fz_json_read = _fz_json_read + 1;
         var j = 0;
@@ -198,10 +213,16 @@ fn fuzz_json(data, len) {
 # Runs the readers over 50,000 seeded inputs and reports.
 fn main() {
     alloc_init();
-    var cap = 1024;
+    var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 24);
+    var seeds = alloc(8 * 25);
+    var pd: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&pd);
+    var psb = str_builder_new();
+    var tp, vp = msk_neurotransmitter_profile_to_json(psb, &pd);
+    str_builder_putc(psb, 0);
+    _fz_profile_doc = load64(psb);
     store64(seeds, "debug");
     store64(seeds + 8, "mastishk=trace");
     store64(seeds + 16, "info,mastishk=warn");
@@ -226,6 +247,7 @@ fn main() {
     store64(seeds + 168, "true");
     store64(seeds + 176, "18446744073709551615");
     store64(seeds + 184, "{\"level\":0.5,\"level\":0.6}");
+    store64(seeds + 192, _fz_profile_doc);
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -237,7 +259,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(24)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(25)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -255,6 +277,8 @@ fn main() {
     fmt_int(_fz_cut);
     print(", JSON documents read as a TransmitterState: ", 45);
     fmt_int(_fz_json_read);
+    print(", as a NeurotransmitterProfile: ", 32);
+    fmt_int(_fz_profiles);
     println(")");
     return 0;
 }

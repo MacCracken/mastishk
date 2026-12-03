@@ -1,0 +1,40 @@
+# Benchmarks: Rust 1.3.0 against the Cyrius port
+
+The record of every Rust criterion benchmark's Cyrius twin (port plan §9; CLAUDE.md: "never skip benchmarks"). Speed
+is measured, not gated: the port computes f64 with correctly rounded `exp` (D1, ADR 003) where Rust computes f32
+with its libm, so a ratio says what accuracy costs, not that one side is wrong.
+
+- **Rust:** `rust-old/benchmarks.md` at commit `01d7a03` (2026-12-01T19:53:58Z), the 1.3.0 record, from
+  `rust-old/bench-history.csv`. It is frozen: no Rust is run (ADR 001).
+- **Cyrius:** `cyrius bench` (`tests/mastishk.bcyr`), x86_64, 6.7.18, one batch of 10⁶ iterations (10⁵ for slow
+  ones), the clock read subtracted. The bench file names each twin with its Rust number.
+
+| Benchmark | Rust 1.3.0 | Cyrius | Ratio | Twin since | Notes |
+|---|---:|---:|---:|---|---|
+| `neurotransmitter_tick_all` | 67.07 ns | 938 ns | 14.0× | M2a part 1 | 13 correctly rounded `exp` calls per tick, at ~51 ns each (probe P11), are about 660 ns of it; the clone is a 392-byte struct assignment. Over the plan's revised 3–12× (§3.4) |
+| `receptor_map_tick_occupied` | 64.00 ns | — | | M2a part 3 | |
+| `hpa_tick` | 29.17 ns | — | | M3 | P11's transcription measured ~340 ns |
+| `circuit_tick_4pop_5syn` | 95.22 ns | — | | M4 | |
+| `circuit_tick_32pop_64syn_inplace` | 166.16 ns | — | | M4 | |
+| `pharmacology_tick_3drugs` | 271.47 ns | — | | M2b | |
+| `pharmacology_tick_idle` | 20.82 ns | — | | M2b | |
+| `spiking_network_100n_300syn_tick_0_5ms` | 350.39 ns | — | | M5 | |
+| `spiking_network_100n_active_tick_0_5ms` | 850.04 ns | — | | M5 | |
+| `brain_state_tick` | 534.23 ns | — | | M6 | |
+| `brain_state_tick_with_drugs` | 785.70 ns | — | | M6 | |
+| `brain_state_tick_inplace` | 458.33 ns | — | | M6 | |
+| `brain_state_tick_with_drugs_inplace` | 651.72 ns | — | | M6 | |
+| `brain_state_tick_60s_substepped` | 27,045 ns | — | | M6 | |
+| `brain_mood_modifiers` | 18.13 ns | — | | M7 | |
+| `composite_arousal` | 2.98 ns | — | | M6 | |
+| `composite_stress` | 1.13 ns | — | | M6 | |
+
+## The remedies the plan names (§3.4, P11)
+
+- **A bit-identical `exp` cache.** A tick's `exp` arguments repeat from tick to tick at a fixed `dt`, because each
+  transmitter's rate is fixed. Memoizing `exp(x)` by x's bits returns the same correctly rounded value at a lookup's
+  cost. `neurotransmitter_tick_all` is its first measured candidate: its 13 `exp` calls, about 660 of its 938 ns,
+  take arguments that recur every tick.
+- **Hand-inlined helpers** where a benchmark shows the call overhead (`_msk_clamp` and friends).
+
+Each is a measured change with its before and after, recorded here, and leaves every golden row bit-identical.
