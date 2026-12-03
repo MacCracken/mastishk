@@ -31,7 +31,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | **M2a** | **done 2026-12-02** |
 | M2b part 1: Hill, DrugMechanism, the bindings, Absorption, the transmitter maps | done 2026-12-02 |
 | M2b part 2: DrugProfile and its presets, ActiveDrug, the absorption cache | done 2026-12-02 |
-| M2b part 3: PharmacologyState, the effect ledger, tick, the 1.1 migration | next |
+| M2b part 3a: the effect ledger, PharmacologyState's tick | done 2026-12-02 |
+| M2b part 3b: PharmacologyState's serde (the 1.1 migration) and Debug | next |
 | M3–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -268,6 +269,23 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **Benches:** a warm cache lookup 75 ns, a drug's PK step 112 ns.
 - **Gates:** `scripts/gates.sh` exits 0 in 245 s: 51,329 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 97% (113 of 116).
 
+**M2b part 3a, 2026-12-02:**
+- **Split:** part 3 is two bites: 3a the state's behaviour, 3b its serde (with the 1.1 `clearance_snapshot` read) and
+  Debug, and the two tests that need them.
+- **`src/pharmacology.cyr`:** `_MskDrugEffects` (both ledgers: a flag, 12 offsets, 12 multipliers, consecutive
+  fields), `_MskClearanceSnapshot` (the 1.1 snapshot with a presence flag), and MskPharmacologyState (`default` /
+  `default_a`, `administer`, `gaba_pam_multiplier`, `remove_effects`, `tick`, `drop`, `clone`), with the DEBUG and
+  TRACE events. The cache block is allocated with the state; `administer` reserves the drug buffer; `tick`
+  allocates nothing (a test counts both the owner's and the heap's allocations over a thousand ticks).
+- **Rows:** 38 scenario rows (class T), all ok; pharmacology has 4,951.
+- **Tests:** `tests/pharmacology.tcyr`, 126 assertions: 29 of pharmacology.rs's 31 tests and
+  `test_serde_drug_profile`. Surface parity with pharmacology counted: 45 of 48 (the rest is 3b's serde and Debug;
+  the two private `impl Default`s are mapped). Ledger: 70 of 325.
+- **Benches:** the two twins, `pharmacology_tick_3drugs` 4,419 ns (16.3×) and `pharmacology_tick_idle` 219 ns
+  (10.5×). Hand-inlining the quiescence check and `#inline` on the ledger helpers took them from 4,911 and 318 ns,
+  and `receptor_map_tick_occupied` from 774 to 688 ns, every row unchanged.
+- **Gates:** `scripts/gates.sh` exits 0 in 281 s: 51,367 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (122 of 124).
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -286,14 +304,14 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 
 ## Tests
 
-- **Parity corpus:** 51,345 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,913): 51,329 ok and 16 accepted (ADR 004) on three
+- **Parity corpus:** 51,383 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,951): 51,367 ok and 16 accepted (ADR 004) on three
   targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 80; the smoke suite 2.
-- **Rust test ledger:** 53 of 325 (289 unit, 36 integration). None is due unported.
+  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 126; the smoke suite 2.
+- **Rust test ledger:** 70 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
-  bindings' and the drugs' codecs). **Benches:** 22 in `tests/mastishk.bcyr`, two Rust twins.
+  bindings' and the drugs' codecs). **Benches:** 24 in `tests/mastishk.bcyr`, four Rust twins.
 
 ## Dependencies
 
@@ -309,12 +327,11 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M2b part 3: PharmacologyState: its receptors, its active drugs (an owned buffer, reserved by `administer`, never in
-a tick), the effect ledger (AppliedDrugEffects and PendingEffects as 12 consecutive fields each, ADR 002 row 13),
-the absorption cache block, `administer`, `gaba_pam_multiplier`, `remove_effects` with the 1.1 `clearance_snapshot`
-migration, `tick` (PK, the repeat-dose grouping by name, every mechanism, reuptake blockade, indirect agonism,
-withdrawal and rebound), its codecs and Debug, the two private `impl Default`s mapped in surface parity, the
-remaining 19 Rust tests, and the `pharmacology_tick_3drugs` and `pharmacology_tick_idle` twins. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
+M2b part 3b: PharmacologyState's serde (`receptors` and `active_drugs` required; `applied`, its `active` flag and
+`gaba_pam_cache` defaulted; the 1.1 `clearance_snapshot` read but never written; the cache skipped) and its Debug
+(every field, the cache's u64 keys as ADR 002 records), the ledger's and snapshot's codecs, the reader in the fuzz
+harness, and pharmacology.rs's `test_legacy_save_mid_drug_restores_clearance` and `test_serde_roundtrip`. Then
+pharmacology joins surface parity's and the ledger's PORTED lists, which closes M2b. Open: the `exp` cache. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
 12.1×) are its candidates.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

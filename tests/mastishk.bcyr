@@ -13,7 +13,7 @@
 # f64's `{:?}`, and a TransmitterState's `{:#?}`. M2a part 1: Rust's `neurotransmitter_tick_all` twin. Part 2: one
 # receptor's tick, steady and across its baseline. Part 3: Rust's `receptor_map_tick_occupied` twin. M2b part 1: the
 # Hill curve, the absorption profile's solve, and its Bateman concentration; part 2, a warm cache lookup and an active
-# drug's PK step at it (no Rust twin).
+# drug's PK step at it (no Rust twin). Part 3a: Rust's `pharmacology_tick_3drugs` and `pharmacology_tick_idle` twins.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -367,6 +367,49 @@ fn main(): i64 {
     i = 0;
     while (i < n) {
         _msk_active_drug_tick_pk_with(&drug, step, &ab);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # Rust: bench_pharmacology, `pharmacology_tick_3drugs` (benches/benchmarks.rs): amphetamine, sertraline and
+    # alprazolam at 0.5, an hour of 1 s ticks, then ticked in place at dt = 0.016.
+    var ps: MskPharmacologyState;
+    var pnt: MskNeurotransmitterProfile;
+    var tps, vps = msk_pharmacology_state_default(&ps);
+    msk_neurotransmitter_profile_default(&pnt);
+    var pd: MskDrugProfile;
+    var tpd, vpd = msk_drug_profile_stimulant_amphetamine(&pd);
+    var ta1, va1 = msk_pharmacology_state_administer(&ps, &pd, 0.5);
+    tpd, vpd = msk_drug_profile_ssri_sertraline(&pd);
+    var ta2, va2 = msk_pharmacology_state_administer(&ps, &pd, 0.5);
+    tpd, vpd = msk_drug_profile_benzodiazepine_alprazolam(&pd);
+    var ta3, va3 = msk_pharmacology_state_administer(&ps, &pd, 0.5);
+    i = 0;
+    while (i < 3600) {
+        var tw, vw = msk_pharmacology_state_tick(&ps, one, &pnt);
+        i = i + 1;
+    }
+    b = bench_new("pharmacology_tick_3drugs (Rust 271.47 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var tk, vk = msk_pharmacology_state_tick(&ps, step, &pnt);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # Rust: `pharmacology_tick_idle`: the default state, no drug, ticked at dt = 0.016.
+    var idle: MskPharmacologyState;
+    var int: MskNeurotransmitterProfile;
+    var tid, vid = msk_pharmacology_state_default(&idle);
+    msk_neurotransmitter_profile_default(&int);
+    b = bench_new("pharmacology_tick_idle (Rust 20.82 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var ti, vi = msk_pharmacology_state_tick(&idle, step, &int);
         i = i + 1;
     }
     bench_batch_stop(b, n);

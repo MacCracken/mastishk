@@ -434,7 +434,12 @@ fn msk_receptor_map_is_quiescent(p: *MskReceptorMap): i64 {
     var w = p;
     var k = 0;
     while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
-        if (_msk_receptor_state_is_quiescent(w + sizeof(MskReceptorState) * k) == 0) { return 0; }
+        # _msk_receptor_state_is_quiescent, hand-inlined (#inline refuses a *T parameter): every idle tick asks.
+        var r = w + sizeof(MskReceptorState) * k;
+        var ema: f64 = load64(r + 16);
+        var avail: f64 = load64(r);
+        var base: f64 = load64(r + 8);
+        if (ema == 0.0 && avail == base) {} else { return 0; }
         k = k + 1;
     }
     return 1;
@@ -455,7 +460,11 @@ fn msk_receptor_map_tick_all(p: *MskReceptorMap, occupancies: *MskReceptorOccupa
     while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
         var occ: f64 = load64(o + 8 * k);
         var r = w + sizeof(MskReceptorState) * k;
-        if (occ != 0.0 || _msk_receptor_state_is_quiescent(r) == 0) {
+        # _msk_receptor_state_is_quiescent, hand-inlined (#inline refuses a *T parameter).
+        var ema: f64 = load64(r + 16);
+        var avail: f64 = load64(r);
+        var base: f64 = load64(r + 8);
+        if (occ != 0.0 || ema != 0.0 || avail != base) {
             _msk_receptor_state_tick_with_ema_alpha(r, occ, dt, alpha);
         }
         k = k + 1;

@@ -1125,6 +1125,7 @@ fn _par_pharmacology(fp, fl): i64 {
     if (fl > 26 && memeq(fp, "pharmacology::DrugProfile::", 26) == 1) { return _par_drug(fp, fl); }
     if (fl > 25 && memeq(fp, "pharmacology::ActiveDrug::", 25) == 1) { return _par_drug(fp, fl); }
     if (fl > 31 && memeq(fp, "pharmacology::AbsorptionCache::", 31) == 1) { return _par_drug(fp, fl); }
+    if (_par_eq(fp, fl, "pharmacology::PharmacologyState::run") == 1) { return _par_pharm_state(fp, fl); }
     if (_par_eq(fp, fl, "pharmacology::mean_availability") == 1 && n == 116) {
         _par_load_words(&_par_rcm, 0, 114);
         var ma: f64 = _msk_mean_availability(&_par_rcm, _par_in(115));
@@ -1391,6 +1392,80 @@ fn _par_drug(fp, fl): i64 {
         return 1;
     }
     return _par_drug_text(fp, fl);
+}
+
+var _par_ps[1264];
+var _par_nt2[392];
+
+# A PharmacologyState scenario (M2b part 3a): from the default state and profile, the row's ops — 1 administer (a
+# profile's tokens, then the dose), 2 run n ticks at dt, 3 the same with the profile ticking after each, 4
+# remove_effects, 5 set profile word k to x, 6 set the 1.1 snapshot (12 rates) — then the whole state: the profile's
+# 49 words, the receptors' 114, the ledger (its flag, 12 offsets, 12 multipliers), whether a snapshot is left, the PAM
+# multiplier, and each drug's name, concentration, time and dose. A refused tick ends the row with its error.
+fn _par_pharm_state(fp, fl): i64 {
+    var ps = &_par_ps;
+    var nt = &_par_nt2;
+    var t, v = msk_pharmacology_state_default(ps);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    msk_neurotransmitter_profile_default(nt);
+    var n = _par_in_n;
+    var k = 0;
+    while (k < n) {
+        var op = _par_in(k);
+        if (op == 1) {
+            var dp[88];
+            var end = _par_load_profile(&dp, k + 1);
+            if (end < 0) { return 0 - 1; }
+            var dose: f64 = _par_in(end);
+            var t1, v1 = msk_pharmacology_state_administer(ps, &dp, dose);
+            if (is_err_result(t1) == 1) { return 0 - 1; }
+            k = end + 1;
+        } elif (op == 2 || op == 3) {
+            var dt: f64 = _par_in(k + 1);
+            var steps = _par_in(k + 2);
+            var j = 0;
+            while (j < steps) {
+                var t2, v2 = msk_pharmacology_state_tick(ps, dt, nt);
+                if (is_err_result(t2) == 1) {
+                    _par_got_err(v2);
+                    msk_pharmacology_state_drop(ps);
+                    return 1;
+                }
+                if (op == 3) { var t3, v3 = msk_neurotransmitter_profile_tick_all(nt, dt); }
+                j = j + 1;
+            }
+            k = k + 3;
+        } elif (op == 4) {
+            msk_pharmacology_state_remove_effects(ps, nt);
+            k = k + 1;
+        } elif (op == 5) {
+            store64(nt + 8 * _par_in(k + 1), _par_in(k + 2));
+            k = k + 3;
+        } elif (op == 6) {
+            store64(ps + _MSK_PS_LEGACY, 1);
+            _par_load_words(ps + _MSK_PS_LEGACY + 8, k + 1, 12);
+            k = k + 13;
+        } else {
+            return 0 - 1;
+        }
+    }
+    _par_got_words(nt, 49);
+    _par_got_words(ps, 114);
+    _par_got_i(load64(ps + _MSK_PS_APPLIED));
+    _par_got_words(ps + _MSK_PS_APPLIED + 8, 24);
+    _par_got_i(load64(ps + _MSK_PS_LEGACY));
+    _par_got_words(ps + 1240, 1);
+    var nd = load64(ps + _MSK_PS_DRUGS + 8);
+    _par_got_seq(nd);
+    var i = 0;
+    while (i < nd) {
+        var d = load64(ps + _MSK_PS_DRUGS) + _MSK_AD_SIZE * i;
+        _par_got_text(load64(d), load64(d + 8));
+        _par_got_words(d + _MSK_DP_SIZE, 3);
+        i = i + 1;
+    }
+    msk_pharmacology_state_drop(ps);
+    return 1;
 }
 
 # The DrugProfile and ActiveDrug serde and Debug rows.

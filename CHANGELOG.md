@@ -89,6 +89,22 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **pharmacology, part 3a** (M2b part 3a) — PharmacologyState's behaviour:
+  - the effect ledger (Rust's private AppliedDrugEffects and PendingEffects, one layout of 12 consecutive offsets and
+    12 multipliers, ADR 002 row 13), applied and removed exactly, so drug effects never compound per tick;
+  - `MskPharmacologyState` with `default`, `administer` (the profile taken over), `gaba_pam_multiplier`,
+    `remove_effects` (a 1.1 snapshot taken first, restoring drug-free clearance mid-drug), `drop` and a deep `clone`;
+  - `tick`: the PK step with each profile's cached absorption, the eliminated drugs dropped, repeat doses grouped by
+    name, every mechanism, reuptake blockade with its 30% floor, indirect agonism, withdrawal and rebound, receptor
+    adaptation; it allocates nothing;
+  - the DEBUG and TRACE events.
+- **The scenario rows** — 38 rows (class T), each a course from a default state replayed whole: receptor.rs's tests'
+  courses, every mechanism, repeat doses, the 1.1 snapshot, and single ticks over the time steps' edges. Every value
+  of every final state matches the model.
+- **`tests/pharmacology.tcyr`** (126 assertions) — pharmacology.rs's 17 tests on the state, a thousand ticks shown to
+  allocate nothing, refused allocations, a deep clone, and the two events' text.
+- **`pharmacology_tick_3drugs` and `pharmacology_tick_idle`** twins: 4,419 ns and 219 ns against Rust's 271.47 and
+  20.82 ns (16.3× and 10.5×).
 - **pharmacology, part 2** (M2b part 2) — DrugProfile and ActiveDrug, the first owned types:
   - `MskDrugProfile`: a name and two binding lists in owned buffers, with `msk_drug_profile_new(_a)`, the two adders,
     accessors, `_drop` and a deep `_clone`. A name that is not UTF-8 is refused (a Rust String is UTF-8);
@@ -207,6 +223,10 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   one at line 292. It would have checked only 34 of pharmacology's 48 public items when M2b ports it. It now cuts at
   the top-level one.
 ### Performance
+- **Call overhead in the receptor and pharmacology ticks** (M2b part 3a): `#inline` on the ledger's address helpers
+  and the receptor quiescence check written out in the map's two loops. Medians of three runs (x86_64):
+  `pharmacology_tick_idle` 318 → 219 ns, `pharmacology_tick_3drugs` 4,911 → 4,419 ns,
+  `receptor_map_tick_occupied` 774 → 688 ns. Every golden row is unchanged.
 - **Rust's `{:?}` of a str** (`_msk_debug_str`): 12 chars with 6 non-ASCII, 7.96 µs → 0.59 µs (x86_64); `"NREM3"`,
   122 → 93 ns. A non-ASCII char is one search of rustc's 910-range table instead of up to two stdlib category lookups
   (1.03 µs each, decoding hex text), and printable ASCII takes core's own fast path, no lookup.

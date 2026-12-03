@@ -3,7 +3,8 @@
 #
 # Part 1: pharmacology.rs's 7 tests on the Hill equation, the absorption-rate solve and the absorption profile. Part
 # 2: its 5 tests on DrugProfile's presets and ActiveDrug's pharmacokinetics, and tests/integration.rs's
-# `test_serde_drug_profile`. As they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23;
+# `test_serde_drug_profile`. Part 3a: its 17 tests on PharmacologyState's tick (3b ports the two serde ones), with
+# the events and the no-allocation tick. As they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23;
 # `f32::MAX` taken both as f32's value and as f64's). tests/golden/pharmacology.tsv holds every function's exact
 # values; here also what no row reaches: each DrugMechanism member's name, values outside the enums, bit-exact round
 # trips, refused allocations, the solve's iteration bound, and the owned types' move, clone and drop.
@@ -543,6 +544,490 @@ fn absorption_cache() {
     return 0;
 }
 
+# ── part 3a: PharmacologyState ──
+
+# Ticks `ps` `n` times at dt (Rust's `run(pharm, nt, dt, secs)`, its step count `(secs / dt).round()` given here).
+fn run(ps: *MskPharmacologyState, nt: *MskNeurotransmitterProfile, dt: f64, n) {
+    var ok = 1;
+    var k = 0;
+    while (k < n) {
+        var t, v = msk_pharmacology_state_tick(ps, dt, nt);
+        if (is_err_result(t) == 1) { ok = 0; }
+        k = k + 1;
+    }
+    return ok;
+}
+
+# A fresh default state and profile.
+fn fresh(ps: *MskPharmacologyState, nt: *MskNeurotransmitterProfile) {
+    var t, v = msk_pharmacology_state_default(ps);
+    msk_neurotransmitter_profile_default(nt);
+    return is_err_result(t);
+}
+
+# Administers preset `k` at `dose`.
+fn give(ps: *MskPharmacologyState, k, dose: f64) {
+    var dp: MskDrugProfile;
+    preset(&dp, k);
+    var t, v = msk_pharmacology_state_administer(ps, &dp, dose);
+    return is_err_result(t);
+}
+
+# rust src/pharmacology.rs: test_empty_pharmacology_is_noop
+fn empty_pharmacology_is_noop() {
+    test_group("pharmacology: test_empty_pharmacology_is_noop");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var before: f64 = nt.serotonin.clearance_rate;
+    run(&ps, &nt, 1.0, 1);
+    assert_eq(within(nt.serotonin.clearance_rate, before, _MSK_GUARD_EPSILON), 1, "clearance unchanged");
+    var pam: f64 = msk_pharmacology_state_gaba_pam_multiplier(&ps);
+    assert_eq(within(pam, 1.0, _MSK_GUARD_EPSILON), 1, "no PAM effect");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_ssri_reduces_serotonin_clearance
+fn ssri_reduces_serotonin_clearance() {
+    test_group("pharmacology: test_ssri_reduces_serotonin_clearance");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var before: f64 = nt.serotonin.clearance_rate;
+    give(&ps, 0, 0.8);
+    run(&ps, &nt, 1.0, 7200);
+    assert(nt.serotonin.clearance_rate < before, "fluoxetine lowers serotonin clearance");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_stimulant_raises_dopamine_baseline
+fn stimulant_raises_dopamine_baseline() {
+    test_group("pharmacology: test_stimulant_raises_dopamine_baseline");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var before: f64 = nt.dopamine.baseline;
+    give(&ps, 4, 0.7);
+    run(&ps, &nt, 1.0, 3600);
+    assert(nt.dopamine.baseline > before, "amphetamine raises the dopamine baseline");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_benzodiazepine_sets_gaba_pam
+fn benzodiazepine_sets_gaba_pam() {
+    test_group("pharmacology: test_benzodiazepine_sets_gaba_pam");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    give(&ps, 2, 0.8);
+    run(&ps, &nt, 1.0, 3600);
+    var pam: f64 = msk_pharmacology_state_gaba_pam_multiplier(&ps);
+    assert(pam > 1.0, "diazepam sets a PAM multiplier above 1");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# A short-acting SERT blocker (Rust's test_drug_elimination_restores_clearance analog).
+fn test_ssri(out: *MskDrugProfile) {
+    var t, v = msk_drug_profile_new(out, "test_ssri", 9, 100.0, 10.0);
+    var tb: MskTransporterBinding;
+    tb.transporter = MSK_TRANSPORTER_TYPE_SERT;
+    tb.ec50 = 0.1;
+    tb.hill_coeff = 1.0;
+    tb.emax = 0.9;
+    var t2, v2 = msk_drug_profile_add_transporter_binding(out, &tb);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_drug_elimination_restores_clearance
+fn drug_elimination_restores_clearance() {
+    test_group("pharmacology: test_drug_elimination_restores_clearance");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var before: f64 = nt.serotonin.clearance_rate;
+    var dp: MskDrugProfile;
+    test_ssri(&dp);
+    var t, v = msk_pharmacology_state_administer(&ps, &dp, 0.5);
+    run(&ps, &nt, 1.0, 100);
+    assert(nt.serotonin.clearance_rate < before, "it acts");
+    run(&ps, &nt, 1.0, 2000);
+    assert_eq(within(nt.serotonin.clearance_rate, before, 0.001), 1, "and its clearance is restored once eliminated");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# A D1 agonist with a 10 min half-life (Rust's short_agonist).
+fn short_agonist(out: *MskDrugProfile) {
+    var t, v = msk_drug_profile_new(out, "test_agonist", 12, 600.0, 60.0);
+    var rb: MskReceptorBinding;
+    rb.receptor = MSK_RECEPTOR_SUBTYPE_D1;
+    rb.ec50 = 0.2;
+    rb.hill_coeff = 1.0;
+    rb.emax = 0.9;
+    rb.mechanism = MSK_DRUG_MECHANISM_AGONIST;
+    var t2, v2 = msk_drug_profile_add_binding(out, &rb);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_agonist_effect_independent_of_tick_rate
+fn agonist_effect_independent_of_tick_rate() {
+    test_group("pharmacology: test_agonist_effect_independent_of_tick_rate");
+    var r[24];
+    var dts[24];
+    var d0: f64 = 0.1;
+    var d1: f64 = 1.0;
+    var d2: f64 = 30.0;
+    store64(&dts, d0);
+    store64(&dts + 8, d1);
+    store64(&dts + 16, d2);
+    var steps[24];
+    store64(&steps, 36000);
+    store64(&steps + 8, 3600);
+    store64(&steps + 16, 120);
+    var k = 0;
+    while (k < 3) {
+        var ps: MskPharmacologyState;
+        var nt: MskNeurotransmitterProfile;
+        fresh(&ps, &nt);
+        give(&ps, 4, 0.5);
+        var dt: f64 = load64(&dts + 8 * k);
+        run(&ps, &nt, dt, load64(&steps + 8 * k));
+        var b: f64 = nt.dopamine.baseline;
+        store64(&r + 8 * k, b);
+        msk_pharmacology_state_drop(&ps);
+        k = k + 1;
+    }
+    var r0: f64 = load64(&r);
+    assert(r0 < 1.0, "the agonist does not saturate the baseline");
+    var r1: f64 = load64(&r + 8);
+    var r2: f64 = load64(&r + 16);
+    assert_eq(within(r1, r0, 0.01) == 1 && within(r2, r0, 0.01) == 1, 1, "the same after an hour at 0.1, 1 and 30 s");
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_effects_fully_removed_after_washout
+fn effects_fully_removed_after_washout() {
+    test_group("pharmacology: test_effects_fully_removed_after_washout");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var original: f64 = nt.dopamine.baseline;
+    var dp: MskDrugProfile;
+    short_agonist(&dp);
+    var t, v = msk_pharmacology_state_administer(&ps, &dp, 0.6);
+    run(&ps, &nt, 1.0, 300);
+    assert(nt.dopamine.baseline > original + 0.05, "the agonist raises the baseline");
+    run(&ps, &nt, 1.0, 12000);
+    assert_eq(ps.n_active_drugs, 0, "eliminated after about 20 half-lives");
+    run(&ps, &nt, 600.0, 8640);
+    assert_eq(within(nt.dopamine.baseline, original, 0.001), 1, "and after 60 days of recovery, back to baseline");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_custom_clearance_preserved_through_drug_course
+fn custom_clearance_preserved() {
+    test_group("pharmacology: test_custom_clearance_preserved_through_drug_course");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    nt.serotonin.clearance_rate = 0.11;
+    var dp: MskDrugProfile;
+    preset(&dp, 1);
+    dp.half_life = 100.0;
+    dp.onset_delay = 10.0;
+    var t, v = msk_pharmacology_state_administer(&ps, &dp, 0.5);
+    run(&ps, &nt, 1.0, 50);
+    assert(nt.serotonin.clearance_rate < 0.11, "the drug lowers it");
+    run(&ps, &nt, 1.0, 3000);
+    assert_eq(ps.n_active_drugs, 0, "eliminated");
+    assert_eq(within(nt.serotonin.clearance_rate, 0.11, 0.000001), 1, "the consumer's own rate comes back");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_ssri_raises_steady_state_serotonin
+fn ssri_raises_steady_state_serotonin() {
+    test_group("pharmacology: test_ssri_raises_steady_state_serotonin");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var before: f64 = nt.serotonin.level;
+    give(&ps, 1, 0.8);
+    var k = 0;
+    while (k < 4 * 3600) {
+        var t, v = msk_pharmacology_state_tick(&ps, 1.0, &nt);
+        var t2, v2 = msk_neurotransmitter_profile_tick_all(&nt, 1.0);
+        k = k + 1;
+    }
+    assert(nt.serotonin.level > before + 0.1, "four hours of sertraline raise the serotonin level");
+    assert(nt.serotonin.level <= 1.0, "to at most 1");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_repeat_doses_sum_concentration
+fn repeat_doses_sum_concentration() {
+    test_group("pharmacology: test_repeat_doses_sum_concentration");
+    var split: MskPharmacologyState;
+    var nts: MskNeurotransmitterProfile;
+    fresh(&split, &nts);
+    var single: MskPharmacologyState;
+    var nt1: MskNeurotransmitterProfile;
+    fresh(&single, &nt1);
+    give(&split, 0, 0.1);
+    give(&split, 0, 0.1);
+    give(&single, 0, 0.2);
+    run(&split, &nts, 60.0, 120);
+    run(&single, &nt1, 60.0, 120);
+    assert_eq(within(nts.serotonin.clearance_rate, nt1.serotonin.clearance_rate, 0.000001), 1,
+        "two doses of 0.1 act as one of 0.2");
+    msk_pharmacology_state_drop(&split);
+    msk_pharmacology_state_drop(&single);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_clearance_floor_holds_across_drugs
+fn clearance_floor_holds_across_drugs() {
+    test_group("pharmacology: test_clearance_floor_holds_across_drugs");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var original: f64 = nt.dopamine.clearance_rate;
+    give(&ps, 4, 1.0);
+    give(&ps, 5, 1.0);
+    run(&ps, &nt, 1.0, 1800);
+    var floor: f64 = original * 0.3 - 0.000001;
+    assert(nt.dopamine.clearance_rate >= floor, "two DAT blockers keep 30% of clearance");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# A D2 antagonist with a one-day half-life (Rust's antipsychotic).
+fn antipsychotic(out: *MskDrugProfile) {
+    var t, v = msk_drug_profile_new(out, "test_d2_antagonist", 18, 86400.0, 3600.0);
+    var rb: MskReceptorBinding;
+    rb.receptor = MSK_RECEPTOR_SUBTYPE_D2;
+    rb.ec50 = 0.1;
+    rb.hill_coeff = 1.0;
+    rb.emax = 0.9;
+    rb.mechanism = MSK_DRUG_MECHANISM_ANTAGONIST;
+    var t2, v2 = msk_drug_profile_add_binding(out, &rb);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_chronic_antagonist_rebound
+fn chronic_antagonist_rebound() {
+    test_group("pharmacology: test_chronic_antagonist_rebound");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var original: f64 = nt.dopamine.baseline;
+    var ap: MskDrugProfile;
+    antipsychotic(&ap);
+    var day = 0;
+    while (day < 21) {
+        var dose: MskDrugProfile;
+        var tc, vc = msk_drug_profile_clone(&dose, &ap);
+        var t, v = msk_pharmacology_state_administer(&ps, &dose, 0.8);
+        run(&ps, &nt, 60.0, 1440);
+        day = day + 1;
+    }
+    assert(ps.receptors.d2.availability > 1.0, "three weeks of antagonism upregulate D2");
+    run(&ps, &nt, 60.0, 43200);
+    assert_eq(ps.n_active_drugs, 0, "then the drug is gone");
+    assert(nt.dopamine.baseline > original, "and supersensitive D2 rebounds the dopamine baseline");
+    msk_drug_profile_drop(&ap);
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_degenerate_profiles_stay_finite
+fn degenerate_profiles_stay_finite() {
+    test_group("pharmacology: test_degenerate_profiles_stay_finite");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var dp: MskDrugProfile;
+    preset(&dp, 1);
+    dp.half_life = 0.0;
+    dp.onset_delay = 0.0;
+    var t, v = msk_pharmacology_state_administer(&ps, &dp, 0.5);
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    give(&ps, 3, nan);
+    run(&ps, &nt, 1.0, 10);
+    assert_eq(_msk_is_finite(nt.serotonin.clearance_rate), 1, "serotonin clearance finite");
+    assert_eq(_msk_is_finite(nt.gaba.baseline), 1, "GABA baseline finite");
+    var pam: f64 = msk_pharmacology_state_gaba_pam_multiplier(&ps);
+    assert_eq(_msk_is_finite(pam), 1, "PAM multiplier finite");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_amphetamine_releases_ne_more_potently_than_da
+fn amphetamine_releases_ne_more() {
+    test_group("pharmacology: test_amphetamine_releases_ne_more_potently_than_da");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var da0: f64 = nt.dopamine.baseline;
+    var ne0: f64 = nt.norepinephrine.baseline;
+    give(&ps, 4, 0.08);
+    run(&ps, &nt, 60.0, 180);
+    var da: f64 = nt.dopamine.baseline - da0;
+    var ne: f64 = nt.norepinephrine.baseline - ne0;
+    assert(ne > da, "at a low dose NE rises more than DA (its release EC50 is lower)");
+    assert(ps.receptors.d1.occupancy_ema > 0.0, "D1 adapts to the dopamine drive (indirect agonism)");
+    assert(ps.receptors.d2.occupancy_ema > 0.0, "and D2");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_methylphenidate_net_at_least_dat
+fn methylphenidate_net_at_least_dat() {
+    test_group("pharmacology: test_methylphenidate_net_at_least_dat");
+    var dp: MskDrugProfile;
+    preset(&dp, 5);
+    var dat: f64 = 0x7FEFFFFFFFFFFFFF;
+    var net: f64 = 0x7FEFFFFFFFFFFFFF;
+    var k = 0;
+    while (k < dp.n_transporter_bindings) {
+        var tb: *MskTransporterBinding = msk_drug_profile_transporter_binding(&dp, k);
+        if (tb.transporter == MSK_TRANSPORTER_TYPE_DAT) { dat = tb.ec50; }
+        if (tb.transporter == MSK_TRANSPORTER_TYPE_NET) { net = tb.ec50; }
+        k = k + 1;
+    }
+    assert(net <= dat, "NET is occupied at a dose no higher than DAT");
+    msk_drug_profile_drop(&dp);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_chronic_ssri_desensitizes_serotonin_receptors
+fn chronic_ssri_desensitizes() {
+    test_group("pharmacology: test_chronic_ssri_desensitizes_serotonin_receptors");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var day = 0;
+    while (day < 14) {
+        give(&ps, 1, 0.6);
+        run(&ps, &nt, 300.0, 288);
+        day = day + 1;
+    }
+    assert(ps.receptors.ht1a.availability < 0.8, "two weeks of reuptake blockade desensitize 5-HT1A");
+    assert_eq(within(ps.receptors.d1.availability, 1.0, 0.000001), 1, "and leave D1, no ligand there, alone");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# rust src/pharmacology.rs: test_negative_dt_rejected
+fn pharmacology_negative_dt_rejected() {
+    test_group("pharmacology: test_negative_dt_rejected");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var m: f64 = -1.0;
+    var t, v = msk_pharmacology_state_tick(&ps, m, &nt);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "tick(-1) is NegativeTimeDelta");
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
+# The state's own edges: a refused allocation (for the cache, for a drug), a deep clone ticking on its own, a second
+# drop, and a steady-state tick allocating nothing from its owner or the global heap (D8).
+fn state_ownership() {
+    test_group("pharmacology: PharmacologyState owns its drugs and cache");
+    var ps: MskPharmacologyState;
+    memset(&ps, 0, 1264);
+    var t, v = msk_pharmacology_state_default_a(fail_after_n_allocs(0), &ps);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "no room for the cache: OutOfMemory");
+    assert_eq(ps.absorption, 0, "with *out untouched");
+    var t2, v2 = msk_pharmacology_state_default_a(fail_after_n_allocs(1), &ps);
+    var dp: MskDrugProfile;
+    preset(&dp, 0);
+    var t3, v3 = msk_pharmacology_state_administer(&ps, &dp, 0.5);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "no room for a drug: OutOfMemory");
+    assert_eq(ps.n_active_drugs == 0 && dp.name_len == 10, 1, "the state and the profile unchanged");
+    msk_drug_profile_drop(&dp);
+    var counting = test_allocator();
+    var cs: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    var t4, v4 = msk_pharmacology_state_default_a(counting, &cs);
+    give(&cs, 4, 0.6);
+    give(&cs, 2, 0.5);
+    run(&cs, &nt, 60.0, 10);
+    var owned = test_allocator_alloc_count(counting);
+    var heap = alloc_used();
+    run(&cs, &nt, 60.0, 1000);
+    assert_eq(test_allocator_alloc_count(counting), owned, "a thousand ticks allocate nothing from the owner");
+    assert_eq(alloc_used(), heap, "nor from the global heap");
+    var copy: MskPharmacologyState;
+    var t5, v5 = msk_pharmacology_state_clone(&copy, &cs);
+    assert_eq(is_err_result(t5), 0, "a clone");
+    var nt2: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt2);
+    var before: f64 = cs.receptors.d1.availability;
+    run(&copy, &nt2, 3600.0, 48);
+    var moved: f64 = copy.receptors.d1.availability;
+    assert(load64(&moved) != load64(&before), "the clone ticks: its D1 adapts");
+    var after: f64 = cs.receptors.d1.availability;
+    assert_eq(load64(&after) == load64(&before), 1, "and the original does not move with it");
+    assert(copy.active_drugs != cs.active_drugs, "on its own drug buffer");
+    msk_pharmacology_state_drop(&copy);
+    msk_pharmacology_state_drop(&copy);
+    assert_eq(copy.n_active_drugs, 0, "a second drop does nothing");
+    return 0;
+}
+
+var _ph_ev_buf[512];
+var _ph_ev_len = 0;
+var _ph_ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ph_ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ph_ev_buf, msg, n);
+    _ph_ev_len = msg_len;
+    _ph_ev_count = _ph_ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ph_ev_is(want) {
+    var n = strlen(want);
+    if (_ph_ev_len != n) { return 0; }
+    return memeq(&_ph_ev_buf, want, n);
+}
+
+# Rust's two events: administer's DEBUG and the tick's TRACE (only while a drug is active); none at INFO.
+fn pharmacology_events() {
+    test_group("pharmacology: events");
+    sakshi_set_emit_hook(&_ph_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    give(&ps, 3, 0.75);
+    assert_eq(_ph_ev_is("mastishk::pharmacology: drug administered drug=alprazolam dose=0.75"), 1, "administer");
+    run(&ps, &nt, 1.0, 1);
+    assert_eq(_ph_ev_is("mastishk::pharmacology: pharmacology tick active_drugs=1"), 1, "a tick with a drug");
+    _msk_log_apply(LOG_INFO);
+    var before = _ph_ev_count;
+    give(&ps, 3, 0.75);
+    run(&ps, &nt, 1.0, 1);
+    assert_eq(_ph_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -565,6 +1050,25 @@ fn main() {
     serde_drug_profile();
     ownership();
     absorption_cache();
+    empty_pharmacology_is_noop();
+    ssri_reduces_serotonin_clearance();
+    stimulant_raises_dopamine_baseline();
+    benzodiazepine_sets_gaba_pam();
+    drug_elimination_restores_clearance();
+    agonist_effect_independent_of_tick_rate();
+    effects_fully_removed_after_washout();
+    custom_clearance_preserved();
+    ssri_raises_steady_state_serotonin();
+    repeat_doses_sum_concentration();
+    clearance_floor_holds_across_drugs();
+    chronic_antagonist_rebound();
+    degenerate_profiles_stay_finite();
+    amphetamine_releases_ne_more();
+    methylphenidate_net_at_least_dat();
+    chronic_ssri_desensitizes();
+    pharmacology_negative_dt_rejected();
+    state_ownership();
+    pharmacology_events();
     return assert_summary();
 }
 

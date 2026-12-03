@@ -71,6 +71,10 @@ MAPPED = {
                                       "fn _msk_fail_f", "fn _msk_fail_text"],
     # An error code's Debug is its variant name (D11).
     "error::MastishkError: Debug": ["fn msk_error_name"],
+    # The two private effect ledgers' `impl Default` (the scan reads every `impl Default for`): one layout serves
+    # both, reset to identity by one function (ADR 002 row 13).
+    "pharmacology::AppliedDrugEffects: Default": ["fn _msk_drug_effects_default"],
+    "pharmacology::PendingEffects: Default": ["fn _msk_drug_effects_default"],
 }
 # Public scalar constants: the Rust types src/constants.cyr carries as `const`.
 SCALAR = ("f32", "f64", "u32", "u64", "usize")

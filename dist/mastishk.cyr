@@ -6826,7 +6826,12 @@ fn msk_receptor_map_is_quiescent(p: *MskReceptorMap): i64 {
     var w = p;
     var k = 0;
     while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
-        if (_msk_receptor_state_is_quiescent(w + sizeof(MskReceptorState) * k) == 0) { return 0; }
+        # _msk_receptor_state_is_quiescent, hand-inlined (#inline refuses a *T parameter): every idle tick asks.
+        var r = w + sizeof(MskReceptorState) * k;
+        var ema: f64 = load64(r + 16);
+        var avail: f64 = load64(r);
+        var base: f64 = load64(r + 8);
+        if (ema == 0.0 && avail == base) {} else { return 0; }
         k = k + 1;
     }
     return 1;
@@ -6847,7 +6852,11 @@ fn msk_receptor_map_tick_all(p: *MskReceptorMap, occupancies: *MskReceptorOccupa
     while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
         var occ: f64 = load64(o + 8 * k);
         var r = w + sizeof(MskReceptorState) * k;
-        if (occ != 0.0 || _msk_receptor_state_is_quiescent(r) == 0) {
+        # _msk_receptor_state_is_quiescent, hand-inlined (#inline refuses a *T parameter).
+        var ema: f64 = load64(r + 16);
+        var avail: f64 = load64(r);
+        var base: f64 = load64(r + 8);
+        if (occ != 0.0 || ema != 0.0 || avail != base) {
             _msk_receptor_state_tick_with_ema_alpha(r, occ, dt, alpha);
         }
         k = k + 1;
@@ -7313,7 +7322,7 @@ const MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB1_EMAX = 0.75;
 # Part 1: the Hill dose-response curve, DrugMechanism, the two binding types, the private absorption profile (its
 # four kinds and the Newton solve for the absorption rate), and the private maps from receptors and transporters to
 # the transmitter they act on. Part 2: DrugProfile (owned buffers, src/owned.cyr) and its six presets, ActiveDrug, and
-# the private absorption cache.
+# the private absorption cache. Part 3: the effect ledger and PharmacologyState (administer, remove_effects, tick).
 #
 # D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp`, `ln` and `pow` are the correctly rounded `_msk_km_cr_*`
 # (ADR 003). Each function is transcribed in the source's operation order. The name lists and the maps' tables come
@@ -8641,5 +8650,617 @@ fn _msk_active_drug_dbg(a, sb, alt, depth, p): i64 {
 #must_use
 fn msk_active_drug_debug(a, sb, alt, p: *MskActiveDrug): Result {
     if (_msk_active_drug_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── the effect ledger (private, M2b part 3a) ──
+
+# Drug effects on the twelve transmitters, in TransmitterTarget's order: a flag, then each one's baseline offset and
+# clearance multiplier. Rust's AppliedDrugEffects (`active`: whether any effect is applied, so removal can skip the
+# scan; what the last tick added, so the next removes exactly that) and PendingEffects (`touched`: whether any entry
+# may differ from identity; this tick's effects before they are applied) share this layout. Their `[f32; 12]` arrays
+# are 12 consecutive fields each (ADR 002 row 13), reached through _msk_ledger_offset_at / _msk_ledger_mult_at.
+struct _MskDrugEffects {
+    flag: i64;
+    baseline_offset_0: f64;
+    baseline_offset_1: f64;
+    baseline_offset_2: f64;
+    baseline_offset_3: f64;
+    baseline_offset_4: f64;
+    baseline_offset_5: f64;
+    baseline_offset_6: f64;
+    baseline_offset_7: f64;
+    baseline_offset_8: f64;
+    baseline_offset_9: f64;
+    baseline_offset_10: f64;
+    baseline_offset_11: f64;
+    clearance_multiplier_0: f64;
+    clearance_multiplier_1: f64;
+    clearance_multiplier_2: f64;
+    clearance_multiplier_3: f64;
+    clearance_multiplier_4: f64;
+    clearance_multiplier_5: f64;
+    clearance_multiplier_6: f64;
+    clearance_multiplier_7: f64;
+    clearance_multiplier_8: f64;
+    clearance_multiplier_9: f64;
+    clearance_multiplier_10: f64;
+    clearance_multiplier_11: f64;
+}
+
+const _MSK_DE_OFFSETS = 8;
+const _MSK_DE_MULTS = 104;
+const _MSK_DE_SIZE = 200;
+
+#assert _MSK_DE_SIZE == sizeof(_MskDrugEffects), "_MskDrugEffects: a flag and 24 f64s";
+
+# The address of transmitter `i`'s baseline offset in the ledger at `e`.
+#must_use
+#pure
+#inline
+fn _msk_ledger_offset_at(e, i): i64 {
+    return e + _MSK_DE_OFFSETS + 8 * i;
+}
+
+# The address of transmitter `i`'s clearance multiplier in the ledger at `e`.
+#must_use
+#pure
+#inline
+fn _msk_ledger_mult_at(e, i): i64 {
+    return e + _MSK_DE_MULTS + 8 * i;
+}
+
+# Sets the ledger at `e` to identity: no flag, every offset 0.0, every multiplier 1.0. Mirrors both ledgers' `Default`.
+fn _msk_drug_effects_default(e) {
+    store64(e, 0);
+    var k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        store64(_msk_ledger_offset_at(e, k), 0);
+        var one: f64 = 1.0;
+        store64(_msk_ledger_mult_at(e, k), one);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# Undoes the effects the applied ledger at `e` records on the profile at `nt` (each baseline minus its offset,
+# clamped to 0..=1; each clearance rate divided by its multiplier when that is positive and not 1), then resets it to
+# identity; nothing when none is applied. Mirrors the private `AppliedDrugEffects::remove`.
+fn _msk_drug_effects_remove(e, nt: *MskNeurotransmitterProfile) {
+    if (load64(e) == 0) { return 0; }
+    var k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var off: f64 = load64(_msk_ledger_offset_at(e, k));
+        var mult: f64 = load64(_msk_ledger_mult_at(e, k));
+        if (off == 0.0 && mult == 1.0) {
+            k = k + 1;
+            continue;
+        }
+        var s: *MskTransmitterState = _msk_transmitter_at(nt, k);
+        if (off != 0.0) {
+            var b: f64 = s.baseline - off;
+            var c: f64 = _msk_clamp(b, 0.0, 1.0);
+            s.baseline = c;
+        }
+        if (mult > 0.0 && mult != 1.0) {
+            var cr: f64 = s.clearance_rate / mult;
+            s.clearance_rate = cr;
+        }
+        k = k + 1;
+    }
+    _msk_drug_effects_default(e);
+    return 0;
+}
+
+# Applies the pending ledger at `pend` to the profile at `nt` (which carries no drug effect) and records in the
+# applied ledger at `e` what was applied after clamping; nothing when it is untouched. A baseline moves by its offset
+# (clamped to 0..=1); a reuptake blockade (multiplier below 1) also raises the steady state: with a saturating
+# readout L = c/(c + K) and c ∝ production / clearance, scaling clearance by m maps L to L / (L + m·(1 − L)). Mirrors
+# the private `AppliedDrugEffects::apply`.
+fn _msk_drug_effects_apply(e, pend, nt: *MskNeurotransmitterProfile) {
+    if (load64(pend) == 0) { return 0; }
+    store64(e, 1);
+    var k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var po: f64 = load64(_msk_ledger_offset_at(pend, k));
+        var pm: f64 = load64(_msk_ledger_mult_at(pend, k));
+        if (po == 0.0 && pm == 1.0) {
+            k = k + 1;
+            continue;
+        }
+        var s: *MskTransmitterState = _msk_transmitter_at(nt, k);
+        var under: f64 = s.baseline;
+        var sum: f64 = under + po;
+        var bl: f64 = _msk_clamp(sum, 0.0, 1.0);
+        if (pm < 1.0) {
+            var rest: f64 = 1.0 - bl;
+            var mr: f64 = pm * rest;
+            var den: f64 = bl + mr;
+            if (den > 0.0) {
+                var q: f64 = bl / den;
+                var cq: f64 = _msk_clamp(q, 0.0, 1.0);
+                bl = cq;
+            }
+            var cr: f64 = s.clearance_rate * pm;
+            s.clearance_rate = cr;
+            store64(_msk_ledger_mult_at(e, k), pm);
+        }
+        s.baseline = bl;
+        var d: f64 = bl - under;
+        store64(_msk_ledger_offset_at(e, k), d);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# The drug-free clearance rates mastishk ≤ 1.1 saved (`clearance_snapshot`), read from old saves only, so a state
+# saved mid-drug gets them back before the ledger takes over: a presence flag (Rust's Option), then the twelve rates
+# in the profile's order. Mirrors the private `ClearanceRateSnapshot` in its `Option`.
+struct _MskClearanceSnapshot {
+    present: i64;
+    serotonin: f64;
+    dopamine: f64;
+    norepinephrine: f64;
+    gaba: f64;
+    glutamate: f64;
+    oxytocin: f64;
+    endorphins: f64;
+    acetylcholine: f64;
+    bdnf: f64;
+    histamine: f64;
+    endocannabinoid: f64;
+    orexin: f64;
+}
+
+#assert sizeof(_MskClearanceSnapshot) == 104, "_MskClearanceSnapshot: a flag and 12 f64s";
+
+# Sets each transmitter's clearance rate in the profile at `nt` from the snapshot at `s`. Mirrors the private
+# `ClearanceRateSnapshot::restore`.
+fn _msk_clearance_snapshot_restore(s, nt: *MskNeurotransmitterProfile) {
+    var k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var t: *MskTransmitterState = _msk_transmitter_at(nt, k);
+        var r: f64 = load64(s + 8 + 8 * k);
+        t.clearance_rate = r;
+        k = k + 1;
+    }
+    return 0;
+}
+
+# ── PharmacologyState (M2b part 3a) ──
+
+# The complete pharmacological state: the receptors' availability, the active drugs (an owned buffer of
+# MskActiveDrug), the effects applied to the neurotransmitter profile, the 1.1 snapshot (old saves only), the GABA-A
+# PAM multiplier of the last tick, and the absorption cache (an owned block; derived data). `owner` is the Allocator
+# its buffers came from. Mirrors `PharmacologyState`; a copy is msk_pharmacology_state_clone, and
+# msk_pharmacology_state_drop frees it.
+struct MskPharmacologyState {
+    receptors: MskReceptorMap;
+    active_drugs: i64;
+    n_active_drugs: i64;
+    cap_active_drugs: i64;
+    applied: _MskDrugEffects;
+    legacy_clearance: _MskClearanceSnapshot;
+    gaba_pam_cache: f64;
+    absorption: i64;
+    owner: i64;
+}
+
+# Byte offsets of the state's parts.
+const _MSK_PS_DRUGS = 912;
+const _MSK_PS_APPLIED = 936;
+const _MSK_PS_LEGACY = 1136;
+const _MSK_PS_SIZE = 1264;
+
+#assert _MSK_PS_DRUGS == sizeof(MskReceptorMap), "the drug buffer follows the receptors";
+#assert _MSK_PS_LEGACY == _MSK_PS_APPLIED + _MSK_DE_SIZE, "the snapshot follows the ledger";
+#assert _MSK_PS_SIZE == sizeof(MskPharmacologyState), "MskPharmacologyState";
+
+# Fills *out with Rust's PharmacologyState::default(): the default receptor map, no drugs, no effect applied, no
+# snapshot, a PAM multiplier of 1, and an empty absorption cache, its buffers on allocator `owner` (the cache's block
+# is allocated here, once): Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched.
+#must_use
+fn msk_pharmacology_state_default_a(owner, out: *MskPharmacologyState): Result {
+    var cache = alloc_via(owner, _MSK_AC_SIZE);
+    if (cache == 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_absorption_cache_clear(cache);
+    var w = out;
+    memset(w, 0, _MSK_PS_SIZE);
+    msk_receptor_map_default(w);
+    _msk_drug_effects_default(w + _MSK_PS_APPLIED);
+    out.gaba_pam_cache = 1.0;
+    out.absorption = cache;
+    out.owner = owner;
+    return Ok(0);
+}
+
+# msk_pharmacology_state_default_a on the freelist (msk_freelist_alloc). Mirrors `PharmacologyState::default`.
+#must_use
+fn msk_pharmacology_state_default(out: *MskPharmacologyState): Result {
+    return msk_pharmacology_state_default_a(msk_freelist_alloc(), out);
+}
+
+# Frees the state's drugs, their buffer and its cache, and empties it (a second drop does nothing).
+fn msk_pharmacology_state_drop(p: *MskPharmacologyState) {
+    var w = p;
+    var owner = p.owner;
+    if (owner != 0) {
+        var k = 0;
+        while (k < p.n_active_drugs) {
+            msk_active_drug_drop(p.active_drugs + _MSK_AD_SIZE * k);
+            k = k + 1;
+        }
+        _msk_buf_free(owner, w + _MSK_PS_DRUGS);
+        if (p.absorption != 0) { free_via(owner, p.absorption); }
+    }
+    memset(w, 0, _MSK_PS_SIZE);
+    return 0;
+}
+
+# Fills *dst with a deep copy of the state at `src` (each drug's profile copied, the cache copied), on src's
+# allocator: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped. Mirrors the
+# derived `Clone`.
+#must_use
+fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacologyState): Result {
+    var tmp[1264];
+    var tw = &tmp;
+    var sw = src;
+    var owner = src.owner;
+    var t, v = msk_pharmacology_state_default_a(owner, tw);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var cache = load64(tw + 1248);
+    memcpy(tw, sw, _MSK_PS_SIZE);
+    store64(tw + _MSK_PS_DRUGS, 0);
+    store64(tw + _MSK_PS_DRUGS + 8, 0);
+    store64(tw + _MSK_PS_DRUGS + 16, 0);
+    store64(tw + 1248, cache);
+    memcpy(cache, src.absorption, _MSK_AC_SIZE);
+    var n = src.n_active_drugs;
+    if (_msk_buf_reserve(owner, tw + _MSK_PS_DRUGS, n, _MSK_AD_SIZE) != 0) {
+        msk_pharmacology_state_drop(tw);
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    var k = 0;
+    while (k < n) {
+        var t2, v2 = msk_active_drug_clone(load64(tw + _MSK_PS_DRUGS) + _MSK_AD_SIZE * k,
+            src.active_drugs + _MSK_AD_SIZE * k);
+        if (is_err_result(t2) == 1) {
+            msk_pharmacology_state_drop(tw);
+            return Err(MSK_ERR_OUT_OF_MEMORY);
+        }
+        store64(tw + _MSK_PS_DRUGS + 8, k + 1);
+        k = k + 1;
+    }
+    memcpy(dst, tw, _MSK_PS_SIZE);
+    return Ok(0);
+}
+
+# Administers the drug with profile `profile` at normalized dose `dose` (clamped to 0..=1, a non-finite dose 0): a
+# new ActiveDrug, which takes over the profile (*profile is left empty), joins the active drugs. Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY) with the state and *profile unchanged (Rust aborts there). Mirrors
+# `PharmacologyState::administer`, and its DEBUG event.
+#must_use
+fn msk_pharmacology_state_administer(p: *MskPharmacologyState, profile: *MskDrugProfile, dose: f64): Result {
+    if (_msk_debug_on() == 1) {
+        var h[24];
+        var b[_MSK_EV_CAP];
+        var sb = _msk_ev(&h, &b, _MSK_EV_CAP, "mastishk::pharmacology", "drug administered");
+        _msk_ev_s(sb, "drug", profile.name, profile.name_len);
+        _msk_ev_f(sb, "dose", dose);
+        _msk_debug(sb);
+    }
+    var w = p;
+    var n = p.n_active_drugs;
+    if (_msk_buf_reserve(p.owner, w + _MSK_PS_DRUGS, n + 1, _MSK_AD_SIZE) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    msk_active_drug_new(p.active_drugs + _MSK_AD_SIZE * n, profile, dose);
+    p.n_active_drugs = n + 1;
+    return Ok(0);
+}
+
+# The GABA-A PAM multiplier of the last tick (1.0: no PAM effect). Mirrors
+# `PharmacologyState::gaba_pam_multiplier`.
+#must_use
+#pure
+fn msk_pharmacology_state_gaba_pam_multiplier(p: *MskPharmacologyState): f64 {
+    var m: f64 = p.gaba_pam_cache;
+    return m;
+}
+
+# Removes the drug effects the last tick applied, leaving the profile at `nt` as it would be without drugs. The tick
+# calls it itself; call it earlier in an update loop where other systems (sleep coupling) also move transmitter
+# baselines before pharmacology runs, or they smooth toward targets that include the drug offset and cancel it. An
+# old save's 1.1 snapshot is taken first, whatever follows: while a drug is active (the save was taken mid-drug, its
+# clearance rates still carrying the effect, its ledger empty) it restores the drug-free rates. Mirrors
+# `PharmacologyState::remove_effects`.
+fn msk_pharmacology_state_remove_effects(p: *MskPharmacologyState, nt: *MskNeurotransmitterProfile) {
+    var w = p;
+    var snap = w + _MSK_PS_LEGACY;
+    var had = load64(snap);
+    store64(snap, 0);
+    if (had != 0 && p.n_active_drugs > 0) { _msk_clearance_snapshot_restore(snap, nt); }
+    _msk_drug_effects_remove(w + _MSK_PS_APPLIED, nt);
+    return 0;
+}
+
+# The deviation of receptor `subtype` in the map at `map` from its baseline.
+#must_use
+fn _msk_ph_deviation(map, subtype): f64 {
+    var r: *MskReceptorState = msk_receptor_map_get(map, subtype);
+    var d: f64 = r.availability - r.baseline;
+    return d;
+}
+
+# Adds `dev` · WITHDRAWAL_GAIN to transmitter `target`'s pending offset, marking the ledger touched, unless `dev` is 0.
+fn _msk_ph_withdraw(pend, target, dev: f64) {
+    if (dev != 0.0) {
+        var at = _msk_ledger_offset_at(pend, target);
+        var o: f64 = load64(at);
+        var g: f64 = dev * _MSK_PHARMACOLOGY_WITHDRAWAL_GAIN;
+        var s: f64 = o + g;
+        store64(at, s);
+        store64(pend, 1);
+    }
+    return 0;
+}
+
+# Withdrawal and rebound once no drug is active: a postsynaptic receptor's availability below baseline lowers its
+# transmitter's baseline (withdrawal), above it raises it (rebound), in proportion, so it fades as the receptors
+# recover. 5-HT2A drives serotonin, the mean of D1 and D2 dopamine, GABA-A GABA, mu-opioid the endorphins (5-HT1A,
+# the raphe autoreceptor, acts through raphe firing instead). Mirrors the private `apply_withdrawal_rebound`.
+fn _msk_apply_withdrawal_rebound(map, pend) {
+    var s: f64 = _msk_ph_deviation(map, MSK_RECEPTOR_SUBTYPE_HT2A);
+    _msk_ph_withdraw(pend, _MSK_TRANSMITTER_TARGET_SEROTONIN, s);
+    var d1: f64 = _msk_ph_deviation(map, MSK_RECEPTOR_SUBTYPE_D1);
+    var d2: f64 = _msk_ph_deviation(map, MSK_RECEPTOR_SUBTYPE_D2);
+    var dsum: f64 = d1 + d2;
+    var d: f64 = 0.5 * dsum;
+    _msk_ph_withdraw(pend, _MSK_TRANSMITTER_TARGET_DOPAMINE, d);
+    var g: f64 = _msk_ph_deviation(map, MSK_RECEPTOR_SUBTYPE_GABA_A);
+    _msk_ph_withdraw(pend, _MSK_TRANSMITTER_TARGET_GABA, g);
+    var mu: f64 = _msk_ph_deviation(map, MSK_RECEPTOR_SUBTYPE_MU_OPIOID);
+    _msk_ph_withdraw(pend, _MSK_TRANSMITTER_TARGET_ENDORPHINS, mu);
+    return 0;
+}
+
+# Adds `x` to the f64 word at `at`.
+fn _msk_ph_add_at(at, x: f64) {
+    var o: f64 = load64(at);
+    var s: f64 = o + x;
+    store64(at, s);
+    return 0;
+}
+
+# Sets the f64 word at `at` to min(word + x, 1) (Rust's `(a + x).min(1.0)`).
+fn _msk_ph_add_min1(at, x: f64) {
+    var o: f64 = load64(at);
+    var s: f64 = o + x;
+    var m: f64 = _msk_min(s, 1.0);
+    store64(at, m);
+    return 0;
+}
+
+# One receptor binding's effect at concentration `conc`, for the tick: its occupancy into the agonist or antagonist
+# occupancies `ag` / `ant`, its baseline shift into the pending ledger `pend`, its PAM gain into the word at `pamw`,
+# its reuptake blockade or release into the per-transmitter words `block` / `indirect`, by mechanism. A binding whose
+# receptor or mechanism is outside its enum (which Rust cannot hold) has no effect.
+fn _msk_ph_binding(map, nt, b: *MskReceptorBinding, conc: f64, ag, ant, pend, pamw, block, indirect) {
+    var rec = b.receptor;
+    var mech = b.mechanism;
+    if (rec < 0 || rec >= MSK_RECEPTOR_SUBTYPE_COUNT || mech < 0 || mech >= MSK_DRUG_MECHANISM_COUNT) { return 0; }
+    var occ: f64 = msk_hill_equation(conc, b.ec50, b.hill_coeff, b.emax);
+    var r: *MskReceptorState = msk_receptor_map_get(map, rec);
+    var oa: f64 = occ * r.availability;
+    var eff: f64 = _msk_clamp(oa, 0.0, 1.0);
+    var tgt = _msk_receptor_to_transmitter(rec);
+    var offa = _msk_ledger_offset_at(pend, tgt);
+    if (mech == MSK_DRUG_MECHANISM_AGONIST) {
+        msk_receptor_occupancies_add(ag, rec, occ);
+        var ga: f64 = eff * _MSK_PHARMACOLOGY_AGONIST_BASELINE_GAIN;
+        _msk_ph_add_at(offa, ga);
+    } elif (mech == MSK_DRUG_MECHANISM_ANTAGONIST) {
+        msk_receptor_occupancies_add(ant, rec, occ);
+        var o: f64 = load64(offa);
+        var gn: f64 = eff * _MSK_PHARMACOLOGY_ANTAGONIST_BASELINE_GAIN;
+        var sn: f64 = o - gn;
+        store64(offa, sn);
+    } elif (mech == MSK_DRUG_MECHANISM_POSITIVE_ALLOSTERIC_MODULATOR) {
+        msk_receptor_occupancies_add(ag, rec, occ);
+        var gp: f64 = eff * _MSK_PHARMACOLOGY_PAM_GAIN;
+        _msk_ph_add_at(pamw, gp);
+    } elif (mech == MSK_DRUG_MECHANISM_PARTIAL_AGONIST) {
+        msk_receptor_occupancies_add(ag, rec, occ);
+        var ts: *MskTransmitterState = _msk_transmitter_at(nt, tgt);
+        var po: f64 = load64(offa);
+        var under: f64 = ts.baseline + po;
+        var ceiling: f64 = b.emax * _MSK_PHARMACOLOGY_PARTIAL_AGONIST_CEILING_SCALE;
+        if (under < ceiling) {
+            var up: f64 = eff * _MSK_PHARMACOLOGY_PARTIAL_AGONIST_RAISE_GAIN;
+            var room: f64 = ceiling - under;
+            var mu: f64 = _msk_min(up, room);
+            _msk_ph_add_at(offa, mu);
+        } else {
+            var down: f64 = eff * _MSK_PHARMACOLOGY_PARTIAL_AGONIST_LOWER_GAIN;
+            var over: f64 = under - ceiling;
+            var md: f64 = _msk_min(down, over);
+            var nd: f64 = -md;
+            _msk_ph_add_at(offa, nd);
+        }
+    } elif (mech == MSK_DRUG_MECHANISM_REUPTAKE_INHIBITOR) {
+        _msk_ph_add_min1(block + 8 * tgt, eff);
+    } else {
+        var avail: f64 = _msk_mean_availability(map, tgt);
+        var rel: f64 = occ * avail;
+        var cr: f64 = _msk_clamp(rel, 0.0, 1.0);
+        var gr: f64 = cr * _MSK_PHARMACOLOGY_RELEASER_BASELINE_GAIN;
+        _msk_ph_add_at(offa, gr);
+        _msk_ph_add_min1(indirect + 8 * tgt, occ);
+    }
+    return 0;
+}
+
+# 1 when an earlier drug than drug `k` in the buffer at `drugs` has its name, else 0.
+#must_use
+fn _msk_ph_seen_before(drugs, k): i64 {
+    var j = 0;
+    while (j < k) {
+        if (_msk_drug_profile_same_name(drugs + _MSK_AD_SIZE * j, drugs + _MSK_AD_SIZE * k) == 1) { return 1; }
+        j = j + 1;
+    }
+    return 0;
+}
+
+# The effects of every active drug for the tick, into the pending ledger at `pend`, the PAM word at `pamw` and the
+# receptor map's net occupancy, then the receptors ticked by it. Repeat doses of one drug add concentrations, not
+# effects: each name counts once, at its first dose, at the sum of its doses' concentrations.
+fn _msk_ph_drug_effects(p: *MskPharmacologyState, nt, pend, pamw, dt: f64) {
+    var w = p;
+    var drugs = p.active_drugs;
+    var n = p.n_active_drugs;
+    var ag: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&ag);
+    var ant: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&ant);
+    var block[96];
+    var indirect[96];
+    memset(&block, 0, 96);
+    memset(&indirect, 0, 96);
+    var k = 0;
+    while (k < n) {
+        var d = drugs + _MSK_AD_SIZE * k;
+        if (_msk_ph_seen_before(drugs, k) == 0) {
+            var s: f64 = 0x8000000000000000;
+            var j = k + 1;
+            while (j < n) {
+                var e = drugs + _MSK_AD_SIZE * j;
+                if (_msk_drug_profile_same_name(e, d) == 1) {
+                    var pe: f64 = load64(e + _MSK_DP_SIZE);
+                    s = s + pe;
+                }
+                j = j + 1;
+            }
+            var pd: f64 = load64(d + _MSK_DP_SIZE);
+            var conc: f64 = pd + s;
+            var nb = load64(d + 24);
+            var bs = load64(d + 16);
+            var i = 0;
+            while (i < nb) {
+                _msk_ph_binding(w, nt, bs + 40 * i, conc, &ag, &ant, pend, pamw, &block, &indirect);
+                i = i + 1;
+            }
+            var ntb = load64(d + 48);
+            var ts = load64(d + 40);
+            i = 0;
+            while (i < ntb) {
+                var tb = ts + 32 * i;
+                var tgt = _msk_transporter_to_transmitter(load64(tb));
+                if (tgt >= 0) {
+                    var ec: f64 = load64(tb + 8);
+                    var hc: f64 = load64(tb + 16);
+                    var em: f64 = load64(tb + 24);
+                    var occ: f64 = msk_hill_equation(conc, ec, hc, em);
+                    _msk_ph_add_min1(&block + 8 * tgt, occ);
+                }
+                i = i + 1;
+            }
+        }
+        k = k + 1;
+    }
+    # Aggregate transporter occupancy per transmitter, so the 30% clearance floor holds however many drugs share a
+    # transporter; then indirect agonism: the blocked fraction of reuptake (plus any release) acts on every receptor
+    # of the transmitter, so chronic SSRIs, stimulants and releasers desensitize them.
+    k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var bl: f64 = load64(&block + 8 * k);
+        var bm: f64 = bl * _MSK_PHARMACOLOGY_MAX_REUPTAKE_BLOCK;
+        var mult: f64 = 1.0 - bm;
+        store64(_msk_ledger_mult_at(pend, k), mult);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var ind: f64 = load64(&indirect + 8 * k);
+        var bl2: f64 = load64(&block + 8 * k);
+        var bm2: f64 = bl2 * _MSK_PHARMACOLOGY_MAX_REUPTAKE_BLOCK;
+        var sum: f64 = ind + bm2;
+        var drive: f64 = _msk_min(sum, 1.0);
+        if (drive > 0.0) {
+            var c = _msk_transmitter_receptor_count(k);
+            var j2 = 0;
+            while (j2 < c) {
+                msk_receptor_occupancies_add(&ag, _msk_transmitter_receptor_at(k, j2), drive);
+                j2 = j2 + 1;
+            }
+        }
+        k = k + 1;
+    }
+    var net: MskReceptorOccupancies;
+    _msk_receptor_occupancies_net_of(&net, &ag, &ant);
+    var t, v = msk_receptor_map_tick_all(w, &net, dt);
+    return 0;
+}
+
+# Ticks pharmacology over dt seconds: removes the last tick's effects, advances every drug's pharmacokinetics and
+# drops the eliminated ones, computes this tick's effects from scratch from the current occupancies (so they replace
+# the last tick's, do not depend on tick rate, and vanish with the drug) or, with no drug left, withdrawal and rebound
+# from the receptors' deviation; adapts the receptors to the net occupancy; and applies the effects to the profile at
+# `nt`. Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with nothing changed. It
+# never allocates. Mirrors `PharmacologyState::tick`, and its TRACE event.
+#must_use
+fn msk_pharmacology_state_tick(p: *MskPharmacologyState, dt: f64, nt: *MskNeurotransmitterProfile): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    msk_pharmacology_state_remove_effects(p, nt);
+    var w = p;
+    var drugs = p.active_drugs;
+    var n = p.n_active_drugs;
+    var ab: _MskAbsorption;
+    var k = 0;
+    while (k < n) {
+        var d = drugs + _MSK_AD_SIZE * k;
+        _msk_absorption_cache_get(p.absorption, d, &ab);
+        _msk_active_drug_tick_pk_with(d, dt, &ab);
+        k = k + 1;
+    }
+    var keep = 0;
+    k = 0;
+    while (k < n) {
+        var d2 = drugs + _MSK_AD_SIZE * k;
+        if (msk_active_drug_is_negligible(d2) == 1) {
+            msk_active_drug_drop(d2);
+        } else {
+            if (keep != k) { memcpy(drugs + _MSK_AD_SIZE * keep, d2, _MSK_AD_SIZE); }
+            keep = keep + 1;
+        }
+        k = k + 1;
+    }
+    p.n_active_drugs = keep;
+    var pending: _MskDrugEffects;
+    _msk_drug_effects_default(&pending);
+    var pamw[8];
+    var one: f64 = 1.0;
+    store64(&pamw, one);
+    if (keep == 0) {
+        _msk_apply_withdrawal_rebound(w, &pending);
+        if (msk_receptor_map_is_quiescent(w) == 0) {
+            var none: MskReceptorOccupancies;
+            msk_receptor_occupancies_default(&none);
+            var t2, v2 = msk_receptor_map_tick_all(w, &none, dt);
+        }
+    } else {
+        store64(&pending, 1);
+        if (_msk_trace_on() == 1) {
+            var h[24];
+            var b[_MSK_EV_CAP];
+            var sb = _msk_ev(&h, &b, _MSK_EV_CAP, "mastishk::pharmacology", "pharmacology tick");
+            _msk_ev_i(sb, "active_drugs", keep);
+            _msk_trace(sb);
+        }
+        _msk_ph_drug_effects(p, nt, &pending, &pamw, dt);
+    }
+    _msk_drug_effects_apply(w + _MSK_PS_APPLIED, &pending, nt);
+    var pam: f64 = load64(&pamw);
+    p.gaba_pam_cache = pam;
     return Ok(0);
 }

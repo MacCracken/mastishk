@@ -12,12 +12,12 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 | Benchmark | Rust 1.3.0 | Cyrius | Ratio | Twin since | Notes |
 |---|---:|---:|---:|---|---|
 | `neurotransmitter_tick_all` | 67.07 ns | 938 ns | 14.0× | M2a part 1 | 13 correctly rounded `exp` calls per tick, at ~51 ns each (probe P11), are about 660 ns of it; the clone is a 392-byte struct assignment. Over the plan's revised 3–12× (§3.4) |
-| `receptor_map_tick_occupied` | 64.00 ns | 774 ns | 12.1× | M2a part 3 | Median of three runs (719–786 ns). One shared `exp` for the EMA factor and one per occupied receptor (five), about 300 ns at ~51 ns each; the other 14 take the quiescent fast path. One ReceptorState's tick alone: 162–197 ns under agonist (two `exp` calls). Just over the plan's revised 3–12× |
+| `receptor_map_tick_occupied` | 64.00 ns | 688 ns | 10.8× | M2a part 3 | Median of three runs (682–690 ns), after M2b part 3a hand-inlined the quiescence check; 774 ns (719–786) before. One shared `exp` for the EMA factor and one per occupied receptor (five), about 300 ns at ~51 ns each; the other 14 take the quiescent fast path. One ReceptorState's tick alone: 162–197 ns under agonist (two `exp` calls) |
 | `hpa_tick` | 29.17 ns | — | | M3 | P11's transcription measured ~340 ns |
 | `circuit_tick_4pop_5syn` | 95.22 ns | — | | M4 | |
 | `circuit_tick_32pop_64syn_inplace` | 166.16 ns | — | | M4 | |
-| `pharmacology_tick_3drugs` | 271.47 ns | — | | M2b | |
-| `pharmacology_tick_idle` | 20.82 ns | — | | M2b | |
+| `pharmacology_tick_3drugs` | 271.47 ns | 4,419 ns | 16.3× | M2b part 3a | Median of three runs (4,404–4,517 ns); 4,911 ns before the inlining. Six correctly rounded `pow` (the Hill curves, ~150 ns each) and about ten `exp` (two per drug's PK step, the EMA factor, each adapting receptor) are most of it. Over the plan's revised 3–12× |
+| `pharmacology_tick_idle` | 20.82 ns | 219 ns | 10.5× | M2b part 3a | Median of three (217–221 ns); 318 ns before the inlining. No transcendental: the ledger reset, the four withdrawal deviations and the 19-receptor quiescence check, all call overhead |
 | `spiking_network_100n_300syn_tick_0_5ms` | 350.39 ns | — | | M5 | |
 | `spiking_network_100n_active_tick_0_5ms` | 850.04 ns | — | | M5 | |
 | `brain_state_tick` | 534.23 ns | — | | M6 | |
@@ -36,6 +36,10 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
   cost. `neurotransmitter_tick_all` is its first measured candidate: its 13 `exp` calls, about 660 of its 938 ns,
   take arguments that recur every tick. In `receptor_map_tick_occupied` the EMA factor's argument recurs, and each
   receptor's regime argument recurs once its EMA has settled.
-- **Hand-inlined helpers** where a benchmark shows the call overhead (`_msk_clamp` and friends).
+- **Hand-inlined helpers** where a benchmark shows the call overhead (`_msk_clamp` and friends). First applied at
+  M2b part 3a: `#inline` on the ledger's two address helpers, and the receptor quiescence check written out where
+  `msk_receptor_map_is_quiescent` and `msk_receptor_map_tick_all` ask it (`#inline` refuses a `*T` parameter at
+  6.7.18). Medians of three runs, before → after: `pharmacology_tick_idle` 318 → 219 ns, `pharmacology_tick_3drugs`
+  4,911 → 4,419 ns, `receptor_map_tick_occupied` 774 → 688 ns; every golden row unchanged.
 
 Each is a measured change with its before and after, recorded here, and leaves every golden row bit-identical.

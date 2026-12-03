@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 53 ported; 19 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 70 ported; 2 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -24,13 +24,13 @@
 | `src/hpa.rs` | 17 | 0 | 0 | 17 (M3) |
 | `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
-| `src/pharmacology.rs` | 31 | 12 | 0 | 19 (M2b) |
+| `src/pharmacology.rs` | 31 | 29 | 0 | 2 (M2b) |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 7 | 0 | 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **53** | **0** | |
+| **Total** | **325** | **70** | **0** | |
 
 ## Where each is ported
 
@@ -51,18 +51,35 @@
 | `src/neurotransmitter.rs` `test_tick_toward_baseline` | `tests/neurotransmitter.tcyr` `tick_toward_baseline` |
 | `src/neurotransmitter.rs` `test_transmitter_at_baseline` | `tests/neurotransmitter.tcyr` `transmitter_at_baseline` |
 | `src/neurotransmitter.rs` `test_zero_dt_is_noop` | `tests/neurotransmitter.tcyr` `zero_dt_is_noop` |
+| `src/pharmacology.rs` `test_agonist_effect_independent_of_tick_rate` | `tests/pharmacology.tcyr` `agonist_effect_independent_of_tick_rate` |
+| `src/pharmacology.rs` `test_amphetamine_releases_ne_more_potently_than_da` | `tests/pharmacology.tcyr` `amphetamine_releases_ne_more` |
+| `src/pharmacology.rs` `test_benzodiazepine_sets_gaba_pam` | `tests/pharmacology.tcyr` `benzodiazepine_sets_gaba_pam` |
+| `src/pharmacology.rs` `test_chronic_antagonist_rebound` | `tests/pharmacology.tcyr` `chronic_antagonist_rebound` |
+| `src/pharmacology.rs` `test_chronic_ssri_desensitizes_serotonin_receptors` | `tests/pharmacology.tcyr` `chronic_ssri_desensitizes` |
+| `src/pharmacology.rs` `test_clearance_floor_holds_across_drugs` | `tests/pharmacology.tcyr` `clearance_floor_holds_across_drugs` |
+| `src/pharmacology.rs` `test_custom_clearance_preserved_through_drug_course` | `tests/pharmacology.tcyr` `custom_clearance_preserved` |
+| `src/pharmacology.rs` `test_degenerate_profiles_stay_finite` | `tests/pharmacology.tcyr` `degenerate_profiles_stay_finite` |
+| `src/pharmacology.rs` `test_drug_elimination_restores_clearance` | `tests/pharmacology.tcyr` `drug_elimination_restores_clearance` |
+| `src/pharmacology.rs` `test_effects_fully_removed_after_washout` | `tests/pharmacology.tcyr` `effects_fully_removed_after_washout` |
+| `src/pharmacology.rs` `test_empty_pharmacology_is_noop` | `tests/pharmacology.tcyr` `empty_pharmacology_is_noop` |
 | `src/pharmacology.rs` `test_hill_equation_at_ec50` | `tests/pharmacology.tcyr` `hill_at_ec50` |
 | `src/pharmacology.rs` `test_hill_equation_high_concentration` | `tests/pharmacology.tcyr` `hill_high_concentration` |
 | `src/pharmacology.rs` `test_hill_equation_matches_classic_form_and_never_nan` | `tests/pharmacology.tcyr` `hill_matches_classic_form` |
 | `src/pharmacology.rs` `test_hill_equation_steep_curve` | `tests/pharmacology.tcyr` `hill_steep_curve` |
 | `src/pharmacology.rs` `test_hill_equation_zero_concentration` | `tests/pharmacology.tcyr` `hill_zero_concentration` |
+| `src/pharmacology.rs` `test_methylphenidate_net_at_least_dat` | `tests/pharmacology.tcyr` `methylphenidate_net_at_least_dat` |
+| `src/pharmacology.rs` `test_negative_dt_rejected` | `tests/pharmacology.tcyr` `pharmacology_negative_dt_rejected` |
 | `src/pharmacology.rs` `test_pk_absorption_phase` | `tests/pharmacology.tcyr` `pk_absorption_phase` |
 | `src/pharmacology.rs` `test_pk_degenerate_profiles` | `tests/pharmacology.tcyr` `pk_degenerate_profiles` |
 | `src/pharmacology.rs` `test_pk_elimination_to_negligible` | `tests/pharmacology.tcyr` `pk_elimination_to_negligible` |
 | `src/pharmacology.rs` `test_pk_peak_and_elimination` | `tests/pharmacology.tcyr` `pk_peak_and_elimination` |
 | `src/pharmacology.rs` `test_pk_peak_is_at_tmax` | `tests/pharmacology.tcyr` `pk_peak_is_at_tmax` |
 | `src/pharmacology.rs` `test_preset_constructors` | `tests/pharmacology.tcyr` `preset_constructors` |
+| `src/pharmacology.rs` `test_repeat_doses_sum_concentration` | `tests/pharmacology.tcyr` `repeat_doses_sum_concentration` |
 | `src/pharmacology.rs` `test_solve_rate_ratio` | `tests/pharmacology.tcyr` `solve_rate_ratio` |
+| `src/pharmacology.rs` `test_ssri_raises_steady_state_serotonin` | `tests/pharmacology.tcyr` `ssri_raises_steady_state_serotonin` |
+| `src/pharmacology.rs` `test_ssri_reduces_serotonin_clearance` | `tests/pharmacology.tcyr` `ssri_reduces_serotonin_clearance` |
+| `src/pharmacology.rs` `test_stimulant_raises_dopamine_baseline` | `tests/pharmacology.tcyr` `stimulant_raises_dopamine_baseline` |
 | `src/receptor.rs` `test_antagonist_upregulates_above_baseline` | `tests/receptor.tcyr` `antagonist_upregulates_above_baseline` |
 | `src/receptor.rs` `test_availability_clamped` | `tests/receptor.tcyr` `availability_clamped` |
 | `src/receptor.rs` `test_crossing_baseline_within_one_step` | `tests/receptor.tcyr` `crossing_baseline_within_one_step` |

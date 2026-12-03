@@ -17,6 +17,7 @@ it. With MPFR the only reference (no host libm), the digests are the same on eve
 Modules so far (M0 part 2a): `constants` (every scalar const of the spec's library code, class A) and `math` (each
 std method the library calls, over mastishk's ranges: classes A, B and C).
 """
+import functools
 import hashlib
 import json
 import math
@@ -1422,12 +1423,14 @@ def snake(camel):
     return re.sub(r"(?<!^)([A-Z])", r"_\1", camel).lower()
 
 
+@functools.lru_cache(maxsize=None)
 def rc_enum(name):
     """The variants of receptor.rs's `pub enum <name>`, in declaration order: their values (ADR 002 row 9)."""
     body = rs.block(rs.module_src("receptor"), rf"pub enum {name}\b[^{{]*\{{")
     return re.findall(r"^\s*([A-Z]\w*),", body, re.M)
 
 
+@functools.lru_cache(maxsize=None)
 def rc_subtypes():
     """ReceptorSubtype's variants. ReceptorOccupancies' fields are their snake-case names in the same order, and
     `get` / `field_mut` map each variant to its own field, so the port indexes the struct by the variant's value:
@@ -1806,6 +1809,7 @@ def rc_occ_docs(samples, names):
 
 # ── ReceptorMap (M2a part 3) ──
 
+@functools.lru_cache(maxsize=None)
 def rc_map_fields():
     """ReceptorMap's fields: ReceptorSubtype's variants in order, as ReceptorOccupancies' are, with `get` and
     `get_mut` mapping each variant to its own field (checked)."""
@@ -1821,12 +1825,14 @@ def rc_map_fields():
     return names
 
 
+@functools.lru_cache(maxsize=None)
 def rc_map_serde_defaults():
     """{field: default fn} of ReceptorMap's `#[serde(default = "fn")]` fields."""
     body = rs.block(rs.module_src("receptor"), r"pub struct ReceptorMap\b[^{;]*\{")
     return dict((f, fn) for fn, f in re.findall(r'#\[serde\(default = "(\w+)"\)\]\s*pub (\w+):', body))
 
 
+@functools.lru_cache(maxsize=None)
 def rc_map_defaults():
     """{field: (baseline, tau_turnover, k_des, k_up)} from ReceptorMap::default()'s `ReceptorState::new` calls, made
     directly or through the field's serde default function (the same function: checked)."""
@@ -2046,18 +2052,21 @@ def ph_src():
     return rs.module_src("pharmacology")
 
 
+@functools.lru_cache(maxsize=None)
 def ph_enum(name):
     """The variants of pharmacology.rs's (pub or private) `enum <name>`, in declaration order."""
     body = rs.block(ph_src(), rf"(?:pub )?enum {name}\b[^{{]*\{{")
     return re.findall(r"^\s*([A-Z]\w*)\b", body[1:-1], re.M)
 
 
+@functools.lru_cache(maxsize=None)
 def ph_absorption_kinds():
     """Absorption's variants and each one's fields: [(name, [field, ...])], in declaration order."""
     body = rs.block(ph_src(), r"enum Absorption\b[^{]*\{")
     return [(n, re.findall(r"(\w+):", fs)) for n, fs in re.findall(r"^\s*([A-Z]\w*)\s*\{([^}]*)\}", body[1:-1], re.M)]
 
 
+@functools.lru_cache(maxsize=None)
 def ph_targets():
     """TransmitterTarget's variants: the neurotransmitter profile's twelve transmitters in order, as transmitter_mut
     maps them (checked), so a target indexes the profile's transmitter table."""
@@ -2070,6 +2079,7 @@ def ph_targets():
     return vs
 
 
+@functools.lru_cache(maxsize=None)
 def ph_receptor_transmitter():
     """receptor_to_transmitter as a table: each ReceptorSubtype's target index, in subtype order."""
     targets = ph_targets()
@@ -2085,6 +2095,7 @@ def ph_receptor_transmitter():
     return [out[v] for v in rc_subtypes()]
 
 
+@functools.lru_cache(maxsize=None)
 def ph_transmitter_receptors():
     """transmitter_receptors as lists: each target's receptor subtypes (by value), [] where the source's `_` arm
     gives none."""
@@ -2099,6 +2110,7 @@ def ph_transmitter_receptors():
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def ph_transporter_transmitter():
     """transporter_to_transmitter as a table, in TransporterType order."""
     targets = ph_targets()
@@ -2193,10 +2205,12 @@ def ph_mean_availability(map_flat, target):
     return fdiv(s, float(len(subs)))
 
 
+@functools.lru_cache(maxsize=None)
 def ph_rb_fields():
     return rs.struct_names(ph_src(), "ReceptorBinding")
 
 
+@functools.lru_cache(maxsize=None)
 def ph_tb_fields():
     return rs.struct_names(ph_src(), "TransporterBinding")
 
@@ -2453,11 +2467,13 @@ def pharmacology_rows():
             m.row("pharmacology::mean_availability", "A", [f(x) for x in mp] + [g.e("TransmitterTarget", tgt), i(k)],
                   [f(ph_mean_availability(mp, k))])
     drug_rows(m, Rng(0x70686132))  # "pha2"
+    pharmacology_state_rows(m)
     return m
 
 
 # ── pharmacology part 2: DrugProfile, its presets, ActiveDrug, the absorption cache ──
 
+@functools.lru_cache(maxsize=None)
 def ph_dp_fields():
     return rs.struct_names(ph_src(), "DrugProfile")
 
@@ -2502,6 +2518,7 @@ def ph_presets():
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def ph_dp_tb_default():
     """1 when DrugProfile's transporter_bindings carries `#[serde(default)]` (an absent list is empty)."""
     body = rs.block(ph_src(), r"pub struct DrugProfile\b[^{;]*\{")
@@ -2574,12 +2591,24 @@ def ph_ad_new(dose):
     return (0.0, 0.0, rclamp(dose, 0.0, 1.0) if math.isfinite(dose) else 0.0)
 
 
+_PH_ABSORPTION = {}
+
+
+def ph_absorption_memo(od, hl):
+    """ph_absorption, remembered by its arguments' bits (as the port's cache keys them: −0.0 is not 0.0)."""
+    key = (bits(od), bits(hl))
+    if key not in _PH_ABSORPTION:
+        _PH_ABSORPTION[key] = ph_absorption(od, hl)
+    return _PH_ABSORPTION[key]
+
+
 def ph_tick_pk(od, hl, dose, time, dt):
     """ActiveDrug::tick_pk_with at Absorption::new(onset_delay, half_life): (plasma, time) after."""
     t = time + dt
-    return dose * ph_rel_conc(ph_absorption(od, hl), t), t
+    return dose * ph_rel_conc(ph_absorption_memo(od, hl), t), t
 
 
+@functools.lru_cache(maxsize=None)
 def ph_ad_fields():
     return rs.struct_names(ph_src(), "ActiveDrug")
 
@@ -2750,6 +2779,282 @@ def dp_docs(profiles):
     docs.append(b'{"name":"a","name":"b","bindings":[],"half_life":1.0,"onset_delay":1.0}')
     docs += [b"{}", b"[]", b"null", b'"fluoxetine"']
     return docs
+
+
+# ── pharmacology part 3a: the effect ledger and PharmacologyState's tick ──
+
+_PH_CONSTS = {}
+
+
+def ph_const(name):
+    """A pharmacology.rs const's value (src/constants.cyr's `_MSK_PHARMACOLOGY_<name>`), read from the source."""
+    if not _PH_CONSTS:
+        for _, v, cyr, _ in scalar_items():
+            if cyr.startswith("_MSK_PHARMACOLOGY_"):
+                _PH_CONSTS[cyr[len("_MSK_PHARMACOLOGY_"):]] = v
+    return _PH_CONSTS[name]
+
+
+class PState:
+    """A PharmacologyState in the model: receptors (the flattened map), drugs (dicts: p the profile, plasma, time,
+    dose), the applied ledger (active, off, mult), the legacy snapshot (None or 12 clearance rates), the PAM cache. The
+    absorption cache is left out: it never changes a value (the cache rows prove it)."""
+
+    def __init__(self):
+        self.rc = rc_map_default_flat()
+        self.drugs = []
+        self.active, self.off, self.mult = False, [0.0] * 12, [1.0] * 12
+        self.legacy = None
+        self.pam = 1.0
+
+
+def ps_administer(st, prof, dose):
+    st.drugs.append({"p": prof, "plasma": 0.0, "time": 0.0, "dose": ph_ad_new(dose)[2]})
+
+
+def ps_effects_remove(st, nt):
+    """AppliedDrugEffects::remove on the profile dict `nt`."""
+    if not st.active:
+        return
+    for k, t in enumerate(NT_TRANSMITTERS):
+        off, mult = st.off[k], st.mult[k]
+        if off == 0.0 and mult == 1.0:
+            continue
+        s = nt[t]
+        if off != 0.0:
+            s[1] = rclamp(s[1] - off, 0.0, 1.0)
+        if mult > 0.0 and mult != 1.0:
+            s[3] = fdiv(s[3], mult)
+    st.active, st.off, st.mult = False, [0.0] * 12, [1.0] * 12
+
+
+def ps_effects_apply(st, pending, nt):
+    """AppliedDrugEffects::apply of `pending` (touched, off, mult) to `nt`, recording what was applied."""
+    if not pending[0]:
+        return
+    st.active = True
+    for k, t in enumerate(NT_TRANSMITTERS):
+        if pending[1][k] == 0.0 and pending[2][k] == 1.0:
+            continue
+        s = nt[t]
+        underlying = s[1]
+        baseline = rclamp(underlying + pending[1][k], 0.0, 1.0)
+        mult = pending[2][k]
+        if mult < 1.0:
+            denom = baseline + mult * (1.0 - baseline)
+            if denom > 0.0:
+                baseline = rclamp(fdiv(baseline, denom), 0.0, 1.0)
+            s[3] = s[3] * mult
+            st.mult[k] = mult
+        s[1] = baseline
+        st.off[k] = baseline - underlying
+
+
+def ps_remove_effects(st, nt):
+    """PharmacologyState::remove_effects: the legacy snapshot is taken (gone) whatever follows; it restores the
+    drug-free clearance rates only while a drug is active; then the ledger's effects come off."""
+    snap, st.legacy = st.legacy, None
+    if snap is not None and st.drugs:
+        for k, t in enumerate(NT_TRANSMITTERS):
+            nt[t][3] = snap[k]
+    ps_effects_remove(st, nt)
+
+
+def ps_withdrawal(rc, pending):
+    """apply_withdrawal_rebound: each postsynaptic receptor's deviation from baseline shifts its transmitter."""
+    vs, tg = rc_subtypes(), ph_targets()
+
+    def dev(name):
+        k = vs.index(name)
+        return rc[6 * k] - rc[6 * k + 1]
+
+    gain = ph_const("WITHDRAWAL_GAIN")
+    for d, tgt in ((dev("Ht2a"), "Serotonin"), (0.5 * (dev("D1") + dev("D2")), "Dopamine"), (dev("GabaA"), "Gaba"),
+                   (dev("MuOpioid"), "Endorphins")):
+        if d != 0.0:
+            k = tg.index(tgt)
+            pending[1][k] = pending[1][k] + d * gain
+            pending[0] = True
+
+
+def ps_tick(st, dt, nt):
+    """PharmacologyState::tick on the profile dict `nt`: None, or the error's variant name."""
+    err = validate_dt(dt)
+    if err:
+        return err
+    ps_remove_effects(st, nt)
+    for d in st.drugs:
+        d["plasma"], d["time"] = ph_tick_pk(d["p"]["od"], d["p"]["hl"], d["dose"], d["time"], dt)
+    st.drugs = [d for d in st.drugs if not (d["time"] > d["p"]["od"] and d["plasma"] < 0.001)]
+    pending = [False, [0.0] * 12, [1.0] * 12]
+    pam = 1.0
+    n_rc = len(rc_subtypes())
+    if not st.drugs:
+        ps_withdrawal(st.rc, pending)
+        if not all(rc_quiescent(st.rc[6 * k:6 * k + 6]) for k in range(n_rc)):
+            st.rc = rc_map_tick_all(st.rc, [0.0] * n_rc, dt)
+    else:
+        pending[0] = True
+        ag, ant = [0.0] * n_rc, [0.0] * n_rc
+        block, indirect = [0.0] * 12, [0.0] * 12
+        rt, tt, tr = ph_receptor_transmitter(), ph_transporter_transmitter(), ph_transmitter_receptors()
+        ms = ph_enum("DrugMechanism")
+        off = pending[1]
+        for i, d in enumerate(st.drugs):
+            name = d["p"]["name"]
+            if any(e["p"]["name"] == name for e in st.drugs[:i]):
+                continue
+            s = -0.0
+            for e in st.drugs[i + 1:]:
+                if e["p"]["name"] == name:
+                    s = s + e["plasma"]
+            conc = d["plasma"] + s
+            for rec, ec50, hill, emax, mech in d["p"]["rb"]:
+                occ = ph_hill(conc, ec50, hill, emax)
+                eff = rclamp(occ * st.rc[6 * rec], 0.0, 1.0)
+                tgt = rt[rec]
+                m = ms[mech]
+                if m == "Agonist":
+                    ag[rec] = rclamp(ag[rec] + occ, 0.0, 1.0)
+                    off[tgt] = off[tgt] + eff * ph_const("AGONIST_BASELINE_GAIN")
+                elif m == "Antagonist":
+                    ant[rec] = rclamp(ant[rec] + occ, 0.0, 1.0)
+                    off[tgt] = off[tgt] - eff * ph_const("ANTAGONIST_BASELINE_GAIN")
+                elif m == "PositiveAllostericModulator":
+                    ag[rec] = rclamp(ag[rec] + occ, 0.0, 1.0)
+                    pam = pam + eff * ph_const("PAM_GAIN")
+                elif m == "PartialAgonist":
+                    ag[rec] = rclamp(ag[rec] + occ, 0.0, 1.0)
+                    underlying = nt[NT_TRANSMITTERS[tgt]][1] + off[tgt]
+                    ceiling = emax * ph_const("PARTIAL_AGONIST_CEILING_SCALE")
+                    if underlying < ceiling:
+                        off[tgt] = off[tgt] + rmin(eff * ph_const("PARTIAL_AGONIST_RAISE_GAIN"), ceiling - underlying)
+                    else:
+                        off[tgt] = off[tgt] + -rmin(eff * ph_const("PARTIAL_AGONIST_LOWER_GAIN"), underlying - ceiling)
+                elif m == "ReuptakeInhibitor":
+                    block[tgt] = rmin(block[tgt] + eff, 1.0)
+                else:
+                    avail = ph_mean_availability(st.rc, tgt)
+                    off[tgt] = off[tgt] + rclamp(occ * avail, 0.0, 1.0) * ph_const("RELEASER_BASELINE_GAIN")
+                    indirect[tgt] = rmin(indirect[tgt] + occ, 1.0)
+            for tr_, ec50, hill, emax in d["p"]["tb"]:
+                occ = ph_hill(conc, ec50, hill, emax)
+                tgt = tt[tr_]
+                block[tgt] = rmin(block[tgt] + occ, 1.0)
+        mx = ph_const("MAX_REUPTAKE_BLOCK")
+        for k in range(12):
+            pending[2][k] = 1.0 - block[k] * mx
+        for k in range(12):
+            drive = rmin(indirect[k] + block[k] * mx, 1.0)
+            if drive > 0.0:
+                for rec in tr[k]:
+                    ag[rec] = rclamp(ag[rec] + drive, 0.0, 1.0)
+        st.rc = rc_map_tick_all(st.rc, [a - b for a, b in zip(ag, ant)], dt)
+    ps_effects_apply(st, pending, nt)
+    st.pam = pam
+    return None
+
+
+def ps_run(ops):
+    """A scenario from a default state and profile: the ops (("adm", profile, dose), ("run", dt, n), ("runnt", dt,
+    n) also ticking the profile, ("remove",), ("set", word, x) on the profile, ("legacy", 12 rates)). Returns the
+    row's input tokens and its output tokens: the final state, or the first refusal."""
+    st = PState()
+    nt = nt_split(nt_default_flat())
+    ins = []
+    for op in ops:
+        if op[0] == "adm":
+            ins += [i(1)] + ph_dp_out(op[1]) + [f(op[2])]
+            ps_administer(st, op[1], op[2])
+        elif op[0] in ("run", "runnt"):
+            ins += [i(2 if op[0] == "run" else 3), f(op[1]), i(op[2])]
+            for _ in range(op[2]):
+                err = ps_tick(st, op[1], nt)
+                if err:
+                    return ins, [g.err(err)]
+                if op[0] == "runnt":
+                    nt = nt_split(nt_tick_all(nt_join(nt), op[1]))
+        elif op[0] == "remove":
+            ins.append(i(4))
+            ps_remove_effects(st, nt)
+        elif op[0] == "set":
+            ins += [i(5), i(op[1]), f(op[2])]
+            flat = nt_join(nt)
+            flat[op[1]] = op[2]
+            nt = nt_split(flat)
+        else:
+            ins += [i(6)] + [f(x) for x in op[1]]
+            st.legacy = list(op[1])
+    outs = [f(x) for x in nt_join(nt)] + [f(x) for x in st.rc] + [g.b(st.active)] + [f(x) for x in st.off + st.mult]
+    outs += [g.b(st.legacy is not None), f(st.pam), g.v(len(st.drugs))]
+    for d in st.drugs:
+        outs += [g.s(d["p"]["name"]), f(d["plasma"]), f(d["time"]), f(d["dose"])]
+    return ins, outs
+
+
+def ph_custom(name, rb=(), tb=(), hl=100.0, od=10.0):
+    return {"name": name, "rb": [list(b) for b in rb], "tb": [list(b) for b in tb], "hl": hl, "od": od}
+
+
+def pharmacology_state_rows(m):
+    """PharmacologyState (M2b part 3a): scenarios from a default state, each an op list and the whole state after
+    (class T): receptor.rs's tests' courses (coarser where a day of 1 s steps would make the model slow), every
+    mechanism, repeat doses, the 1.1 snapshot, single ticks over the time steps' edges."""
+    pre = dict(ph_presets())
+    vs, ms, ts = rc_subtypes(), ph_enum("DrugMechanism"), rc_enum("TransporterType")
+    V, M, T = vs.index, ms.index, ts.index
+    flu, ser, dia, alp = pre["ssri_fluoxetine"], pre["ssri_sertraline"], pre["benzodiazepine_diazepam"], \
+        pre["benzodiazepine_alprazolam"]
+    amp, mph = pre["stimulant_amphetamine"], pre["stimulant_methylphenidate"]
+    test_ssri = ph_custom("test_ssri", tb=[(T("Sert"), 0.1, 1.0, 0.9)])
+    short_agonist = ph_custom("test_agonist", rb=[(V("D1"), 0.2, 1.0, 0.9, M("Agonist"))], hl=600.0, od=60.0)
+    ser_short = dict(ser, hl=100.0, od=10.0)
+    antipsychotic = ph_custom("test_d2_antagonist", rb=[(V("D2"), 0.1, 1.0, 0.9, M("Antagonist"))], hl=86400.0,
+                              od=3600.0)
+    sink = ph_custom("every_mechanism", rb=[(V("D2"), 0.2, 1.0, 0.9, M("Agonist")), (V("Ht2a"), 0.1, 1.2, 0.8,
+                     M("Antagonist")), (V("GabaA"), 0.15, 1.2, 0.8, M("PositiveAllostericModulator")),
+                     (V("Ht2c"), 0.05, 1.0, 0.7, M("ReuptakeInhibitor")), (V("Ht1a"), 0.1, 1.5, 0.6,
+                     M("PartialAgonist")), (V("Alpha1"), 0.045, 1.5, 0.6, M("Releaser"))],
+                     tb=[(T("Net"), 0.1, 1.3, 0.7)], hl=7200.0, od=1800.0)
+    partial_high = ph_custom("partial_high", rb=[(V("MuOpioid"), 0.1, 1.0, 0.05, M("PartialAgonist"))])
+    degenerate = dict(ser, hl=0.0, od=0.0)
+    snapshot = [0.03, 0.05, 0.06, 0.03, 0.04, 0.02, 0.03, 0.04, 0.005, 0.06, 0.02, 0.05]
+    scenarios = [
+        [("run", 1.0, 1)],
+        [("adm", flu, 0.8), ("run", 1.0, 7200)],
+        [("adm", amp, 0.7), ("run", 1.0, 3600)],
+        [("adm", dia, 0.8), ("run", 1.0, 3600)],
+        [("adm", test_ssri, 0.5), ("run", 1.0, 100), ("run", 1.0, 2000)],
+        [("adm", amp, 0.5), ("run", 1.0, 3600)],
+        [("adm", amp, 0.5), ("run", 30.0, 120)],
+        [("adm", short_agonist, 0.6), ("run", 1.0, 300), ("run", 1.0, 12000), ("run", 600.0, 8640)],
+        [("set", 3, 0.11), ("adm", ser_short, 0.5), ("run", 1.0, 50), ("run", 1.0, 3000)],
+        [("adm", ser, 0.8), ("runnt", 60.0, 240)],
+        [("adm", flu, 0.1), ("adm", flu, 0.1), ("run", 60.0, 120)],
+        [("adm", flu, 0.2), ("run", 60.0, 120)],
+        [("adm", amp, 1.0), ("adm", mph, 1.0), ("run", 1.0, 1800)],
+        [op for _ in range(21) for op in (("adm", antipsychotic, 0.8), ("run", 600.0, 144))] + [("run", 600.0, 4320)],
+        [("adm", degenerate, 0.5), ("adm", alp, NAN), ("run", 1.0, 10)],
+        [("adm", amp, 0.08), ("run", 60.0, 180)],
+        [op for _ in range(14) for op in (("adm", ser, 0.6), ("run", 300.0, 288))],
+        [("run", -1.0, 1)],
+        [("adm", flu, 0.5), ("run", NAN, 1)],
+        [("adm", sink, 0.9), ("run", 60.0, 100), ("run", 600.0, 300)],
+        [("adm", partial_high, 0.9), ("run", 60.0, 60)],
+        [("adm", flu, 0.4), ("adm", amp, 0.3), ("adm", flu, 0.4), ("run", 60.0, 90), ("remove",), ("run", 60.0, 30)],
+        [("adm", flu, 0.8), ("run", 60.0, 120), ("legacy", snapshot), ("run", 1.0, 1)],
+        [("legacy", snapshot), ("run", 1.0, 1)],
+        [("set", 13, 1.0), ("set", 16, 0.0), ("adm", sink, 1.0), ("run", 60.0, 30)],
+        [("adm", mph, 0.7), ("run", 3600.0, 48), ("run", 86400.0, 30)],
+    ]
+    for ops in scenarios:
+        ins, outs = ps_run(ops)
+        m.row("pharmacology::PharmacologyState::run", "T", ins, outs)
+    # Single ticks over the time steps' edges, from a state mid-course with three drugs.
+    base = [("adm", amp, 0.5), ("adm", dia, 0.6), ("adm", flu, 0.4), ("run", 60.0, 30)]
+    for dt in (0.0, -0.0, SUB, 0.016, 1.0, 600.0, 86400.0, 1e9, MAX, INF, -INF, -SUB):
+        ins, outs = ps_run(base + [("run", dt, 1)])
+        m.row("pharmacology::PharmacologyState::run", "T", ins, outs)
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),

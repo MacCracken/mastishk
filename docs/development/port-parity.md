@@ -588,3 +588,32 @@ every row).
 - **Fuzz:** 652 of 50,000 inputs read as a drug, each name valid UTF-8 and each value finite, then dropped.
 - **Benches:** a warm cache lookup 75 ns (the 6th of 6 keys); an active drug's PK step 112 ns (two `exp`).
 - **Gates:** `scripts/gates.sh` exits 0 in 245 s: 51,329 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 97% (113 of 116).
+
+### 4.10 pharmacology, part 3a: the effect ledger and PharmacologyState's tick (M2b part 3a, 2026-12-02)
+
+- **Rows:** 38 scenario rows (class T), all ok. Each replays a course of ops from a default state and profile
+  (administer a profile given in full, run n ticks at dt with or without the profile ticking, `remove_effects`, set a
+  profile word, set the 1.1 snapshot) and compares the whole state after: the profile's 49 values, the receptors' 114,
+  the ledger's flag and 24 values, the snapshot flag, the PAM multiplier, and each drug's name, concentration, time
+  and dose (6,351 values, all at 0 ulp). The courses:
+  - receptor.rs's tests' courses, at their own steps where the model stays quick and coarser otherwise (the
+    antagonist's three weeks at 10 min, the steady-state SSRI at 1 min with the profile ticking);
+  - a profile with every mechanism and a NET binding, a partial agonist above its ceiling, repeat doses interleaved
+    with another drug and a `remove_effects` mid-course, the 1.1 snapshot with and without a drug, set extremes of the
+    profile;
+  - single ticks over the time steps' edges (±0, a subnormal, 1e9, f64::MAX, the refused ±inf and −subnormal) from a
+    three-drug state.
+- **The model memoizes** its source-derived helpers (the source is frozen) and the absorption solve by its
+  arguments' bits, which took a scenario's 3,600 ticks from minutes to 0.3 s; `gen.py --check` shows every earlier
+  module's output unchanged.
+- **Rust's let-chain in `remove_effects`** (`if let Some(s) = self.legacy_clearance.take() && !drugs.is_empty()`)
+  takes the snapshot before testing for drugs, so a snapshot is gone after the first removal even with no drug
+  active. Transcribed so, and a scenario covers it.
+- **Tests:** `tests/pharmacology.tcyr` has 126 assertions: pharmacology.rs's 17 tests on the state (the
+  tick-rate-independence test at 0.1 s steps, 36,000 ticks; the antagonist's 73,440), refused allocations for the cache
+  and for a drug, a deep clone ticking on its own, a second drop, the two events' text, and a thousand ticks that
+  allocate nothing from the owner (a counting allocator) or the global heap (`alloc_used`).
+- **Benches:** `pharmacology_tick_3drugs` 4,419 ns (16.3× Rust) and `pharmacology_tick_idle` 219 ns (10.5×). The idle
+  tick has no transcendental, so its cost is calls; `#inline` on the ledger's address helpers and the quiescence
+  check written out took idle from 318 ns and three drugs from 4,911 ns (`docs/benchmarks-rust-v-cyrius.md`).
+- **Gates:** `scripts/gates.sh` exits 0 in 281 s: 51,367 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (122 of 124).
