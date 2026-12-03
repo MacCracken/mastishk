@@ -1,0 +1,528 @@
+# mastishk — src/hpa.cyr: Rust 1.3.0's hpa tests, ported (M3 part 1)
+# Stdlib auto-included via cyrius.cyml
+#
+# hpa.rs's 17 tests and tests/integration.rs's two that need only the HPA axis, as they are written (D1: on f64;
+# Rust's `f32::EPSILON` tolerance kept as 2^-23). tests/golden/hpa.tsv holds every function's exact values and each
+# test's run as a class T scenario; here also what no row reaches: refused dt with the state untouched, bit-exact
+# round trips, a refused allocation, and the two events' text, captured through sakshi's emit hook.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# Ticks `h` `n` times at `dt`, each tick preceded by stress(x) when `stress` is 1: the number of refused ticks.
+fn run(h: *MskHpaState, n, dt: f64, stress, x: f64) {
+    var bad = 0;
+    var k = 0;
+    while (k < n) {
+        if (stress == 1) { msk_hpa_state_stress(h, x); }
+        var t, v = msk_hpa_state_tick(h, dt);
+        if (is_err_result(t) == 1) { bad = bad + 1; }
+        k = k + 1;
+    }
+    return bad;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# rust src/hpa.rs: test_stress_response
+fn stress_response() {
+    test_group("hpa: test_stress_response");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    msk_hpa_state_stress(&h, 0.8);
+    assert(h.crh > 0.2, "CRH released");
+    assert_eq(run(&h, 1200, 1.0, 0, 0.0), 0, "20 minutes of ticks are Ok");
+    assert(h.cortisol > h.cortisol_baseline, "cortisol above baseline");
+    return 0;
+}
+
+# rust src/hpa.rs: test_negative_feedback
+fn negative_feedback() {
+    test_group("hpa: test_negative_feedback");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    msk_hpa_state_stress(&h, 1.0);
+    assert_eq(run(&h, 1800, 1.0, 0, 0.0), 0, "30 minutes of ticks are Ok");
+    assert(h.crh < 0.5, "CRH suppressed by cortisol feedback");
+    return 0;
+}
+
+# rust src/hpa.rs: test_allostatic_load
+fn allostatic_load() {
+    test_group("hpa: test_allostatic_load");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    assert_eq(run(&h, 3600, 1.0, 1, 0.5), 0, "an hour of repeated stress");
+    assert(h.allostatic_load > 0.0, "load accumulates");
+    return 0;
+}
+
+# rust src/hpa.rs: test_serde_roundtrip
+# rust tests/integration.rs: test_hpa_state_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("hpa: test_serde_roundtrip, test_hpa_state_serde_roundtrip");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var sb = str_builder_new();
+    var t, v = msk_hpa_state_to_json(sb, &h);
+    assert_eq(is_err_result(t), 0, "to_json Ok");
+    var h2: MskHpaState;
+    var t2, v2 = msk_hpa_state_from_json(load64(sb), load64(sb + 8), &h2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(near(h2.cortisol, h.cortisol), 1, "cortisol");
+    assert_eq(near(h2.crh, h.crh), 1, "crh");
+    assert_eq(near(h2.acth, h.acth), 1, "acth");
+    assert_eq(near(h2.allostatic_load, h.allostatic_load), 1, "allostatic_load");
+    assert_eq(same_words(&h, &h2, 17), 1, "bit for bit");
+    return 0;
+}
+
+# rust src/hpa.rs: test_negative_dt_rejected
+fn negative_dt_rejected() {
+    test_group("hpa: test_negative_dt_rejected");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    msk_hpa_state_stress(&h, 0.6);
+    var before: MskHpaState;
+    memcpy(&before, &h, 136);
+    var t, v = msk_hpa_state_tick(&h, -1.0);
+    assert_eq(is_err_result(t), 1, "tick(-1) is Err");
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    var nan: f64 = 0x7FF8000000000000;
+    var t2, v2 = msk_hpa_state_tick(&h, nan);
+    assert_eq(v2, MSK_ERR_NON_FINITE_TIME_DELTA, "tick(NaN) is NonFiniteTimeDelta");
+    var t3, v3 = msk_hpa_state_tick(&h, _MSK_INF);
+    assert_eq(v3, MSK_ERR_NON_FINITE_TIME_DELTA, "tick(inf) is NonFiniteTimeDelta");
+    assert_eq(same_words(&h, &before, 17), 1, "a refused tick leaves the state untouched");
+    var nz: f64 = 0x8000000000000000;
+    var t4, v4 = msk_hpa_state_tick(&h, nz);
+    assert_eq(is_err_result(t4), 0, "tick(-0.0) is Ok");
+    var t5, v5 = msk_hpa_state_tick(&h, 0.0);
+    assert_eq(is_err_result(t5), 0, "tick(0.0) is Ok");
+    assert_eq(same_words(&h, &before, 17), 1, "and a zero dt changes nothing");
+    return 0;
+}
+
+# rust src/hpa.rs: test_is_stressed
+fn is_stressed() {
+    test_group("hpa: test_is_stressed");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    assert_eq(msk_hpa_state_is_stressed(&h), 0, "not stressed at rest");
+    msk_hpa_state_stress(&h, 1.0);
+    assert_eq(run(&h, 2700, 1.0, 0, 0.0), 0, "45 minutes of ticks are Ok");
+    assert_eq(msk_hpa_state_is_stressed(&h), 1, "stressed near the cortisol peak");
+    return 0;
+}
+
+# rust src/hpa.rs: test_acute_response_timing_and_recovery
+fn acute_response_timing_and_recovery() {
+    test_group("hpa: test_acute_response_timing_and_recovery");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var base: f64 = h.cortisol;
+    msk_hpa_state_stress(&h, 0.8);
+    var peak: f64 = base;
+    var t_peak = 0;
+    var bad = 0;
+    var t = 0;
+    while (t < 5 * 3600) {
+        var r, v = msk_hpa_state_tick(&h, 1.0);
+        if (is_err_result(r) == 1) { bad = bad + 1; }
+        var c: f64 = h.cortisol;
+        if (c > peak) {
+            peak = c;
+            t_peak = t;
+        }
+        t = t + 1;
+    }
+    assert_eq(bad, 0, "five hours of ticks are Ok");
+    var rise: f64 = peak / base;
+    assert(rise >= 1.4 && rise <= 2.5, "the peak is 1.4–2.5× baseline");
+    var tp: f64 = f64_from(t_peak);
+    var minutes: f64 = tp / 60.0;
+    assert(minutes >= 30.0 && minutes <= 70.0, "the peak comes 30–70 minutes after the stressor");
+    var left: f64 = h.cortisol - base;
+    var span: f64 = peak - base;
+    var lim: f64 = 0.15 * span;
+    assert(left < lim, "after 5 h the excess has mostly cleared (66 min half-life)");
+    return 0;
+}
+
+# rust src/hpa.rs: test_cortisol_half_life
+fn cortisol_half_life() {
+    test_group("hpa: test_cortisol_half_life");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    h.crh = 0.0;
+    h.acth = 0.0;
+    h.cortisol = 0.6;
+    var t, v = msk_hpa_state_tick(&h, 3960.0);
+    assert_eq(is_err_result(t), 0, "tick(3960) Ok");
+    var d: f64 = h.cortisol - 0.4;
+    var ad: f64 = f64_abs(d);
+    assert(ad < 0.02, "half the 0.4 excess remains after one half-life");
+    return 0;
+}
+
+# rust src/hpa.rs: test_sustained_stress_graded_not_pinned
+fn sustained_stress_graded_not_pinned() {
+    test_group("hpa: test_sustained_stress_graded_not_pinned");
+    var a: MskHpaState;
+    msk_hpa_state_default(&a);
+    assert_eq(run(&a, 6 * 60, 60.0, 1, 0.02), 0, "six hours of mild stress");
+    var b: MskHpaState;
+    msk_hpa_state_default(&b);
+    assert_eq(run(&b, 6 * 60, 60.0, 1, 0.8), 0, "six hours of severe stress");
+    assert(a.cortisol < b.cortisol, "mild below severe");
+    assert(b.cortisol < 0.99, "severe is not pinned at 1");
+    return 0;
+}
+
+# rust src/hpa.rs: test_single_stressor_is_not_chronic
+fn single_stressor_is_not_chronic() {
+    test_group("hpa: test_single_stressor_is_not_chronic");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    msk_hpa_state_stress(&h, 0.8);
+    assert_eq(run(&h, 24 * 60, 60.0, 0, 0.0), 0, "a day of ticks");
+    assert_eq(msk_hpa_state_is_chronic(&h), 0, "not chronic");
+    assert(h.allostatic_load < 0.05, "little load from one stressor");
+    return 0;
+}
+
+# rust src/hpa.rs: test_is_chronic
+fn is_chronic() {
+    test_group("hpa: test_is_chronic");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    assert_eq(msk_hpa_state_is_chronic(&h), 0, "not chronic at rest");
+    assert_eq(run(&h, 14 * 24 * 60, 60.0, 1, 0.3), 0, "two weeks of sustained stress");
+    assert_eq(msk_hpa_state_is_chronic(&h), 1, "chronic");
+    assert(h.sensitization > 0.2, "sensitized");
+    return 0;
+}
+
+# rust src/hpa.rs: test_default_kinetics_match_documented_values
+fn default_kinetics_match_documented_values() {
+    test_group("hpa: test_default_kinetics_match_documented_values");
+    var k: MskHpaKinetics;
+    msk_hpa_kinetics_default(&k);
+    assert_eq(near(k.cortisol_half_life_s, 3960.0), 1, "cortisol half-life 3960 s");
+    assert_eq(near(k.allostatic_days_to_chronic, 10.0), 1, "10 days to chronic");
+    var rate: f64 = _msk_hpa_kinetics_allostatic_accumulation_rate(&k);
+    var h: f64 = 0.5 * rate;
+    var d: f64 = h * 10.0;
+    var load: f64 = d * _MSK_HPA_SECONDS_PER_DAY;
+    var dl: f64 = load - 1.0;
+    var ad: f64 = f64_abs(dl);
+    assert(ad < 0.0001, "10 days at +0.5 reaches 1.0");
+    return 0;
+}
+
+# rust src/hpa.rs: test_scaled_load_timescales_for_games
+fn scaled_load_timescales_for_games() {
+    test_group("hpa: test_scaled_load_timescales_for_games");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var hw = &h;
+    var f24: f64 = 1.0 / 24.0;
+    msk_hpa_kinetics_scale_load_timescales(hw + _MSK_HS_KINETICS, f24);
+    assert_eq(run(&h, 14 * 60, 60.0, 1, 0.3), 0, "14 hours of sustained stress");
+    assert_eq(msk_hpa_state_is_chronic(&h), 1, "reaches what took two weeks");
+    var s: MskHpaKinetics;
+    msk_hpa_kinetics_default(&s);
+    msk_hpa_kinetics_scale_load_timescales(&s, 0.01);
+    assert_eq(near(s.cortisol_half_life_s, 3960.0), 1, "the acute cascade is unchanged");
+    var d: MskHpaKinetics;
+    msk_hpa_kinetics_default(&d);
+    var bad: MskHpaKinetics;
+    msk_hpa_kinetics_default(&bad);
+    msk_hpa_kinetics_scale_load_timescales(&bad, -1.0);
+    assert_eq(msk_hpa_kinetics_eq(&bad, &d), 1, "an invalid factor is ignored");
+    return 0;
+}
+
+# One tick of test_degenerate_kinetics_stay_finite: Ok, and crh, acth, cortisol, load and sensitization finite.
+fn degenerate_step(h: *MskHpaState, dt: f64) {
+    var t, v = msk_hpa_state_tick(h, dt);
+    assert_eq(is_err_result(t), 0, "tick Ok");
+    var hw = h;
+    var finite = 1;
+    var j = 0;
+    while (j < 7) {
+        var x: f64 = load64(hw + 8 * j);
+        if (j != 3 && j != 5 && _msk_is_finite(x) == 0) { finite = 0; }
+        j = j + 1;
+    }
+    assert_eq(finite, 1, "crh, acth, cortisol, load and sensitization finite");
+    return 0;
+}
+
+# rust src/hpa.rs: test_degenerate_kinetics_stay_finite
+fn degenerate_kinetics_stay_finite() {
+    test_group("hpa: test_degenerate_kinetics_stay_finite");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var nan: f64 = 0x7FF8000000000000;
+    h.kinetics.crh_clearance_tau_s = 0.0;
+    h.kinetics.acth_tau_s = -1.0;
+    h.kinetics.cortisol_half_life_s = nan;
+    h.kinetics.adrenal_half_saturation = 0.0;
+    h.kinetics.allostatic_days_to_chronic = 0.0;
+    h.kinetics.allostatic_recovery_days = _MSK_INF;
+    h.kinetics.sensitization_tau_days = -3.0;
+    msk_hpa_state_stress(&h, 1.0);
+    degenerate_step(&h, 0.0);
+    degenerate_step(&h, 1.0);
+    degenerate_step(&h, 3600.0);
+    return 0;
+}
+
+# rust src/hpa.rs: test_decay_helper
+fn decay_helper() {
+    test_group("hpa: test_decay_helper");
+    var a: f64 = _msk_hpa_decay(0.0, -1.0);
+    assert_eq(near(a, 1.0), 1, "no time, no change");
+    var b: f64 = _msk_hpa_decay(1.0, 0.0);
+    var ab: f64 = f64_abs(b);
+    assert(ab < _MSK_GUARD_EPSILON, "instant");
+    var c: f64 = _msk_hpa_decay(1.0, _MSK_INF);
+    assert_eq(near(c, 1.0), 1, "an infinite τ keeps everything");
+    var d: f64 = _msk_hpa_decay(900.0, 900.0);
+    var e1: f64 = _msk_km_cr_exp(-1.0);
+    var dd: f64 = d - e1;
+    var add: f64 = f64_abs(dd);
+    assert(add < 0.000001, "e^-1 at dt = τ");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    h.feedback_gain = 0.0;
+    h.kinetics.crh_feedback_tau_s = 0.0;
+    msk_hpa_state_stress(&h, 1.0);
+    var crh: f64 = h.crh;
+    var t, v = msk_hpa_state_tick(&h, 1.0);
+    var lim: f64 = 0.99 * crh;
+    assert(h.crh > lim, "zero feedback gain does not wipe CRH even with an instant τ");
+    return 0;
+}
+
+# The test's 1.x save, its raw string's line break and indent kept, ending with `tail` (a builder).
+fn old_save(tail) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"crh\":0.1,\"acth\":0.1,\"cortisol\":0.2,\"cortisol_baseline\":0.2,\n");
+    str_builder_add_cstr(sb, "            \"allostatic_load\":0.0,\"feedback_gain\":0.5,");
+    str_builder_add_cstr(sb, tail);
+    return sb;
+}
+
+# rust src/hpa.rs: test_old_save_gets_default_kinetics
+fn old_save_gets_default_kinetics() {
+    test_group("hpa: test_old_save_gets_default_kinetics");
+    var doc = old_save("\"sensitization\":0.0}");
+    var h: MskHpaState;
+    var t, v = msk_hpa_state_from_json(load64(doc), load64(doc + 8), &h);
+    assert_eq(is_err_result(t), 0, "a 1.x save reads");
+    var d: MskHpaKinetics;
+    msk_hpa_kinetics_default(&d);
+    var hw = &h;
+    assert_eq(msk_hpa_kinetics_eq(hw + _MSK_HS_KINETICS, &d), 1, "with the default kinetics");
+    var doc2 = old_save("\"kinetics\":{\"acth_tau_s\":600.0}}");
+    var t2, v2 = msk_hpa_state_from_json(load64(doc2), load64(doc2 + 8), &h);
+    assert_eq(is_err_result(t2), 0, "partial kinetics read");
+    assert_eq(near(h.kinetics.acth_tau_s, 600.0), 1, "the given field");
+    assert_eq(near(h.kinetics.cortisol_half_life_s, 3960.0), 1, "the rest from defaults");
+    return 0;
+}
+
+# rust src/hpa.rs: test_allostatic_load_recovers
+fn allostatic_load_recovers() {
+    test_group("hpa: test_allostatic_load_recovers");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    h.allostatic_load = 1.0;
+    assert_eq(run(&h, 14 * 24, 3600.0, 0, 0.0), 0, "two weeks without stress");
+    assert(h.allostatic_load < 0.6, "recovering");
+    assert(h.allostatic_load > 0.4, "recovery takes weeks");
+    return 0;
+}
+
+# rust tests/integration.rs: test_hpa_stress_cascade_propagates
+fn hpa_stress_cascade_propagates() {
+    test_group("hpa: test_hpa_stress_cascade_propagates");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var initial: f64 = h.cortisol;
+    msk_hpa_state_stress(&h, 0.9);
+    assert_eq(run(&h, 20, 0.5, 0, 0.0), 0, "ten seconds of ticks");
+    assert(h.cortisol > initial, "cortisol rises");
+    return 0;
+}
+
+# The port's edges: a mid-stress state and its kinetics round-trip bit for bit, both sequence forms read, and a
+# refused document leaves *out untouched.
+fn round_trips() {
+    test_group("hpa: round trips and refusals");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var hw = &h;
+    msk_hpa_kinetics_scale_load_timescales(hw + _MSK_HS_KINETICS, 0.1);
+    msk_hpa_state_stress(&h, 0.9);
+    assert_eq(run(&h, 600, 7.0, 1, 0.2), 0, "a stressed hour and more");
+    var sb = str_builder_new();
+    var t, v = msk_hpa_state_to_json(sb, &h);
+    var h2: MskHpaState;
+    var t2, v2 = msk_hpa_state_from_json(load64(sb), load64(sb + 8), &h2);
+    assert_eq(is_err_result(t2), 0, "reads");
+    assert_eq(same_words(&h, &h2, 17), 1, "bit for bit");
+    var sb2 = str_builder_new();
+    var t3, v3 = msk_hpa_state_to_json(sb2, &h2);
+    assert_eq(load64(sb2 + 8), load64(sb + 8), "rewritten to the same length");
+    assert_eq(memeq(load64(sb2), load64(sb), load64(sb + 8)), 1, "and the same bytes");
+    var seq = "[0.1,0.1,0.2,0.2,0.0,0.5,0.25,[900.0,900.0,600.0]]";
+    var t4, v4 = msk_hpa_state_from_json(seq, strlen(seq), &h2);
+    assert_eq(is_err_result(t4), 0, "the sequence form, kinetics a short sequence");
+    assert_eq(near(h2.sensitization, 0.25), 1, "sensitization by position");
+    assert_eq(near(h2.kinetics.acth_tau_s, 600.0), 1, "kinetics by position");
+    assert_eq(near(h2.kinetics.cortisol_half_life_s, 3960.0), 1, "the rest defaulted");
+    var before: MskHpaState;
+    memcpy(&before, &h2, 136);
+    var bad = "[0.1,0.1,0.2,0.2,0.0]";
+    var t5, v5 = msk_hpa_state_from_json(bad, strlen(bad), &h2);
+    assert_eq(v5, MSK_ERR_DESERIALIZE, "five entries are refused");
+    assert_eq(same_words(&h2, &before, 17), 1, "and *out is untouched");
+    var k: MskHpaKinetics;
+    var empty = "[]";
+    var t6, v6 = msk_hpa_kinetics_from_json(empty, 2, &k);
+    var d: MskHpaKinetics;
+    msk_hpa_kinetics_default(&d);
+    assert_eq(is_err_result(t6), 0, "an empty sequence is a whole HpaKinetics");
+    assert_eq(same_words(&k, &d, 10), 1, "all defaults");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: every writer returns
+# Err(MSK_ERR_OUT_OF_MEMORY), never exits, and never writes past the buffer.
+fn refused_growth() {
+    test_group("hpa: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var hw = &h;
+    var t, v = msk_hpa_state_to_json_a(a, sb, &h);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "HpaState to_json");
+    var t2, v2 = msk_hpa_kinetics_to_json_a(a, sb, hw + _MSK_HS_KINETICS);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "HpaKinetics to_json");
+    var t3, v3 = msk_hpa_state_debug(a, sb, 1, &h);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "HpaState debug");
+    var t4, v4 = msk_hpa_kinetics_debug(a, sb, 0, hw + _MSK_HS_KINETICS);
+    assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "HpaKinetics debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's two events, at TRACE: stress's DEBUG, and tick's TRACE (before the zero-dt return, so dt = 0 traces too);
+# none at INFO. A refused tick emits only the refusal's DEBUG event (ADR 002 row 2).
+fn events() {
+    test_group("hpa: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    msk_hpa_state_stress(&h, 0.5);
+    assert_eq(_ev_is("mastishk::hpa: stressor applied intensity=0.5 effective=0.5 crh=0.25"), 1, "stress");
+    var t, v = msk_hpa_state_tick(&h, 0.5);
+    assert_eq(_ev_is("mastishk::hpa: ticking HPA axis dt=0.5 cortisol=0.2 crh=0.25 allostatic_load=0"), 1, "tick");
+    var before = _ev_count;
+    var t2, v2 = msk_hpa_state_tick(&h, 0.0);
+    assert_eq(_ev_count, before + 1, "a zero dt still traces");
+    var t3, v3 = msk_hpa_state_tick(&h, -1.0);
+    assert_eq(_ev_count, before + 2, "a refused dt emits one event");
+    assert_eq(_ev_is("negative time delta: -1"), 1, "the refusal's (ADR 002 row 2), not the tick's");
+    _msk_log_apply(LOG_INFO);
+    var before2 = _ev_count;
+    msk_hpa_state_stress(&h, 0.1);
+    var t4, v4 = msk_hpa_state_tick(&h, 0.5);
+    assert_eq(_ev_count, before2, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the hpa suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    stress_response();
+    negative_feedback();
+    allostatic_load();
+    serde_roundtrip();
+    negative_dt_rejected();
+    is_stressed();
+    acute_response_timing_and_recovery();
+    cortisol_half_life();
+    sustained_stress_graded_not_pinned();
+    single_stressor_is_not_chronic();
+    is_chronic();
+    default_kinetics_match_documented_values();
+    scaled_load_timescales_for_games();
+    degenerate_kinetics_stay_finite();
+    decay_helper();
+    old_save_gets_default_kinetics();
+    allostatic_load_recovers();
+    hpa_stress_cascade_propagates();
+    round_trips();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

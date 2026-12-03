@@ -1,0 +1,468 @@
+# hpa.cyr — the hypothalamic-pituitary-adrenal stress response (Rust 1.3.0's `hpa.rs`, M3 part 1).
+#
+# The CRH → ACTH → cortisol cascade with negative feedback, chronic stress adaptation and allostatic load
+# accumulation. HpaKinetics holds the rate constants: the cascade's (how one stressor plays out over hours) and the
+# three slow `*_days` timescales (how chronic stress accumulates over days to weeks). A non-positive or NaN time
+# constant (`*_tau_s`, `cortisol_half_life_s`) means "instant"; a non-positive or non-finite `*_days` value disables
+# that process.
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003), Rust's
+# `core::f32::consts::LN_2` the f64 `_MSK_LN_2` and the half-saturation floor's `f32::EPSILON` the guard value
+# `_MSK_GUARD_EPSILON` (D12, ADR 002 row 6). Each method is transcribed in the source's operation order. The defaults
+# and field names come from src/hpa_data.cyr, generated from the source.
+
+# ── the types ──
+
+# Rate constants of the HPA cascade and of the slow stress-load processes, in Rust's declaration order. Defaults
+# (msk_hpa_kinetics_default) are physiological: CRH clearance and feedback 900 s, ACTH 866 s, the cortisol half-life
+# 3960 s (~66 min; Weitzman 1971), adrenal gain 2.5 at half-saturation 0.4, pituitary feedback 8, allostatic load
+# reaching 1.0 after 10 days at +0.5 cortisol (McEwen 1998) and clearing over 30, sensitization over 4 days.
+struct MskHpaKinetics {
+    crh_clearance_tau_s: f64;
+    crh_feedback_tau_s: f64;
+    acth_tau_s: f64;
+    cortisol_half_life_s: f64;
+    adrenal_gain: f64;
+    adrenal_half_saturation: f64;
+    pituitary_feedback: f64;
+    allostatic_days_to_chronic: f64;
+    allostatic_recovery_days: f64;
+    sensitization_tau_days: f64;
+}
+
+# The HPA axis: CRH, ACTH and cortisol levels (0.0–1.0), the cortisol baseline chronic stress raises, the allostatic
+# load (cumulative wear, 0.0+), the negative feedback gain, stress sensitization (kindling, 0.0–1.0; Post 1992), and
+# the kinetics.
+struct MskHpaState {
+    crh: f64;
+    acth: f64;
+    cortisol: f64;
+    cortisol_baseline: f64;
+    allostatic_load: f64;
+    feedback_gain: f64;
+    sensitization: f64;
+    kinetics: MskHpaKinetics;
+}
+
+# The byte offset of HpaState's kinetics (after its seven f64 fields).
+const _MSK_HS_KINETICS = 56;
+
+#assert sizeof(MskHpaKinetics) == 80, "MskHpaKinetics: ten f64s";
+#assert sizeof(MskHpaState) == _MSK_HS_KINETICS + 80, "MskHpaState: seven f64s, then the kinetics";
+
+# ── HpaKinetics ──
+
+# Fills *out with Rust's HpaKinetics::default() (src/hpa_data.cyr).
+fn msk_hpa_kinetics_default(out: *MskHpaKinetics) {
+    out.crh_clearance_tau_s = MSK_HPA_KINETICS_DEFAULT_CRH_CLEARANCE_TAU_S;
+    out.crh_feedback_tau_s = MSK_HPA_KINETICS_DEFAULT_CRH_FEEDBACK_TAU_S;
+    out.acth_tau_s = MSK_HPA_KINETICS_DEFAULT_ACTH_TAU_S;
+    out.cortisol_half_life_s = MSK_HPA_KINETICS_DEFAULT_CORTISOL_HALF_LIFE_S;
+    out.adrenal_gain = MSK_HPA_KINETICS_DEFAULT_ADRENAL_GAIN;
+    out.adrenal_half_saturation = MSK_HPA_KINETICS_DEFAULT_ADRENAL_HALF_SATURATION;
+    out.pituitary_feedback = MSK_HPA_KINETICS_DEFAULT_PITUITARY_FEEDBACK;
+    out.allostatic_days_to_chronic = MSK_HPA_KINETICS_DEFAULT_ALLOSTATIC_DAYS_TO_CHRONIC;
+    out.allostatic_recovery_days = MSK_HPA_KINETICS_DEFAULT_ALLOSTATIC_RECOVERY_DAYS;
+    out.sensitization_tau_days = MSK_HPA_KINETICS_DEFAULT_SENSITIZATION_TAU_DAYS;
+    return 0;
+}
+
+# Multiplies the three slow stress-load timescales (allostatic build-up, allostatic recovery, sensitization) by
+# `factor`, leaving the acute cascade unchanged: factor = 1/24 makes a day of chronic stress count like the default 24
+# days. A non-positive or non-finite factor is ignored. Mirrors `HpaKinetics::scale_load_timescales`, a by-value
+# builder in Rust; here it scales *p in place (ADR 002 row 3).
+fn msk_hpa_kinetics_scale_load_timescales(p: *MskHpaKinetics, factor: f64) {
+    if (_msk_is_finite(factor) == 1 && factor > 0.0) {
+        var a: f64 = p.allostatic_days_to_chronic * factor;
+        p.allostatic_days_to_chronic = a;
+        var r: f64 = p.allostatic_recovery_days * factor;
+        p.allostatic_recovery_days = r;
+        var s: f64 = p.sensitization_tau_days * factor;
+        p.sensitization_tau_days = s;
+    }
+    return 0;
+}
+
+# 1 when every field of *a equals *b's (f64 `==`: NaN equals nothing, −0.0 equals +0.0), else 0. Mirrors the derived
+# `PartialEq` (ADR 002 row 12).
+#must_use
+fn msk_hpa_kinetics_eq(a: *MskHpaKinetics, b: *MskHpaKinetics): i64 {
+    var wa = a;
+    var wb = b;
+    var k = 0;
+    while (k < 10) {
+        var x: f64 = load64(wa + 8 * k);
+        var y: f64 = load64(wb + 8 * k);
+        if (x != y) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# 1 / duration, or 0 (the process disabled) for a non-positive or non-finite duration. Mirrors the private
+# `per_second`.
+#must_use
+#pure
+fn _msk_hpa_per_second(duration_s: f64): f64 {
+    if (_msk_is_finite(duration_s) == 1 && duration_s > 0.0) {
+        var r: f64 = 1.0 / duration_s;
+        return r;
+    }
+    return 0.0;
+}
+
+# 1/τ as a rate: 0 for an infinite τ, +∞ ("instant") for a non-positive or NaN τ. Mirrors the private `rate`.
+#must_use
+#pure
+fn _msk_hpa_rate(tau: f64): f64 {
+    if (tau > 0.0) {
+        var r: f64 = 1.0 / tau;
+        return r;
+    }
+    return _MSK_INF;
+}
+
+# e^(−dt/τ): 1 when no time elapses (dt ≤ 0) or τ is infinite, 0 ("instant") for a non-positive or NaN τ. Mirrors
+# the private `decay`.
+#must_use
+#pure
+fn _msk_hpa_decay(dt: f64, tau: f64): f64 {
+    if (dt <= 0.0) { return 1.0; }
+    if (tau > 0.0) {
+        var nd: f64 = -dt;
+        var e: f64 = _msk_km_cr_exp(nd / tau);
+        return e;
+    }
+    return 0.0;
+}
+
+# Allostatic load gained per second per unit of cortisol excess: per_second(0.5 · days_to_chronic · 86400). Mirrors
+# the private `HpaKinetics::allostatic_accumulation_rate`.
+#must_use
+fn _msk_hpa_kinetics_allostatic_accumulation_rate(p: *MskHpaKinetics): f64 {
+    var h: f64 = 0.5 * p.allostatic_days_to_chronic;
+    var d: f64 = h * _MSK_HPA_SECONDS_PER_DAY;
+    var r: f64 = _msk_hpa_per_second(d);
+    return r;
+}
+
+# Allostatic load cleared per second near baseline: per_second(recovery_days · 86400). Mirrors the private
+# `HpaKinetics::allostatic_recovery_rate`.
+#must_use
+fn _msk_hpa_kinetics_allostatic_recovery_rate(p: *MskHpaKinetics): f64 {
+    var d: f64 = p.allostatic_recovery_days * _MSK_HPA_SECONDS_PER_DAY;
+    var r: f64 = _msk_hpa_per_second(d);
+    return r;
+}
+
+# ── HpaState ──
+
+# Fills *out with Rust's HpaState::default() (src/hpa_data.cyr): CRH and ACTH 0.1, cortisol at its 0.2 baseline, no
+# load or sensitization, feedback gain 0.5, the default kinetics.
+fn msk_hpa_state_default(out: *MskHpaState) {
+    out.crh = MSK_HPA_STATE_DEFAULT_CRH;
+    out.acth = MSK_HPA_STATE_DEFAULT_ACTH;
+    out.cortisol = MSK_HPA_STATE_DEFAULT_CORTISOL;
+    out.cortisol_baseline = MSK_HPA_STATE_DEFAULT_CORTISOL_BASELINE;
+    out.allostatic_load = MSK_HPA_STATE_DEFAULT_ALLOSTATIC_LOAD;
+    out.feedback_gain = MSK_HPA_STATE_DEFAULT_FEEDBACK_GAIN;
+    out.sensitization = MSK_HPA_STATE_DEFAULT_SENSITIZATION;
+    var w = out;
+    msk_hpa_kinetics_default(w + _MSK_HS_KINETICS);
+    return 0;
+}
+
+# Applies a stressor (0.0–1.0 intensity), which releases CRH. Sensitization amplifies it (kindling): effective =
+# intensity · (1 + sensitization · 0.5), and crh = min(crh + effective · 0.3, 1). Mirrors `HpaState::stress`, and its
+# DEBUG event.
+fn msk_hpa_state_stress(p: *MskHpaState, intensity: f64) {
+    var m: f64 = p.sensitization * 0.5;
+    var gain: f64 = 1.0 + m;
+    var effective: f64 = intensity * gain;
+    var add: f64 = effective * 0.3;
+    var sum: f64 = p.crh + add;
+    var crh: f64 = _msk_min(sum, 1.0);
+    p.crh = crh;
+    if (_msk_debug_on() == 1) {
+        _msk_debug_f3("mastishk::hpa", "stressor applied", "intensity", intensity, "effective", effective, "crh", crh);
+    }
+    return 0;
+}
+
+# Ticks the cascade over dt seconds: CRH clears and is suppressed by cortisol feedback (one combined rate), drives
+# ACTH (bounded by fast pituitary feedback), which drives saturating adrenal secretion against first-order cortisol
+# elimination toward baseline (solved exactly with ACTH held over the step); allostatic load accumulates while
+# cortisol is elevated and recovers near baseline; sensitization relaxes toward load / 3. dt = 0 changes nothing.
+# Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `HpaState::tick`, and its TRACE event.
+#must_use
+fn msk_hpa_state_tick(p: *MskHpaState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    if (_msk_trace_on() == 1) {
+        var c0: f64 = p.cortisol;
+        var h0: f64 = p.crh;
+        var l0: f64 = p.allostatic_load;
+        _msk_trace_f4("mastishk::hpa", "ticking HPA axis", "dt", dt, "cortisol", c0, "crh", h0, "allostatic_load", l0);
+    }
+    if (dt == 0.0) { return Ok(0); }
+    var w = p;
+    var kw = w + _MSK_HS_KINETICS;
+    # CRH: first-order clearance plus cortisol negative feedback, one combined rate (one exp).
+    var drive: f64 = p.cortisol * p.feedback_gain;
+    var feedback_rate: f64 = 0.0;
+    if (drive > 0.0) {
+        var fr: f64 = _msk_hpa_rate(p.kinetics.crh_feedback_tau_s);
+        feedback_rate = drive * fr;
+    }
+    var cr: f64 = _msk_hpa_rate(p.kinetics.crh_clearance_tau_s);
+    var crh_rate: f64 = cr + feedback_rate;
+    var ncr: f64 = -crh_rate;
+    var ce: f64 = _msk_km_cr_exp(ncr * dt);
+    var crh0: f64 = p.crh * ce;
+    var crh: f64 = _msk_clamp(crh0, 0.0, 1.0);
+    p.crh = crh;
+    # CRH → ACTH, with fast glucocorticoid feedback at the pituitary.
+    var ex0: f64 = p.cortisol - p.cortisol_baseline;
+    var excess: f64 = _msk_max(ex0, 0.0);
+    var drive_a: f64 = crh * 1.67;
+    var top: f64 = _msk_min(drive_a, 1.0);
+    var fb: f64 = p.kinetics.pituitary_feedback * excess;
+    var den: f64 = 1.0 + fb;
+    var acth_target: f64 = top / den;
+    var acth_keep: f64 = _msk_hpa_decay(dt, p.kinetics.acth_tau_s);
+    var ad: f64 = p.acth - acth_target;
+    var ak: f64 = ad * acth_keep;
+    var acth0: f64 = acth_target + ak;
+    var acth: f64 = _msk_clamp(acth0, 0.0, 1.0);
+    p.acth = acth;
+    # ACTH → cortisol: saturating adrenal secretion against first-order elimination toward the baseline.
+    var half_sat: f64 = _msk_max(p.kinetics.adrenal_half_saturation, _MSK_GUARD_EPSILON);
+    var sd: f64 = acth + half_sat;
+    var secretion: f64 = acth / sd;
+    var gs: f64 = p.kinetics.adrenal_gain * secretion;
+    var cort_target: f64 = p.cortisol_baseline + gs;
+    var tau_c: f64 = p.kinetics.cortisol_half_life_s / _MSK_LN_2;
+    var cort_keep: f64 = _msk_hpa_decay(dt, tau_c);
+    var cd: f64 = p.cortisol - cort_target;
+    var ck: f64 = cd * cort_keep;
+    var cort0: f64 = cort_target + ck;
+    var cort: f64 = _msk_clamp(cort0, 0.0, 1.0);
+    p.cortisol = cort;
+    # Allostatic load accumulates slowly while cortisol is elevated, and recovers slowly when it is low.
+    var base: f64 = p.cortisol_baseline;
+    var hi: f64 = base + 0.1;
+    if (cort > hi) {
+        var acc: f64 = _msk_hpa_kinetics_allostatic_accumulation_rate(kw);
+        var el: f64 = cort - base;
+        var gain_l: f64 = el * acc;
+        var add_l: f64 = gain_l * dt;
+        var l1: f64 = p.allostatic_load + add_l;
+        p.allostatic_load = l1;
+    }
+    var lo: f64 = base + 0.05;
+    if (cort < lo) {
+        var rec: f64 = _msk_hpa_kinetics_allostatic_recovery_rate(kw);
+        var sub: f64 = rec * dt;
+        var l2: f64 = p.allostatic_load - sub;
+        var l3: f64 = _msk_max(l2, 0.0);
+        p.allostatic_load = l3;
+    }
+    # Stress sensitization driven by allostatic load (Post 1992 kindling).
+    var lt: f64 = p.allostatic_load / 3.0;
+    var sens_target: f64 = _msk_min(lt, 1.0);
+    var tau_s: f64 = p.kinetics.sensitization_tau_days * _MSK_HPA_SECONDS_PER_DAY;
+    var sens_keep: f64 = _msk_hpa_decay(dt, tau_s);
+    var sdv: f64 = p.sensitization - sens_target;
+    var sk: f64 = sdv * sens_keep;
+    var sens0: f64 = sens_target + sk;
+    var sens: f64 = _msk_clamp(sens0, 0.0, 1.0);
+    p.sensitization = sens;
+    return Ok(0);
+}
+
+# 1 in an acute stress response (cortisol > baseline + 0.15), else 0. Mirrors `HpaState::is_stressed`.
+#must_use
+#pure
+fn msk_hpa_state_is_stressed(p: *MskHpaState): i64 {
+    var th: f64 = p.cortisol_baseline + 0.15;
+    if (p.cortisol > th) { return 1; }
+    return 0;
+}
+
+# 1 under chronic stress (allostatic load > 1.0), else 0. Mirrors `HpaState::is_chronic`.
+#must_use
+#pure
+fn msk_hpa_state_is_chronic(p: *MskHpaState): i64 {
+    if (p.allostatic_load > 1.0) { return 1; }
+    return 0;
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends HpaKinetics `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_hpa_kinetics_to_json_a(a, sb, p: *MskHpaKinetics): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 10, &_MSK_HPA_KINETICS_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_hpa_kinetics_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_hpa_kinetics_to_json(sb, p: *MskHpaKinetics): Result {
+    return msk_hpa_kinetics_to_json_a(default_alloc(), sb, p);
+}
+
+# The HpaKinetics at node `v` by serde's rules into the 80 bytes at `w`: 1, or 0 for a refusal. `#[serde(default)]`
+# on the struct: every absent field takes HpaKinetics::default()'s value, and a sequence of 0 to 10 entries reads.
+#must_use
+fn _msk_hpa_kinetics_from_node(v, w): i64 {
+    msk_hpa_kinetics_default(w);
+    return _msk_jr_f64_fields_opt(v, w, 10, &_MSK_HPA_KINETICS_FIELDS, 0);
+}
+
+# Reads an HpaKinetics from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with
+# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_hpa_kinetics_from_json_a(a, buf, n, out: *MskHpaKinetics): Result {
+    var w[80];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_hpa_kinetics_from_node(v, &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "HpaKinetics", 11));
+    }
+    memcpy(out, &w, 80);
+    return Ok(0);
+}
+
+# msk_hpa_kinetics_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_hpa_kinetics_from_json(buf, n, out: *MskHpaKinetics): Result {
+    return msk_hpa_kinetics_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends the HpaState at `p` as serde_json writes it, its eight fields in declaration order: 0, or -1.
+fn _msk_hpa_state_write(a, sb, p): i64 {
+    var e = _msk_jw_byte(a, sb, 123);
+    var name = &_MSK_HPA_STATE_FIELDS;
+    var k = 0;
+    while (k < 7) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_jw_key(a, sb, name, first);
+        var x: f64 = load64(p + 8 * k);
+        e = e | _msk_jw_f64(a, sb, x);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_f64_fields(a, sb, p + _MSK_HS_KINETICS, 10, &_MSK_HPA_KINETICS_FIELDS);
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends HpaState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_hpa_state_to_json_a(a, sb, p: *MskHpaState): Result {
+    if (_msk_hpa_state_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_hpa_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_hpa_state_to_json(sb, p: *MskHpaState): Result {
+    return msk_hpa_state_to_json_a(default_alloc(), sb, p);
+}
+
+# The HpaState at node `v` by serde's derive rules into the 136 bytes at `w`: 1, or 0 for a refusal. crh through
+# feedback_gain are required; sensitization (0.0) and kinetics (HpaKinetics::default(), itself read field by field
+# with its defaults) carry `#[serde(default)]`, so a 1.x save without them reads. An object reads by name; an array
+# is serde's sequence form, 6 to 8 entries.
+#must_use
+fn _msk_hpa_state_from_node(v, w): i64 {
+    if (v == 0) { return 0; }
+    msk_hpa_state_default(w);
+    if (bayan_json_v_tag(v) == JTAG_ARR) {
+        var len = bayan_json_v_arr_len(v);
+        if (len < 6 || len > 8) { return 0; }
+        var k = 0;
+        while (k < len) {
+            var ev = bayan_json_v_arr_get(v, k);
+            if (k < 7) {
+                if (_msk_jr_f64(ev, w + 8 * k) == 0) { return 0; }
+            } elif (_msk_hpa_kinetics_from_node(ev, w + _MSK_HS_KINETICS) == 0) {
+                return 0;
+            }
+            k = k + 1;
+        }
+        return 1;
+    }
+    if (_msk_jr_f64_fields_opt(v, w, 7, &_MSK_HPA_STATE_FIELDS, 6) == 0) { return 0; }
+    var kv = bayan_json_v_obj_get_by_cstr(v, "kinetics");
+    if (kv != 0) {
+        if (_msk_hpa_kinetics_from_node(kv, w + _MSK_HS_KINETICS) == 0) { return 0; }
+    }
+    return 1;
+}
+
+# Reads an HpaState from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with *out
+# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_hpa_state_from_json_a(a, buf, n, out: *MskHpaState): Result {
+    var w[136];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_hpa_state_from_node(v, &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "HpaState", 8));
+    }
+    memcpy(out, &w, 136);
+    return Ok(0);
+}
+
+# msk_hpa_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_hpa_state_from_json(buf, n, out: *MskHpaState): Result {
+    return msk_hpa_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends HpaKinetics `p` at `depth` as the derive writes it, `{:?}` or (alt 1) `{:#?}`: 0, or -1.
+fn _msk_hpa_kinetics_dbg(a, sb, alt, depth, p): i64 {
+    return _msk_dbg_f64_fields(a, sb, alt, depth, "HpaKinetics", p, 10, &_MSK_HPA_KINETICS_FIELDS);
+}
+
+# Appends HpaKinetics `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_hpa_kinetics_debug(a, sb, alt, p: *MskHpaKinetics): Result {
+    if (_msk_hpa_kinetics_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends HpaState `p` at `depth` as the derive writes it: 0, or -1.
+fn _msk_hpa_state_dbg(a, sb, alt, depth, p): i64 {
+    var e = _msk_dbg_text(a, sb, "HpaState");
+    var name = &_MSK_HPA_STATE_FIELDS;
+    var k = 0;
+    while (k < 8) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_field(a, sb, alt, depth, name, first);
+        if (k < 7) {
+            var x: f64 = load64(p + 8 * k);
+            e = e | _msk_dbg_f64(a, sb, x);
+        } else {
+            e = e | _msk_hpa_kinetics_dbg(a, sb, alt, depth + 1, p + _MSK_HS_KINETICS);
+        }
+        e = e | _msk_dbg_next(a, sb, alt);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 8);
+}
+
+# Appends HpaState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_hpa_state_debug(a, sb, alt, p: *MskHpaState): Result {
+    if (_msk_hpa_state_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}

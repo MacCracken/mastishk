@@ -14,6 +14,7 @@
 # receptor's tick, steady and across its baseline. Part 3: Rust's `receptor_map_tick_occupied` twin. M2b part 1: the
 # Hill curve, the absorption profile's solve, and its Bateman concentration; part 2, a warm cache lookup and an active
 # drug's PK step at it (no Rust twin). Part 3a: Rust's `pharmacology_tick_3drugs` and `pharmacology_tick_idle` twins.
+# M3 part 1: Rust's `hpa_tick` twin, and the same tick in place a stressor later.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -32,6 +33,8 @@ include "src/receptor_data.cyr"
 include "src/receptor.cyr"
 include "src/pharmacology_data.cyr"
 include "src/pharmacology.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -410,6 +413,36 @@ fn main(): i64 {
     i = 0;
     while (i < n) {
         var ti, vi = msk_pharmacology_state_tick(&idle, step, &int);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # Rust: bench_hpa_tick, `hpa_tick` (benches/benchmarks.rs): the default state after stress(0.7), cloned and ticked
+    # at dt = 0.016 per iteration. The clone is a struct assignment (136 bytes, no buffers). Four correctly rounded
+    # `exp` calls: CRH's combined rate, ACTH's, cortisol's and sensitization's decays.
+    var hpa: MskHpaState;
+    msk_hpa_state_default(&hpa);
+    msk_hpa_state_stress(&hpa, 0.7);
+    var hq: MskHpaState;
+    b = bench_new("hpa_tick (Rust 29.17 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        hq = hpa;
+        var th, vh = msk_hpa_state_tick(&hq, step);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # The same tick in place, an hour after the stressor (cortisol near its peak, the load accumulating).
+    var hr, vr = msk_hpa_state_tick(&hpa, 3600.0);
+    b = bench_new("hpa: HpaState tick in place, dt 0.016, an hour after stress(0.7)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var th2, vh2 = msk_hpa_state_tick(&hpa, step);
         i = i + 1;
     }
     bench_batch_stop(b, n);

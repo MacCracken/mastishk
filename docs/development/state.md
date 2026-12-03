@@ -34,7 +34,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M2b part 3a: the effect ledger, PharmacologyState's tick | done 2026-12-02 |
 | M2b part 3b: PharmacologyState's serde (the 1.1 migration) and Debug | done 2026-12-02 |
 | **M2b** | **done 2026-12-02** |
-| M3: hpa, chronobiology, sleep, inflammation, gut_brain, autonomic | next |
+| M3 part 1: hpa | done 2026-12-02 |
+| M3 part 2: chronobiology | next |
+| M3 parts 3–4: sleep; inflammation, gut_brain, autonomic | — |
 | M4–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -300,6 +302,24 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **Fuzz:** 339 of 50,000 inputs read as a PharmacologyState.
 - **Gates:** `scripts/gates.sh` exits 0 in 257 s: 51,403 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (127 of 129). Before it: one run failed lint and audit on four long lines (rewrapped), and two runs caught a Wine-truncated PE log under load (load average 4–5): once `tests/json.tcyr` printed nothing and once the parity replay stopped after its math module, each exiting 0. The gates' summary checks exist for exactly this (gates.sh's header); the PE step then passed 5 of 5 full runs and 24 of 24 single-file runs on its own, and in the run above.
 
+**M3 part 1, 2026-12-02:**
+- **`src/hpa.cyr`:** HpaKinetics (Default, `scale_load_timescales` in place, `msk_hpa_kinetics_eq` for its derived
+  PartialEq) and HpaState (Default, `stress`, `tick`, `is_stressed`, `is_chronic`), the private `per_second`, `rate`,
+  `decay` and load rates, codecs (HpaKinetics' container `#[serde(default)]`; 1.x saves without `sensitization` and
+  `kinetics`) and Debug, the two events. `src/hpa_data.cyr` is generated: field names and both Defaults.
+- **Rows:** hpa has 1,878, all ok: `decay` and `tick` class C at 0 ulp, 670 class B, 155 class A, 27 scenarios
+  (class T): every Rust test's run, the 66 min half-life, ten days to chronic and thirty to recover, the acute peak,
+  dt-independence of a stressor's first ten minutes. The model checks every Rust test's assertion at f64.
+- **Tests:** `tests/hpa.tcyr`, 94 assertions: hpa.rs's 17 tests and tests/integration.rs's two HPA tests. hpa joins
+  the PORTED lists: surface parity 16 of 16 (which now checks a public struct's PartialEq), ledger 91 of 325 with
+  every due test ported.
+- **Fuzz:** 6,428 of 50,000 inputs read as an HPA type (any object, or a short number array, is a whole HpaKinetics).
+- **Bench:** the `hpa_tick` twin measured 612 ns under a load average of ~18 from other projects' runs, where the four
+  recorded twins ran 1.56–2.35× slow: about 260–390 ns quiet (~9–13×). It is recorded as provisional, to re-measure
+  on a quiet machine. `#inline` on the three helpers changed nothing and was not kept.
+- **Gates:** `scripts/gates.sh` exits 0 in 504 s (at that load): 53,281 rows ok and 16 accepted on ELF, `--bounds`,
+  PE and aarch64, one parity summary across them, warning-free; function coverage 98% (145 of 147).
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -313,20 +333,22 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
-    `src/receptor.cyr` and `src/pharmacology.cyr` (their data generated); `src/owned.cyr` holds the owned types'
+    `src/receptor.cyr`, `src/pharmacology.cyr` and `src/hpa.cyr` (their data generated); `src/owned.cyr` holds the owned types'
     memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 51,419 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987): 51,403 ok and 16 accepted (ADR 004) on three
-  targets.
+- **Parity corpus:** 53,297 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878): 53,281 ok and 16 accepted (ADR 004)
+  on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136; the smoke suite 2.
-- **Rust test ledger:** 72 of 325 (289 unit, 36 integration). None is due unported.
+  32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
+  94; the smoke suite 2.
+- **Rust test ledger:** 91 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
-  bindings', the drugs' and PharmacologyState's codecs). **Benches:** 24 in `tests/mastishk.bcyr`, four Rust twins.
+  bindings', the drugs', PharmacologyState's and the HPA types' codecs). **Benches:** 26 in `tests/mastishk.bcyr`,
+  five Rust twins.
 
 ## Dependencies
 
@@ -342,11 +364,12 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M3, the six regulators: hpa, chronobiology, sleep, inflammation, gut_brain and autonomic (port plan §4.1), each
-split into parts at its start. The plan's M3 notes: the sleep transition loop (up to 64 stage transitions a tick),
-`wrap_24` and its exact `fmod` stand-in, `smooth_ramp`'s `cos`, the HPA and allostatic tunables, and the
-`hpa_tick` twin. Open: the `exp` cache. Of the four twins so far, two are past 12× (`neurotransmitter_tick_all`
-14.0×, `pharmacology_tick_3drugs` 16.3×) and two inside it. Open: the `exp` cache, once a decision on when; both M2a twins (14.0× and
-12.1×) are its candidates.
+M3 part 2, chronobiology: CircadianState (its `default = "…"` serde fields), `wrap_24` against `rem_euclid` with the
+exact `fmod`, `smooth_ramp`'s `cos`, the melatonin light factor, and the 24 h waveforms at 1 min (the temperature
+nadir at 04:30 and peak at 18:00, the melatonin peak at 03:00, the CAR's +60% about 36 min after waking). Then part 3,
+sleep (the transition loop's 64-step cap, `post_nrem3`, full nights at several `dt`), and part 4, inflammation,
+gut_brain and autonomic. Open: re-measure the `hpa_tick` twin on a quiet machine. Open: the `exp` cache, once a
+decision on when. Two of the twins are past 12× (`neurotransmitter_tick_all` 14.0×, `pharmacology_tick_3drugs`
+16.3×), and three of `hpa_tick`'s four `exp` arguments recur at a fixed `dt`.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

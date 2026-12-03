@@ -636,3 +636,28 @@ every row).
   ported.
 - **Fuzz:** 339 of 50,000 inputs read as a PharmacologyState, each dropped again.
 - **Gates:** `scripts/gates.sh` exits 0 in 257 s: 51,403 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (127 of 129). Before it: one run failed lint and audit on four long lines (rewrapped), and two runs caught a Wine-truncated PE log under load (load average 4–5): once `tests/json.tcyr` printed nothing and once the parity replay stopped after its math module, each exiting 0. The gates' summary checks exist for exactly this (gates.sh's header); the PE step then passed 5 of 5 full runs and 24 of 24 single-file runs on its own, and in the run above.
+
+### 4.12 hpa (M3 part 1, 2026-12-02)
+
+- **Rows:** 1,878, all ok: A 155, B 670, C 1,026, T 27.
+  - **Class C at 0 ulp:** `decay` over 18 dt edges × 16 τ edges (288 rows: dt ≤ 0, NaN, ±inf; τ ≤ 0, NaN, subnormal,
+    infinite), and `tick` over 41 seeded states × 18 dt edges (738). The states include the degenerate kinetics of
+    the Rust test, cortisol exactly at each load threshold and one ulp below, NaN and infinite fields, a negative
+    pituitary feedback and a negative half-saturation (the guard floors it).
+  - **Class B:** `per_second`, `rate`, the two load rates, `scale_load_timescales` (every factor edge, ignored ones
+    included), and `stress` (540 rows).
+  - **Class A:** the Defaults, the derived PartialEq (26 rows: every field one ulp off, NaN fields, ±0), the two
+    predicates at their thresholds, both types' documents and Debug text.
+  - **Class T, 27 scenarios:** each a start state and ops (stress, n ticks, n × stress-then-tick, a peak scan), the
+    whole state after. They cover every Rust test's run and the 66 min half-life in one step and in 3,960. They also
+    cover allostatic load over ten days of stress at 600 s steps then thirty days at 3,600 s, the acute response's
+    peak (×2.05 at 46.5 min, 1 s steps over 5 h), a stressor's first ten minutes at 0.5 ms, 16 ms, 0.5 s, 1 s, 60 s
+    and 600 s, and refused steps mid-run.
+- **The model checks the Rust tests' claims at f64:** each assertion of hpa.rs's 17 tests holds on the model before
+  the port ran, and `tests/hpa.tcyr` asserts them on the port.
+- **serde:** the attributes are read from the source: `#[serde(default)]` on HpaKinetics' container (so `{}`, `[]`
+  and any short sequence read as defaults, which is why 6,428 of the fuzz harness's 50,000 inputs read as an HPA
+  type), and on HpaState's last two fields. The 1.x saves of `test_old_save_gets_default_kinetics` are rows.
+- **Events:** a refused tick emits only the refusal's DEBUG event (ADR 002 row 2), not the tick's TRACE; a zero `dt`
+  traces, as Rust's event comes before its early return.
+- **Gates:** `scripts/gates.sh` exits 0 in 504 s at a load average of ~20 (other projects' runs): 53,281 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (145 of 147); surface parity hpa 16 of 16, the ledger 91 of 325 with every due test ported. Its bench lines ran 1.6–2.4× slow under that load, so the `hpa_tick` twin is recorded as provisional.

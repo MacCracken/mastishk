@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 72 ported; 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 91 ported; 53 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -21,7 +21,7 @@
 | `src/eeg.rs` | 4 | 0 | 0 | 4 (M4) |
 | `src/error.rs` | 3 | 3 | 0 | — |
 | `src/gut_brain.rs` | 3 | 0 | 0 | 3 (M3) |
-| `src/hpa.rs` | 17 | 0 | 0 | 17 (M3) |
+| `src/hpa.rs` | 17 | 17 | 0 | — |
 | `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
 | `src/pharmacology.rs` | 31 | 31 | 0 | — |
@@ -29,8 +29,8 @@
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
-| `tests/integration.rs` | 36 | 7 | 0 | 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **72** | **0** | |
+| `tests/integration.rs` | 36 | 9 | 0 | 3 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
+| **Total** | **325** | **91** | **0** | |
 
 ## Where each is ported
 
@@ -39,6 +39,23 @@
 | `src/error.rs` `test_validate_dt_accepts_zero_and_positive` | `tests/error.tcyr` `accepts_zero_and_positive` |
 | `src/error.rs` `test_validate_dt_rejects_negative` | `tests/error.tcyr` `rejects_negative` |
 | `src/error.rs` `test_validate_dt_rejects_non_finite` | `tests/error.tcyr` `rejects_non_finite` |
+| `src/hpa.rs` `test_acute_response_timing_and_recovery` | `tests/hpa.tcyr` `acute_response_timing_and_recovery` |
+| `src/hpa.rs` `test_allostatic_load` | `tests/hpa.tcyr` `allostatic_load` |
+| `src/hpa.rs` `test_allostatic_load_recovers` | `tests/hpa.tcyr` `allostatic_load_recovers` |
+| `src/hpa.rs` `test_cortisol_half_life` | `tests/hpa.tcyr` `cortisol_half_life` |
+| `src/hpa.rs` `test_decay_helper` | `tests/hpa.tcyr` `decay_helper` |
+| `src/hpa.rs` `test_default_kinetics_match_documented_values` | `tests/hpa.tcyr` `default_kinetics_match_documented_values` |
+| `src/hpa.rs` `test_degenerate_kinetics_stay_finite` | `tests/hpa.tcyr` `degenerate_kinetics_stay_finite` |
+| `src/hpa.rs` `test_is_chronic` | `tests/hpa.tcyr` `is_chronic` |
+| `src/hpa.rs` `test_is_stressed` | `tests/hpa.tcyr` `is_stressed` |
+| `src/hpa.rs` `test_negative_dt_rejected` | `tests/hpa.tcyr` `negative_dt_rejected` |
+| `src/hpa.rs` `test_negative_feedback` | `tests/hpa.tcyr` `negative_feedback` |
+| `src/hpa.rs` `test_old_save_gets_default_kinetics` | `tests/hpa.tcyr` `old_save_gets_default_kinetics` |
+| `src/hpa.rs` `test_scaled_load_timescales_for_games` | `tests/hpa.tcyr` `scaled_load_timescales_for_games` |
+| `src/hpa.rs` `test_serde_roundtrip` | `tests/hpa.tcyr` `serde_roundtrip` |
+| `src/hpa.rs` `test_single_stressor_is_not_chronic` | `tests/hpa.tcyr` `single_stressor_is_not_chronic` |
+| `src/hpa.rs` `test_stress_response` | `tests/hpa.tcyr` `stress_response` |
+| `src/hpa.rs` `test_sustained_stress_graded_not_pinned` | `tests/hpa.tcyr` `sustained_stress_graded_not_pinned` |
 | `src/neurotransmitter.rs` `test_arousal_boundary_clamp` | `tests/neurotransmitter.tcyr` `arousal_boundary_clamp` |
 | `src/neurotransmitter.rs` `test_inhibition_ratio_zero_glutamate` | `tests/neurotransmitter.tcyr` `inhibition_ratio_zero_glutamate` |
 | `src/neurotransmitter.rs` `test_negative_dt_rejected` | `tests/neurotransmitter.tcyr` `negative_dt_rejected` |
@@ -105,6 +122,8 @@
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |
 | `tests/integration.rs` `test_error_display_level_out_of_range` | `tests/error.tcyr` `display_level_out_of_range` |
 | `tests/integration.rs` `test_error_display_negative_time_delta` | `tests/error.tcyr` `display_negative_time_delta` |
+| `tests/integration.rs` `test_hpa_state_serde_roundtrip` | `tests/hpa.tcyr` `serde_roundtrip` |
+| `tests/integration.rs` `test_hpa_stress_cascade_propagates` | `tests/hpa.tcyr` `hpa_stress_cascade_propagates` |
 | `tests/integration.rs` `test_neurotransmitter_profile_serde_roundtrip` | `tests/neurotransmitter.tcyr` `profile_serde_roundtrip` |
 | `tests/integration.rs` `test_serde_drug_profile` | `tests/pharmacology.tcyr` `serde_drug_profile` |
 | `tests/integration.rs` `test_stress_raises_arousal` | `tests/neurotransmitter.tcyr` `stress_raises_arousal` |

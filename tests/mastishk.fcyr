@@ -7,8 +7,8 @@
 # readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. M2a
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
-# 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. Each type's codec joins
-# with its module, set_inputs with its.
+# 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
+# and HpaState. Each type's codec joins with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -27,6 +27,8 @@ include "src/receptor_data.cyr"
 include "src/receptor.cyr"
 include "src/pharmacology_data.cyr"
 include "src/pharmacology.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -47,6 +49,7 @@ var _fz_bindings = 0;
 var _fz_drugs = 0;
 var _fz_states = 0;
 var _fz_profile_doc = 0;
+var _fz_hpa = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -215,6 +218,7 @@ fn fuzz_json(data, len) {
         }
     }
     fuzz_receptor(v);
+    fuzz_hpa(v);
     if (_msk_jr_f64_fields(v, &w, 4, "level\0baseline\0synthesis_rate\0clearance_rate\0") == 1) {
         _fz_json_read = _fz_json_read + 1;
         var j = 0;
@@ -291,13 +295,28 @@ fn fuzz_receptor(v) {
     return 0;
 }
 
+# The hpa readers on one parsed input: an accepted HpaKinetics or HpaState holds finite f64s only.
+fn fuzz_hpa(v) {
+    var w[136];
+    var n = 0;
+    if (_msk_hpa_kinetics_from_node(v, &w) == 1) { n = 10; }
+    if (_msk_hpa_state_from_node(v, &w) == 1) { n = 17; }
+    if (n > 0) { _fz_hpa = _fz_hpa + 1; }
+    var j = 0;
+    while (j < n) {
+        if (fz_finite(load64(&w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+        j = j + 1;
+    }
+    return 0;
+}
+
 # Runs the readers over 50,000 seeded inputs and reports.
 fn main() {
     alloc_init();
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 35);
+    var seeds = alloc(8 * 37);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -379,6 +398,14 @@ fn main() {
     var tp4, vp4 = msk_pharmacology_state_to_json(ssb, &ps);
     str_builder_putc(ssb, 0);
     store64(seeds + 272, load64(ssb));
+    var hs: MskHpaState;
+    msk_hpa_state_default(&hs);
+    msk_hpa_state_stress(&hs, 0.8);
+    var hsb = str_builder_new();
+    var th, vh = msk_hpa_state_to_json(hsb, &hs);
+    str_builder_putc(hsb, 0);
+    store64(seeds + 280, load64(hsb));
+    store64(seeds + 288, "[0.1,0.1,0.2,0.2,0.0,0.5,0.0,[900.0,900.0,600.0]]");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -390,7 +417,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(35)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(37)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -420,6 +447,8 @@ fn main() {
     fmt_int(_fz_drugs);
     print(", as a PharmacologyState: ", 26);
     fmt_int(_fz_states);
+    print(", as an HPA type: ", 18);
+    fmt_int(_fz_hpa);
     println(")");
     return 0;
 }

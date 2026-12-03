@@ -12,6 +12,8 @@ checks that src/*.cyr defines the name D4's rules give:
 - `pub struct T` / `pub enum T`             -> `struct <TYPES[T]>` / `enum <TYPES[T]>`
 - `#[derive(Serialize)]` / `Deserialize`    -> `fn msk_<t>_to_json(` / `fn msk_<t>_from_json(` (D6, ADR 004)
 - `#[derive(Debug)]`, `impl Debug for T`    -> `fn msk_<t>_debug(` (D11, ADR 004)
+- `#[derive(PartialEq)]` on a pub struct    -> `fn msk_<t>_eq(` (ADR 002 row 12; an enum is an integer, compared
+                                               with `==`)
 - `impl Default for T`                      -> `fn msk_<t>_default(`
 - `pub const X: <scalar>` (in `impl T` too) -> `const MSK_<MODULE>_[<SCOPE>_]X =` (src/constants.cyr, generated at
                                                M0 for every module)
@@ -30,10 +32,10 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
-PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology"]
+PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology", "hpa"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "hpa": "M3", "chronobiology": "M3", "sleep": "M3", "inflammation": "M3", "gut_brain": "M3", "autonomic": "M3",
+    "chronobiology": "M3", "sleep": "M3", "inflammation": "M3", "gut_brain": "M3", "autonomic": "M3",
     "regions": "M4", "dmn": "M4", "eeg": "M4", "circuit": "M4",
     "spiking": "M5",
     "coupling": "M6", "brain": "M6",
@@ -60,6 +62,8 @@ TYPES = {
     "DrugProfile": ("MskDrugProfile", "drug_profile"),
     "ActiveDrug": ("MskActiveDrug", "active_drug"),
     "PharmacologyState": ("MskPharmacologyState", "pharmacology_state"),
+    "HpaKinetics": ("MskHpaKinetics", "hpa_kinetics"),
+    "HpaState": ("MskHpaState", "hpa_state"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {
@@ -117,6 +121,8 @@ def rust_items(module):
                 for d in ("Serialize", "Deserialize", "Debug"):
                     if d in derives:
                         items.append((f"{ty}: {d}", d, ty, ty))
+                if kind == "struct" and "PartialEq" in derives:
+                    items.append((f"{ty}: PartialEq", "PartialEq", ty, ty))
                 if "Error" in derives:
                     items.append((f"{ty}: Display", "Display", ty, ty))
                 derives = []
@@ -185,6 +191,8 @@ def counterpart(module, kind, ty, name):
         return [f"fn msk_{t[1]}_debug"]
     if kind == "Default" and t:
         return [f"fn msk_{t[1]}_default"]
+    if kind == "PartialEq" and t:
+        return [f"fn msk_{t[1]}_eq"]
     if kind == "const" and ty in SCALAR:
         return [const_name(module, name)]
     if kind == "variant":

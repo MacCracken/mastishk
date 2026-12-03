@@ -1461,7 +1461,12 @@ def cyr_names(var, names, what):
     words = packed_names(names)
     shown = "\\0".join(names[:2]) + ("\\0…" if len(names) > 2 else "\\0")
     count = f"{len(names)} names" if len(names) > 1 else "1 name"
-    out = [f"# {what}: {count}, NUL-separated (`{shown}`), packed 8 bytes a word."]
+    head = f"# {what}: {count}, NUL-separated (`{shown}`), packed 8 bytes a word."
+    if len(head) > 120:
+        cut = head.rindex(" ", 0, 120)
+        out = [head[:cut], "#" + head[cut:]]
+    else:
+        out = [head]
     line = "    "
     rows = []
     for k, w in enumerate(words):
@@ -2794,16 +2799,9 @@ def dp_docs(profiles):
 
 # ── pharmacology part 3a: the effect ledger and PharmacologyState's tick ──
 
-_PH_CONSTS = {}
-
-
 def ph_const(name):
     """A pharmacology.rs const's value (src/constants.cyr's `_MSK_PHARMACOLOGY_<name>`), read from the source."""
-    if not _PH_CONSTS:
-        for _, v, cyr, _ in scalar_items():
-            if cyr.startswith("_MSK_PHARMACOLOGY_"):
-                _PH_CONSTS[cyr[len("_MSK_PHARMACOLOGY_"):]] = v
-    return _PH_CONSTS[name]
+    return module_consts("pharmacology")[name]
 
 
 class PState:
@@ -3026,21 +3024,9 @@ def ps_build(ops):
 
 # ── pharmacology part 3b: PharmacologyState's serde and Debug ──
 
-@functools.lru_cache(maxsize=None)
 def ph_struct_fields(name):
     """[(field, serde attribute text)] of pharmacology.rs's (pub or private) `struct <name>`, in declaration order."""
-    body = rs.block(ph_src(), rf"(?:pub(?:\(crate\))? )?struct {name}\b[^{{;]*\{{")[1:-1]
-    out, attrs = [], ""
-    for line in body.splitlines():
-        t = line.strip()
-        if t.startswith("#[serde("):
-            attrs += t[len("#[serde("):-2] + ","
-            continue
-        m = re.match(r"(?:pub(?:\(crate\))? )?(\w+):", t)
-        if m:
-            out.append((m.group(1), attrs))
-            attrs = ""
-    return tuple(out)
+    return struct_serde("pharmacology", name)[1]
 
 
 def ph_serde_fields(name):
@@ -3308,8 +3294,511 @@ def pharmacology_state_rows(m):
         m.row("pharmacology::PharmacologyState::run", "T", ins, outs)
 
 
+# ── hpa (M3 part 1) ──
+#
+# hpa.rs read as text: HpaKinetics (Default, scale_load_timescales, the two private load rates, PartialEq) and
+# HpaState (Default, stress, tick, is_stressed, is_chronic), the private per_second / rate / decay, their serde and
+# Debug. The model transcribes each in binary64 (D1), `exp` correctly rounded (MPFR), in the source's operation order.
+
+HK_FIELDS = ["crh_clearance_tau_s", "crh_feedback_tau_s", "acth_tau_s", "cortisol_half_life_s", "adrenal_gain",
+             "adrenal_half_saturation", "pituitary_feedback", "allostatic_days_to_chronic", "allostatic_recovery_days",
+             "sensitization_tau_days"]
+HS_FIELDS = ["crh", "acth", "cortisol", "cortisol_baseline", "allostatic_load", "feedback_gain", "sensitization",
+             "kinetics"]
+LN2 = mpfr_ref.log(2.0)
+
+
+@functools.lru_cache(maxsize=None)
+def struct_serde(module, name):
+    """(container serde attribute text, ((field, serde attribute text), …)) of <module>.rs's (pub or private)
+    `struct <name>`, fields in declaration order."""
+    src = rs.module_src(module)
+    m = re.search(rf"((?:[ \t]*#\[[^\n]*\]\s*)*)(?:pub(?:\(crate\))? )?struct {name}\b[^{{;]*\{{", src)
+    if not m:
+        raise SystemExit(f"gen: no struct {name} in {module}.rs")
+    container = ",".join(re.findall(r"#\[serde\((.*)\)\]", m.group(1)))
+    body = src[m.end() - 1: rs.matching(src, m.end() - 1) + 1][1:-1]
+    out, attrs = [], ""
+    for line in body.splitlines():
+        t = line.strip()
+        if t.startswith("#[serde("):
+            attrs += t[len("#[serde("):-2] + ","
+            continue
+        fm = re.match(r"(?:pub(?:\(crate\))? )?(\w+):", t)
+        if fm:
+            out.append((fm.group(1), attrs))
+            attrs = ""
+    return container, tuple(out)
+
+
+def serde_flag(attrs, word):
+    return re.search(rf"(?:^|,)\s*{word}\s*(?:,|$)", attrs) is not None
+
+
+@functools.lru_cache(maxsize=None)
+def module_consts(module):
+    """{NAME: value} of a module's consts, read from the source (src/constants.cyr's `_MSK_<MODULE>_<NAME>`)."""
+    out = {}
+    for _, v, cyr, _ in scalar_items():
+        for pre in (f"_MSK_{module.upper()}_", f"MSK_{module.upper()}_"):
+            if cyr.startswith(pre):
+                out[cyr[len(pre):]] = v
+    return out
+
+
+def hpa_src():
+    return rs.module_src("hpa")
+
+
+@functools.lru_cache(maxsize=None)
+def hpa_check():
+    """The field lists the model and src/hpa.cyr are written against, checked against the source; and the serde
+    attributes the readers model: HpaKinetics `#[serde(default)]` on the container, HpaState's last two fields."""
+    src = hpa_src()
+    hk, hs = rs.struct_names(src, "HpaKinetics"), rs.struct_names(src, "HpaState")
+    if hk != HK_FIELDS or hs != HS_FIELDS:
+        raise SystemExit(f"gen: hpa.rs's fields changed: {hk} {hs}")
+    kc, kf = struct_serde("hpa", "HpaKinetics")
+    sc, sf = struct_serde("hpa", "HpaState")
+    if not serde_flag(kc, "default") or any(a for _, a in kf):
+        raise SystemExit("gen: HpaKinetics' serde attributes changed")
+    if sc or [serde_flag(a, "default") for _, a in sf] != [False] * 6 + [True] * 2 or any(
+            a.strip(",") not in ("", "default") for _, a in sf):
+        raise SystemExit("gen: HpaState's serde attributes changed")
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def hpa_kinetics_default():
+    hpa_check()
+    return tuple(float(rs.eval_const(t, {})) for _, t in rs.default_fields(hpa_src(), "HpaKinetics", HK_FIELDS))
+
+
+@functools.lru_cache(maxsize=None)
+def hpa_state_default():
+    out = []
+    for fld, t in rs.default_fields(hpa_src(), "HpaState", HS_FIELDS):
+        if fld == "kinetics":
+            if t != "HpaKinetics::default()":
+                raise SystemExit(f"gen: HpaState::default's kinetics is {t}")
+            out += hpa_kinetics_default()
+        else:
+            out.append(float(rs.eval_const(t, {})))
+    return tuple(out)
+
+
+def hpa_spd():
+    return module_consts("hpa")["SECONDS_PER_DAY"]
+
+
+_HPA_EXP = {}
+
+
+def hpa_exp(x):
+    """exp, memoized by the argument's bits (a fixed `dt` repeats each tick's arguments)."""
+    k = bits(x)
+    if k not in _HPA_EXP:
+        _HPA_EXP[k] = mpfr_ref.exp(x)
+    return _HPA_EXP[k]
+
+
+def hpa_per_second(d):
+    return 1.0 / d if math.isfinite(d) and d > 0.0 else 0.0
+
+
+def hpa_rate(tau):
+    return 1.0 / tau if tau > 0.0 else INF
+
+
+def hpa_decay(dt, tau):
+    if dt <= 0.0:
+        return 1.0
+    if tau > 0.0:
+        return hpa_exp(-dt / tau)
+    return 0.0
+
+
+def hk_acc_rate(k):
+    return hpa_per_second(0.5 * k[7] * hpa_spd())
+
+
+def hk_rec_rate(k):
+    return hpa_per_second(k[8] * hpa_spd())
+
+
+def hk_scale(k, factor):
+    k = list(k)
+    if math.isfinite(factor) and factor > 0.0:
+        k[7] *= factor
+        k[8] *= factor
+        k[9] *= factor
+    return k
+
+
+def hs_stress(s, intensity):
+    """HpaState::stress: (the state after, the effective intensity)."""
+    s = list(s)
+    eff = intensity * (1.0 + s[6] * 0.5)
+    s[0] = rmin(s[0] + eff * 0.3, 1.0)
+    return s, eff
+
+
+def hs_tick(s, dt):
+    """HpaState::tick on the flattened state (7 fields, then the 10 kinetics): the state after, or the refusal."""
+    err = validate_dt(dt)
+    if err:
+        return err
+    if dt == 0.0:
+        return list(s)
+    crh, acth, cort, base, load, fg, sens = s[:7]
+    k = list(s[7:])
+    drive = cort * fg
+    feedback_rate = drive * hpa_rate(k[1]) if drive > 0.0 else 0.0
+    crh_rate = hpa_rate(k[0]) + feedback_rate
+    crh = rclamp(crh * hpa_exp(-crh_rate * dt), 0.0, 1.0)
+    excess = rmax(cort - base, 0.0)
+    acth_target = fdiv(rmin(crh * 1.67, 1.0), 1.0 + k[6] * excess)
+    acth_keep = hpa_decay(dt, k[2])
+    acth = rclamp(acth_target + (acth - acth_target) * acth_keep, 0.0, 1.0)
+    half_sat = rmax(k[5], rs.GUARD_EPSILON)
+    secretion = fdiv(acth, acth + half_sat)
+    cort_target = base + k[4] * secretion
+    cort_keep = hpa_decay(dt, k[3] / LN2)
+    cort = rclamp(cort_target + (cort - cort_target) * cort_keep, 0.0, 1.0)
+    if cort > base + 0.1:
+        load = load + (cort - base) * hk_acc_rate(k) * dt
+    if cort < base + 0.05:
+        load = rmax(load - hk_rec_rate(k) * dt, 0.0)
+    sens_target = rmin(load / 3.0, 1.0)
+    sens_keep = hpa_decay(dt, k[9] * hpa_spd())
+    sens = rclamp(sens_target + (sens - sens_target) * sens_keep, 0.0, 1.0)
+    return [crh, acth, cort, base, load, fg, sens] + k
+
+
+def hs_with(changes=None, kin=None):
+    """HpaState::default() with fields changed ({name: value}) and kinetics fields changed ({name: value})."""
+    s = list(hpa_state_default())
+    for name, x in (changes or {}).items():
+        s[HS_FIELDS.index(name)] = x
+    for name, x in (kin or {}).items():
+        s[7 + HK_FIELDS.index(name)] = x
+    return s
+
+
+def hs_run(start, ops):
+    """A scenario from `start`: ("stress", x), ("tick", dt, n), ("sustain", x, dt, n) (stress then tick, n times),
+    ("peak", dt, n) (n ticks, tracking the highest cortisol and its tick index as the Rust test does, from the
+    cortisol before them). Returns (input tokens, output tokens): the final state and each peak scan's (peak, index),
+    or the first refusal."""
+    ins = [f(x) for x in start]
+    s = list(start)
+    peaks = []
+    for op in ops:
+        if op[0] == "stress":
+            ins += [i(1), f(op[1])]
+            s, _ = hs_stress(s, op[1])
+            continue
+        if op[0] == "tick":
+            ins += [i(2), f(op[1]), i(op[2])]
+        elif op[0] == "sustain":
+            ins += [i(3), f(op[1]), f(op[2]), i(op[3])]
+        else:
+            ins += [i(4), f(op[1]), i(op[2])]
+        dt, n = (op[2], op[3]) if op[0] == "sustain" else (op[1], op[2])
+        peak, at = s[2], 0
+        for t in range(n):
+            if op[0] == "sustain":
+                s, _ = hs_stress(s, op[1])
+            s = hs_tick(s, dt)
+            if isinstance(s, str):
+                return ins, [g.err(s)]
+            if s[2] > peak:
+                peak, at = s[2], t
+        if op[0] == "peak":
+            peaks += [f(peak), i(at)]
+    return ins, [f(x) for x in s] + peaks
+
+
+def hk_json(k):
+    return "{" + ",".join(f'"{n}":{rs.json_f64(x)}' for n, x in zip(HK_FIELDS, k)) + "}"
+
+
+def hs_json(s):
+    parts = [f'"{n}":{rs.json_f64(x)}' for n, x in zip(HS_FIELDS[:7], s[:7])]
+    return "{" + ",".join(parts + [f'"kinetics":{hk_json(s[7:])}']) + "}"
+
+
+def hk_value(k):
+    return ("struct", "HpaKinetics", [(n, ("f64", x)) for n, x in zip(HK_FIELDS, k)])
+
+
+def hs_value(s):
+    return ("struct", "HpaState", [(n, ("f64", x)) for n, x in zip(HS_FIELDS[:7], s[:7])]
+            + [("kinetics", hk_value(s[7:]))])
+
+
+def serde_defaulted(v, specs, what):
+    """serde's derive on a struct whose specs are (key, reader, default or MISSING): by name from an object (an
+    absent field takes its default, or refuses without one), or by position from an array no longer than the field
+    list whose missing tail all has defaults."""
+    keys = [k for k, _, _ in specs]
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = serde_obj_fields(v, keys)
+        out = []
+        for key, rd, d in specs:
+            if key in got:
+                out.append(rd(got[key]))
+            elif d is MISSING:
+                raise ValueError(f"missing field {key}")
+            else:
+                out.append(d)
+        return out
+    if isinstance(v, list) and len(v) <= len(specs):
+        if any(d is MISSING for _, _, d in specs[len(v):]):
+            raise ValueError("invalid length")
+        return [rd(x) for (_, rd, _), x in zip(specs, v)] + [d for _, _, d in specs[len(v):]]
+    raise ValueError(f"not a {what}")
+
+
+def serde_hk(v):
+    """HpaKinetics by serde: `#[serde(default)]` on the container, so every field takes HpaKinetics::default()'s
+    value when absent, and a sequence of 0 to 10 reads."""
+    return serde_defaulted(v, [(n, serde_f64, d) for n, d in zip(HK_FIELDS, hpa_kinetics_default())], "HpaKinetics")
+
+
+def serde_hs(v):
+    """HpaState by serde: crh … feedback_gain required, sensitization (0.0) and kinetics (HpaKinetics::default())
+    defaulted by their `#[serde(default)]`; a sequence of 6 to 8."""
+    specs = [(n, serde_f64, MISSING) for n in HS_FIELDS[:6]]
+    specs += [("sensitization", serde_f64, 0.0), ("kinetics", serde_hk, list(hpa_kinetics_default()))]
+    vals = serde_defaulted(v, specs, "HpaState")
+    return vals[:7] + list(vals[7])
+
+
+HK_DEGENERATE = {"crh_clearance_tau_s": 0.0, "acth_tau_s": -1.0, "cortisol_half_life_s": NAN,
+                 "adrenal_half_saturation": 0.0, "allostatic_days_to_chronic": 0.0, "allostatic_recovery_days": INF,
+                 "sensitization_tau_days": -3.0}
+
+
+def hpa_rows():
+    """hpa.rs (M3 part 1): every public method of HpaKinetics and HpaState, their Defaults and PartialEq, the private
+    per_second, rate, decay and load rates, serde documents and Debug text, and the HPA scenarios (class T). Class C
+    where `exp` runs (decay, tick), B for the other arithmetic, A for defaults, predicates and text."""
+    m = g.Module("hpa")
+    rng = Rng(0x68706131)  # "hpa1"
+    K = list(hpa_kinetics_default())
+    S = list(hpa_state_default())
+    E = rs.GUARD_EPSILON
+    m.row("hpa::HpaKinetics::default", "A", [], [f(x) for x in K])
+    m.row("hpa::HpaState::default", "A", [], [f(x) for x in S])
+    durs = [0.0, -0.0, 1.0, 0.5, 900.0, 866.0, 3960.0, 86400.0, 432000.0, 2592000.0, 345600.0, -1.0, -259200.0,
+            1e-300, 3e-320, SUB, -SUB, TINY, MAX, -MAX, INF, -INF, NAN]
+    for d in durs:
+        m.row("hpa::per_second", "B", [f(d)], [f(hpa_per_second(d))])
+        m.row("hpa::rate", "B", [f(d)], [f(hpa_rate(d))])
+    dts = [0.0, -0.0, 0.0005, 0.016, 1.0, 60.0, 600.0, 3600.0, 3960.0, 86400.0, 1e30, MAX, SUB, -1.0, -SUB, NAN,
+           INF, -INF]
+    taus = [900.0, 866.0, 3960.0 / LN2, 345600.0, 14400.0, 1.0, 0.0, -0.0, -1.0, -259200.0, 1e-300, SUB, MAX, INF,
+            -INF, NAN]
+    for dt in dts:
+        for tau in taus:
+            m.row("hpa::decay", "C", [f(dt), f(tau)], [f(hpa_decay(dt, tau))])
+    for days in [10.0, 30.0, 4.0, 10.0 / 24.0, 0.5, 0.0, -0.0, -1.0, 1e-300, SUB, MAX, INF, -INF, NAN]:
+        k = list(K)
+        k[7] = k[8] = days
+        m.row("hpa::HpaKinetics::allostatic_accumulation_rate", "B", [f(days)], [f(hk_acc_rate(k))])
+        m.row("hpa::HpaKinetics::allostatic_recovery_rate", "B", [f(days)], [f(hk_rec_rate(k))])
+    kins = [K, hs_with(kin=HK_DEGENERATE)[7:], [rng.log_uniform(1, 5) for _ in range(10)]]
+    kins.append([3.0, 7.0, MAX, -0.0, 0.5, NAN, 1.0, MAX, 1e-300, SUB])
+    for k in kins:
+        for fac in [1.0 / 24.0, 0.01, 1.0, 2.0, 24.0, 0.0, -0.0, -1.0, 1e-300, SUB, MAX, INF, -INF, NAN]:
+            m.row("hpa::HpaKinetics::scale_load_timescales", "B", [f(x) for x in k] + [f(fac)],
+                  [f(x) for x in hk_scale(k, fac)])
+    pairs = [(K, K), (K, hk_scale(K, -1.0)), (K, hk_scale(K, 0.5)), (K, hk_scale(K, 1.0)), (K, kins[2])]
+    for idx in range(10):
+        a = list(K)
+        a[idx] = -0.0 if K[idx] == 0.0 else next_up(K[idx])
+        pairs.append((K, a))
+        z = list(K)
+        z[idx] = NAN
+        pairs.append((z, z))
+    zero = list(K)
+    zero[4] = 0.0
+    nzero = list(K)
+    nzero[4] = -0.0
+    pairs.append((zero, nzero))
+    for a, b in pairs:
+        m.row("hpa::HpaKinetics::eq", "A", [f(x) for x in a + b], [g.b(all(x == y for x, y in zip(a, b)))])
+    for crh in [0.0, -0.0, 0.1, 0.5, 0.9, 1.0, 2.0, -1.0, NAN]:
+        for sens in [0.0, 0.5, 1.0, -1.0, NAN]:
+            for x in [0.0, -0.0, 0.3, 0.8, 1.0, -1.0, 5.0, 1e-300, MAX, INF, -INF, NAN]:
+                s, _ = hs_stress(hs_with({"crh": crh, "sensitization": sens}), x)
+                m.row("hpa::HpaState::stress", "B", [f(crh), f(sens), f(x)], [f(s[0])])
+    for cort in [0.2, 0.35, next_up(0.35), next_down(0.35), 0.0, 1.0, NAN, -0.0]:
+        for base in [0.2, 0.0, -0.15, 0.85, NAN]:
+            s = hs_with({"cortisol": cort, "cortisol_baseline": base})
+            m.row("hpa::HpaState::is_stressed", "A", [f(cort), f(base)], [g.b(s[2] > s[3] + 0.15)])
+    for load in [0.0, 1.0, next_up(1.0), next_down(1.0), 2.0, -1.0, INF, NAN, -0.0]:
+        m.row("hpa::HpaState::is_chronic", "A", [f(load)], [g.b(load > 1.0)])
+    # tick: seeded states over every dt edge.
+    stressed, _ = hs_stress(S, 0.8)
+    states = [S, stressed, hs_with({"crh": 0.0, "acth": 0.0, "cortisol": 0.6}),
+              hs_with({"crh": 1.0, "acth": 1.0, "cortisol": 0.3}, HK_DEGENERATE),
+              hs_with({"feedback_gain": 0.0, "crh": 0.4}, {"crh_feedback_tau_s": 0.0}),
+              hs_with({"cortisol": 0.30000000000000004, "allostatic_load": 0.5}),
+              hs_with({"cortisol": 0.25, "allostatic_load": 0.5}),
+              hs_with({"cortisol": next_down(0.25), "allostatic_load": 1e-9}),
+              hs_with({"cortisol": 0.95, "allostatic_load": 2.9, "sensitization": 0.9}),
+              hs_with({"crh": NAN}), hs_with({"cortisol": NAN}), hs_with({"acth": INF}),
+              hs_with({"allostatic_load": INF}), hs_with(kin={"adrenal_half_saturation": -1.0}),
+              hs_with(kin={"pituitary_feedback": -8.0}, changes={"cortisol": 0.325}),
+              hs_with(kin={"crh_clearance_tau_s": INF, "acth_tau_s": INF, "cortisol_half_life_s": INF,
+                           "sensitization_tau_days": INF}),
+              hs_with(kin={"allostatic_days_to_chronic": 10.0 / 24.0, "allostatic_recovery_days": 30.0 / 24.0,
+                           "sensitization_tau_days": 4.0 / 24.0})]
+    for _ in range(24):
+        s = [rng.unit(), rng.unit(), rng.unit(), rng.uniform(0.05, 0.4), rng.uniform(0.0, 3.0), rng.unit(), rng.unit()]
+        states.append(s + ([rng.log_uniform(1, 5) for _ in range(4)] + [rng.uniform(0.5, 4.0), rng.uniform(0.1, 1.0),
+                                                                          rng.uniform(1.0, 16.0)]
+                           + [rng.log_uniform(-1, 2) for _ in range(3)] if rng.unit() < 0.5 else K))
+    for s in states:
+        for dt in dts:
+            out = hs_tick(s, dt)
+            m.row("hpa::HpaState::tick", "C", [f(x) for x in s] + [f(dt)],
+                  [g.err(out)] if isinstance(out, str) else [f(x) for x in out])
+    # The HPA scenarios (class T): every Rust test's run, the reference scenarios (port plan §6.2: the 66 min
+    # cortisol half-life, Weitzman 1971; allostatic load at 1.0 after 10 days and recovering over 30, McEwen 1998),
+    # dt-independence of one stressor's first 10 minutes, and one-step ticks at the bench's dt.
+    fast = hs_with(kin=dict(zip(HK_FIELDS, hk_scale(K, 1.0 / 24.0))))
+    scenarios = [
+        (S, [("stress", 0.8), ("tick", 1.0, 1200)]),
+        (S, [("stress", 1.0), ("tick", 1.0, 1800)]),
+        (S, [("sustain", 0.5, 1.0, 3600)]),
+        (S, [("stress", 1.0), ("tick", 1.0, 2700)]),
+        (S, [("stress", 0.8), ("peak", 1.0, 5 * 3600)]),
+        (S, [("stress", 0.8), ("peak", 60.0, 300)]),
+        (hs_with({"crh": 0.0, "acth": 0.0, "cortisol": 0.6}), [("tick", 3960.0, 1)]),
+        (hs_with({"crh": 0.0, "acth": 0.0, "cortisol": 0.6}), [("tick", 1.0, 3960)]),
+        (S, [("sustain", 0.02, 60.0, 360)]),
+        (S, [("sustain", 0.8, 60.0, 360)]),
+        (S, [("stress", 0.8), ("tick", 60.0, 1440)]),
+        (S, [("sustain", 0.3, 60.0, 14 * 24 * 60)]),
+        (fast, [("sustain", 0.3, 60.0, 14 * 60)]),
+        (hs_with(kin=HK_DEGENERATE), [("stress", 1.0), ("tick", 0.0, 1), ("tick", 1.0, 1), ("tick", 3600.0, 1)]),
+        (hs_with({"feedback_gain": 0.0}, {"crh_feedback_tau_s": 0.0}), [("stress", 1.0), ("tick", 1.0, 1)]),
+        (hs_with({"allostatic_load": 1.0}), [("tick", 3600.0, 14 * 24)]),
+        (S, [("sustain", 0.3, 600.0, 10 * 144), ("tick", 3600.0, 30 * 24)]),
+        (S, [("stress", 0.7), ("tick", 0.016, 1)]),
+        (S, [("stress", 0.9), ("tick", 0.5, 20)]),
+        (S, [("stress", 0.8), ("tick", 0.016, 37500)]),
+        (S, [("stress", 0.8), ("tick", 0.5, 1200)]),
+        (S, [("stress", 0.8), ("tick", 1.0, 600)]),
+        (S, [("stress", 0.8), ("tick", 60.0, 10)]),
+        (S, [("stress", 0.8), ("tick", 600.0, 1)]),
+        (S, [("stress", 0.8), ("tick", 0.0005, 2000)]),
+        (S, [("stress", 0.8), ("tick", 1.0, 10), ("tick", -1.0, 1), ("tick", 1.0, 10)]),
+        (S, [("stress", 0.8), ("tick", 1.0, 10), ("tick", NAN, 1)]),
+    ]
+    for start, ops in scenarios:
+        ins, outs = hs_run(start, ops)
+        m.row("hpa::HpaState::run", "T", ins, outs)
+    # serde documents and Debug text.
+    for k in kins:
+        m.row("hpa::HpaKinetics::to_json", "A", [f(x) for x in k], [g.s(hk_json(k))])
+        v = hk_value(k)
+        m.row("hpa::HpaKinetics::debug", "A", [f(x) for x in k],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for s in states[:8] + [states[-1]]:
+        m.row("hpa::HpaState::to_json", "A", [f(x) for x in s], [g.s(hs_json(s))])
+        v = hs_value(s)
+        m.row("hpa::HpaState::debug", "A", [f(x) for x in s],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in hk_docs(kins):
+        try:
+            outs = [f(x) for x in serde_hk(py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("hpa::HpaKinetics::from_json", "A", [g.sb(doc)], outs)
+    for doc in hs_docs(states):
+        try:
+            outs = [f(x) for x in serde_hs(py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("hpa::HpaState::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def hk_docs(kins):
+    """HpaKinetics documents: 2.0's own, partial objects (each absent field defaulted), sequences of 0 to 11,
+    serde's refusals."""
+    docs = [hk_json(k).encode() for k in kins[:3]]
+    full = json.loads(hk_json(kins[2]))
+    docs += [b"{}", b'{"acth_tau_s":600.0}', b'{"acth_tau_s":600}', b'{"sensitization_tau_days":0.16666667}',
+             b'{"acth_tau_s":600.0,"x":[1,{"y":null}]}', b'{"acth_tau_s":null}', b'{"acth_tau_s":"600"}',
+             b'{"acth_tau_s":1e400}', b'{"acth_tau_s":1.0,"acth_tau_s":2.0}', b"null", b"[]", b'"x"', b"1.0"]
+    seq = list(full.values())
+    for n in (1, 5, 9, 10, 11):
+        docs.append(json.dumps((seq + [0.0])[:n], separators=(",", ":")).encode())
+    docs.append(json.dumps(seq[:3] + [None], separators=(",", ":")).encode())
+    return docs
+
+
+def hs_docs(states):
+    """HpaState documents: 2.0's own, 1.x saves (no sensitization, no kinetics, f32 text), partial kinetics,
+    sequences of 5 to 9, serde's refusals."""
+    docs = [hs_json(s).encode() for s in states[:4]]
+    old = (b'{"crh":0.1,"acth":0.1,"cortisol":0.2,"cortisol_baseline":0.2,\n            "allostatic_load":0.0,'
+           b'"feedback_gain":0.5,"sensitization":0.0}')
+    part = (b'{"crh":0.1,"acth":0.1,"cortisol":0.2,"cortisol_baseline":0.2,\n            "allostatic_load":0.0,'
+            b'"feedback_gain":0.5,"kinetics":{"acth_tau_s":600.0}}')
+    docs += [old, part]
+    obj = json.loads(hs_json(states[8]))
+    for drop in (["sensitization"], ["kinetics"], ["sensitization", "kinetics"], ["crh"], ["feedback_gain"]):
+        docs.append(json.dumps({k: v for k, v in obj.items() if k not in drop}, separators=(",", ":")).encode())
+    one_x = {k: v for k, v in obj.items() if k not in ("sensitization", "kinetics")}
+    one_x["cortisol"] = 0.21000001
+    docs.append(json.dumps(one_x, separators=(",", ":")).encode())
+    seq = [v for k, v in obj.items() if k != "kinetics"] + [list(obj["kinetics"].values())]
+    for n in (5, 6, 7, 8, 9):
+        docs.append(json.dumps((seq + [0.0])[:n], separators=(",", ":")).encode())
+    seq2 = seq[:7] + [{"acth_tau_s": 600.0}]
+    docs.append(json.dumps(seq2, separators=(",", ":")).encode())
+    for k, bad in (("kinetics", None), ("sensitization", None), ("kinetics", []), ("kinetics", [1.0] * 11),
+                   ("crh", "0.1"), ("kinetics", {"acth_tau_s": None})):
+        d = dict(obj)
+        d[k] = bad
+        docs.append(json.dumps(d, separators=(",", ":")).encode())
+    full = hs_json(states[0])
+    docs.append(full.replace('"crh":0.1', '"crh":0.1,"crh":0.2', 1).encode())
+    docs.append(full.replace('"crh":0.1', '"crh":0.1,"brain":{"x":[1,2]}', 1).encode())
+    docs += [b"{}", b"[]", b"null", b'"x"']
+    return docs
+
+
+def hpa_data():
+    """src/hpa_data.cyr: hpa.rs's field names (as Debug and serde write them) and its two Defaults, from the
+    source."""
+    hpa_check()
+    out = ["# mastishk — hpa data: HpaKinetics' and HpaState's field names and defaults", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Each name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
+           "# little-endian words (a literal of it would pass lint's 120 columns). The defaults are HpaKinetics::",
+           "# default() and HpaState::default(); D1: every f32 literal is the nearest f64 of its decimal text.",
+           "# tests/golden/hpa.tsv pins every name and value.", ""]
+    out += cyr_names("_MSK_HPA_KINETICS_FIELDS", HK_FIELDS, "Rust: hpa::HpaKinetics' fields")
+    out += cyr_names("_MSK_HPA_STATE_FIELDS", HS_FIELDS, "Rust: hpa::HpaState's fields")
+    out.append("# Rust: HpaKinetics::default()")
+    for n, x in zip(HK_FIELDS, hpa_kinetics_default()):
+        out.append(f"const MSK_HPA_KINETICS_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    out += ["", "# Rust: HpaState::default() (its kinetics: HpaKinetics::default())"]
+    for n, x in zip(HS_FIELDS[:7], hpa_state_default()):
+        out.append(f"const MSK_HPA_STATE_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
-           ("receptor", receptor_rows), ("pharmacology", pharmacology_rows)]
+           ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows)]
 
 
 def outputs():
@@ -3322,6 +3811,7 @@ def outputs():
     out["src/neurotransmitter_data.cyr"] = neurotransmitter_data()
     out["src/receptor_data.cyr"] = receptor_data()
     out["src/pharmacology_data.cyr"] = pharmacology_data()
+    out["src/hpa_data.cyr"] = hpa_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

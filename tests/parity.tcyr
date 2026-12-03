@@ -58,6 +58,8 @@ include "src/receptor_data.cyr"
 include "src/receptor.cyr"
 include "src/pharmacology_data.cyr"
 include "src/pharmacology.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -1658,6 +1660,231 @@ fn _par_pharmacology_read(fp, fl): i64 {
     return 1;
 }
 
+# ── hpa rows ────────────────────────────────────────────────────────────────────────
+# src/hpa.cyr (M3 part 1). An HpaKinetics is its 10 f64 words, an HpaState its 17 (seven fields, then the kinetics).
+
+var _par_hk[80];
+var _par_hk2[80];
+var _par_hs[136];
+
+# An HpaState scenario from the 17 words of the row's start state: the ops — 1 stress(x); 2 n ticks at dt; 3 n times
+# stress(x) then a tick at dt; 4 n ticks at dt tracking the highest cortisol and its tick index (from the cortisol
+# before them, as the Rust test does) — then the whole state and each scan's (peak, index). A refused tick ends the
+# row with its error.
+fn _par_hpa_run(hs, n): i64 {
+    var pk[64];
+    var np = 0;
+    var k = 17;
+    while (k < n) {
+        var op = _par_in(k);
+        if (op == 1) {
+            var x: f64 = _par_in(k + 1);
+            msk_hpa_state_stress(hs, x);
+            k = k + 2;
+        } else {
+            if (op < 2 || op > 4 || np == 4) { return 0 - 1; }
+            var sus = 0;
+            if (op == 3) { sus = 1; }
+            var xs: f64 = _par_in(k + 1);
+            var dt: f64 = _par_in(k + 1 + sus);
+            var steps = _par_in(k + 2 + sus);
+            var peak: f64 = load64(hs + 16);
+            var at = 0;
+            var j = 0;
+            while (j < steps) {
+                if (sus == 1) { msk_hpa_state_stress(hs, xs); }
+                var t, v = msk_hpa_state_tick(hs, dt);
+                if (is_err_result(t) == 1) {
+                    _par_got_err(v);
+                    return 1;
+                }
+                var c: f64 = load64(hs + 16);
+                if (c > peak) {
+                    peak = c;
+                    at = j;
+                }
+                j = j + 1;
+            }
+            if (op == 4) {
+                store64(&pk + 16 * np, peak);
+                store64(&pk + 16 * np + 8, at);
+                np = np + 1;
+            }
+            k = k + 3 + sus;
+        }
+    }
+    _par_got_words(hs, 17);
+    var q = 0;
+    while (q < np) {
+        _par_got_f(load64(&pk + 16 * q));
+        _par_got_i(load64(&pk + 16 * q + 8));
+        q = q + 1;
+    }
+    return 1;
+}
+
+# The hpa rows.
+fn _par_hpa(fp, fl): i64 {
+    var hk = &_par_hk;
+    var hk2 = &_par_hk2;
+    var hs = &_par_hs;
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "hpa::HpaKinetics::default") == 1 && n == 0) {
+        msk_hpa_kinetics_default(hk);
+        _par_got_words(hk, 10);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::default") == 1 && n == 0) {
+        msk_hpa_state_default(hs);
+        _par_got_words(hs, 17);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::per_second") == 1 && n == 1) {
+        var d: f64 = _par_in(0);
+        var r1: f64 = _msk_hpa_per_second(d);
+        _par_got_f(r1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::rate") == 1 && n == 1) {
+        var tau: f64 = _par_in(0);
+        var r2: f64 = _msk_hpa_rate(tau);
+        _par_got_f(r2);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::decay") == 1 && n == 2) {
+        var dt: f64 = _par_in(0);
+        var tau2: f64 = _par_in(1);
+        var r3: f64 = _msk_hpa_decay(dt, tau2);
+        _par_got_f(r3);
+        return 1;
+    }
+    var acc = _par_eq(fp, fl, "hpa::HpaKinetics::allostatic_accumulation_rate");
+    if ((acc == 1 || _par_eq(fp, fl, "hpa::HpaKinetics::allostatic_recovery_rate") == 1) && n == 1) {
+        msk_hpa_kinetics_default(hk);
+        store64(hk + 56, _par_in(0));
+        store64(hk + 64, _par_in(0));
+        if (acc == 1) {
+            var r4: f64 = _msk_hpa_kinetics_allostatic_accumulation_rate(hk);
+            _par_got_f(r4);
+        } else {
+            var r5: f64 = _msk_hpa_kinetics_allostatic_recovery_rate(hk);
+            _par_got_f(r5);
+        }
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaKinetics::scale_load_timescales") == 1 && n == 11) {
+        _par_load_words(hk, 0, 10);
+        var fac: f64 = _par_in(10);
+        msk_hpa_kinetics_scale_load_timescales(hk, fac);
+        _par_got_words(hk, 10);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaKinetics::eq") == 1 && n == 20) {
+        _par_load_words(hk, 0, 10);
+        _par_load_words(hk2, 10, 10);
+        _par_got_i(msk_hpa_kinetics_eq(hk, hk2));
+        return 1;
+    }
+    msk_hpa_state_default(hs);
+    if (_par_eq(fp, fl, "hpa::HpaState::stress") == 1 && n == 3) {
+        store64(hs, _par_in(0));
+        store64(hs + 48, _par_in(1));
+        var x: f64 = _par_in(2);
+        msk_hpa_state_stress(hs, x);
+        _par_got_words(hs, 1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::is_stressed") == 1 && n == 2) {
+        store64(hs + 16, _par_in(0));
+        store64(hs + 24, _par_in(1));
+        _par_got_i(msk_hpa_state_is_stressed(hs));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::is_chronic") == 1 && n == 1) {
+        store64(hs + 32, _par_in(0));
+        _par_got_i(msk_hpa_state_is_chronic(hs));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::tick") == 1 && n == 18) {
+        _par_load_words(hs, 0, 17);
+        var dt2: f64 = _par_in(17);
+        var t, v = msk_hpa_state_tick(hs, dt2);
+        _par_got_result_words(t, v, hs, 17);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::run") == 1 && n >= 17) {
+        _par_load_words(hs, 0, 17);
+        return _par_hpa_run(hs, n);
+    }
+    return _par_hpa_text(fp, fl);
+}
+
+# The hpa serde and Debug rows.
+fn _par_hpa_text(fp, fl): i64 {
+    var hk = &_par_hk;
+    var hs = &_par_hs;
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    if (_par_eq(fp, fl, "hpa::HpaKinetics::to_json") == 1 && n == 10) {
+        _par_load_words(hk, 0, 10);
+        var t, v = msk_hpa_kinetics_to_json(sb, hk);
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::to_json") == 1 && n == 17) {
+        _par_load_words(hs, 0, 17);
+        var t2, v2 = msk_hpa_state_to_json(sb, hs);
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var alt = 0;
+    if (_par_eq(fp, fl, "hpa::HpaKinetics::debug") == 1 && n == 10) {
+        _par_load_words(hk, 0, 10);
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t3, v3 = msk_hpa_kinetics_debug(a, sb, alt, hk);
+            if (is_err_result(t3) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    if (_par_eq(fp, fl, "hpa::HpaState::debug") == 1 && n == 17) {
+        _par_load_words(hs, 0, 17);
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t4, v4 = msk_hpa_state_debug(a, sb, alt, hs);
+            if (is_err_result(t4) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    var lw[8];
+    var is_hk = _par_eq(fp, fl, "hpa::HpaKinetics::from_json");
+    var is_hs = _par_eq(fp, fl, "hpa::HpaState::from_json");
+    if (is_hk == 1 || is_hs == 1) {
+        if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+        reset_via(_par_jarena);
+        var dp = _par_in_bytes(0, &lw);
+        if (dp == 0) { return 0 - 1; }
+        if (is_hk == 1) {
+            var t5, v5 = msk_hpa_kinetics_from_json_a(_par_jarena, dp, load64(&lw), hk);
+            _par_got_result_words(t5, v5, hk, 10);
+        } else {
+            var t6, v6 = msk_hpa_state_from_json_a(_par_jarena, dp, load64(&lw), hs);
+            _par_got_result_words(t6, v6, hs, 17);
+        }
+        return 1;
+    }
+    return 0;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -1672,6 +1899,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "neurotransmitter") == 1) { return _par_neurotransmitter(fp, fl); }
     if (_par_eq(mp, ml, "receptor") == 1) { return _par_receptor(fp, fl); }
     if (_par_eq(mp, ml, "pharmacology") == 1) { return _par_pharmacology(fp, fl); }
+    if (_par_eq(mp, ml, "hpa") == 1) { return _par_hpa(fp, fl); }
     return 0;
 }
 

@@ -70,4 +70,6 @@ modules = [
     "src/receptor.cyr",
     "src/pharmacology_data.cyr",
     "src/pharmacology.cyr",
+    "src/hpa_data.cyr",
+    "src/hpa.cyr",
 ]

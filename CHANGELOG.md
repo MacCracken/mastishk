@@ -89,6 +89,32 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **hpa** (M3 part 1) — `src/hpa.cyr`, the port of `hpa.rs`:
+  - `MskHpaKinetics` with `msk_hpa_kinetics_default`, `scale_load_timescales` (Rust's by-value builder, here in place;
+    ADR 002 row 3) and `msk_hpa_kinetics_eq` for its derived PartialEq (ADR 002 row 12);
+  - `MskHpaState` with `default`, `stress`, `tick`, `is_stressed` and `is_chronic`. The tick is transcribed in the
+    source's order: CRH's combined clearance and feedback rate, ACTH and cortisol solved exactly over the step, the
+    allostatic load and sensitization. The private `per_second`, `rate` and `decay` keep Rust's edges: a τ ≤ 0 or NaN
+    is instant, an infinite τ keeps everything, a non-positive or non-finite `*_days` disables its process;
+  - serde codecs and Debug for both. HpaKinetics' container `#[serde(default)]` lets any field be absent and reads a
+    sequence of 0 to 10; a 1.x HpaState save without `sensitization` or `kinetics` reads with their defaults, and its
+    sequence form reads 6 to 8 entries;
+  - the DEBUG and TRACE events.
+
+  The field names and both Defaults are generated into `src/hpa_data.cyr`.
+- **The hpa rows** — 1,878 golden rows, all ok: `decay` and `tick` class C at 0 ulp, the rest of the arithmetic class
+  B, and 27 scenarios (class T). The scenarios are every Rust test's run plus the plan's references: the 66 min
+  cortisol half-life (Weitzman 1971), allostatic load reaching 1.0 in ten days and recovering over thirty (McEwen
+  1998), and the acute peak's height and minute. They also cover dt-independence of a stressor's first ten minutes
+  from 0.5 ms to 600 s, and refused steps. Every value of every final state matches the model.
+- **`tests/hpa.tcyr`** (94 assertions) — hpa.rs's 17 tests and tests/integration.rs's two HPA tests, refused `dt`
+  with the state untouched, bit-exact round trips, both sequence forms, a refused allocation, and the two events'
+  text.
+- **`hpa_tick`** twin: 612 ns against Rust's 29.17 ns, measured at a load average of ~18. The recorded twins ran
+  1.56–2.35× slow in the same runs, which puts it at about 260–390 ns quiet; it is provisional until re-measured.
+- **Tooling:** `scripts/surface_parity.py` checks that a public struct's derived PartialEq has its `msk_<t>_eq`.
+  `gen.py` reads a struct's serde attributes once for every module, its container's included (`struct_serde`), and
+  `_msk_jr_f64_fields_opt` (src/json.cyr) reads a struct of f64 fields whose later ones carry serde's `default`.
 - **pharmacology, part 3b** (M2b part 3b) — PharmacologyState's serde and Debug, which completes `pharmacology.rs`:
   - `msk_pharmacology_state_to_json(_a)` writes the receptors, the active drugs, the applied ledger and the PAM
     multiplier; the 1.1 snapshot is never written and the cache is skipped, as serde's attributes say;
