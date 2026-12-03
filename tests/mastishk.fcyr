@@ -6,7 +6,8 @@
 # writers that read a caller's bytes (Rust's Display and `{:?}` of a String, the error writers). M1 part 3a: the JSON
 # readers, on a document parsed on an arena reset per input, then read as each kind and as TransmitterState. M2a
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
-# ReceptorState, ReceptorOccupancies). Each type's codec joins with its module, set_inputs with its.
+# ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. Each type's codec joins with its module, set_inputs
+# with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -36,6 +37,8 @@ var _fz_profiles = 0;
 var _fz_receptor = 0;
 var _fz_receptor_doc = 0;
 var _fz_occupancy_doc = 0;
+var _fz_map_doc = 0;
+var _fz_maps = 0;
 var _fz_profile_doc = 0;
 
 # xorshift64*: the next pseudo-random word.
@@ -238,6 +241,15 @@ fn fuzz_receptor(v) {
         if (fz_finite(load64(&w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
         j = j + 1;
     }
+    var map[912];
+    if (_msk_rcm_from_node(v, &map) == 1) {
+        _fz_maps = _fz_maps + 1;
+        j = 0;
+        while (j < 114) {
+            if (fz_finite(load64(&map + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+            j = j + 1;
+        }
+    }
     return 0;
 }
 
@@ -247,7 +259,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 29);
+    var seeds = alloc(8 * 30);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -267,6 +279,12 @@ fn main() {
     var to, vo = msk_receptor_occupancies_to_json(osb, &ro);
     str_builder_putc(osb, 0);
     _fz_occupancy_doc = load64(osb);
+    var rm: MskReceptorMap;
+    msk_receptor_map_default(&rm);
+    var msb = str_builder_new();
+    var tm, vm = msk_receptor_map_to_json(msb, &rm);
+    str_builder_putc(msb, 0);
+    _fz_map_doc = load64(msb);
     store64(seeds, "debug");
     store64(seeds + 8, "mastishk=trace");
     store64(seeds + 16, "info,mastishk=warn");
@@ -296,6 +314,7 @@ fn main() {
     store64(seeds + 208, "{\"Sert\":null}");
     store64(seeds + 216, _fz_receptor_doc);
     store64(seeds + 224, _fz_occupancy_doc);
+    store64(seeds + 232, _fz_map_doc);
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -307,7 +326,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(29)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(30)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -329,6 +348,8 @@ fn main() {
     fmt_int(_fz_profiles);
     print(", as a receptor type: ", 22);
     fmt_int(_fz_receptor);
+    print(", as a ReceptorMap: ", 20);
+    fmt_int(_fz_maps);
     println(")");
     return 0;
 }

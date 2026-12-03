@@ -1487,7 +1487,25 @@ def receptor_data():
     out += cyr_names("_MSK_RECEPTOR_STATE_FIELDS", rs.struct_names(src, "ReceptorState"),
                      "Rust: receptor::ReceptorState's fields")
     out += cyr_names("_MSK_RECEPTOR_OCCUPANCIES_FIELDS", rs.struct_names(src, "ReceptorOccupancies"),
-                     "Rust: receptor::ReceptorOccupancies' fields")
+                     "Rust: ReceptorOccupancies' and ReceptorMap's fields")
+    out += ["# ReceptorMap::default(), from receptor.rs: each receptor is `ReceptorState::new(baseline, tau_turnover,",
+            "# k_des, k_up)` (availability at baseline, no occupancy history), and the ten added in 1.x come through",
+            "# their `#[serde(default = \"…\")]` functions, which supply the same values to a document that lacks them.",
+            "# D1: every f32 literal is the nearest f64 of its decimal text.", ""]
+    serde = rc_map_serde_defaults()
+    d = rc_map_defaults()
+    fields = rc_map_fields()
+    req = len(fields) - len(serde)
+    if set(fields[req:]) != set(serde):
+        raise SystemExit("gen: ReceptorMap's serde-defaulted fields are not its last ones")
+    out += ["# The fields a ReceptorMap document must hold: the first nine, which have no serde default.",
+            f"const _MSK_RECEPTOR_MAP_REQUIRED = {req};", ""]
+    for fld in fields:
+        via = f", through {serde[fld]}()" if fld in serde else ""
+        out.append(f"# Rust: ReceptorMap::default().{fld}{via}")
+        for part, x in zip(("baseline", "tau_turnover", "k_des", "k_up"), d[fld]):
+            out.append(f"const {rc_map_const(fld, part)} = {cyr_value(x)};")
+        out.append("")
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -1739,6 +1757,7 @@ def receptor_rows():
         out = rc_try(lambda x: serde_struct(x, occ_names), doc)
         m.row("receptor::ReceptorOccupancies::from_json", "A", [g.sb(doc)],
               [g.err("Deserialize")] if out is None else [f(x) for x in out])
+    receptor_map_rows(m, rng)
     return m
 
 
@@ -1780,6 +1799,234 @@ def rc_occ_docs(samples, names):
     docs.append(full.replace('"d2":0.0', '"d2":-0.0').encode())
     docs.append(full.replace('"d2":0.0', '"d2":0.30000001').encode())
     docs += [b"{}", b"[]", b"null"]
+    return docs
+
+
+# ── ReceptorMap (M2a part 3) ──
+
+def rc_map_fields():
+    """ReceptorMap's fields: ReceptorSubtype's variants in order, as ReceptorOccupancies' are, with `get` and
+    `get_mut` mapping each variant to its own field (checked)."""
+    src = rs.module_src("receptor")
+    names = rs.struct_names(src, "ReceptorMap")
+    if names != [snake(v) for v in rc_subtypes()]:
+        raise SystemExit("gen: ReceptorMap's fields are not ReceptorSubtype's variants in order")
+    imp = rs.block(src, r"impl ReceptorMap \{")
+    for fn, pat in (("get", r"ReceptorSubtype::(\w+) => &self\.(\w+)"),
+                    ("get_mut", r"ReceptorSubtype::(\w+) => &mut self\.(\w+)")):
+        if re.findall(pat, rs.fn_body(imp, fn)) != [(v, snake(v)) for v in rc_subtypes()]:
+            raise SystemExit(f"gen: ReceptorMap::{fn} does not map each variant to its own field")
+    return names
+
+
+def rc_map_serde_defaults():
+    """{field: default fn} of ReceptorMap's `#[serde(default = "fn")]` fields."""
+    body = rs.block(rs.module_src("receptor"), r"pub struct ReceptorMap\b[^{;]*\{")
+    return dict((f, fn) for fn, f in re.findall(r'#\[serde\(default = "(\w+)"\)\]\s*pub (\w+):', body))
+
+
+def rc_map_defaults():
+    """{field: (baseline, tau_turnover, k_des, k_up)} from ReceptorMap::default()'s `ReceptorState::new` calls, made
+    directly or through the field's serde default function (the same function: checked)."""
+    src = rs.module_src("receptor")
+    serde = rc_map_serde_defaults()
+    out = {}
+    for fld, text in rs.default_fields(src, "ReceptorMap", rc_map_fields()):
+        m = re.fullmatch(r"(\w+)\(\)", text)
+        if m:
+            if serde.get(fld) != m.group(1):
+                raise SystemExit(f"gen: ReceptorMap::default().{fld} calls {m.group(1)}, not its serde default")
+            text = " ".join(rs.fn_body(src, m.group(1))[1:-1].split())
+        elif fld in serde:
+            raise SystemExit(f"gen: ReceptorMap::default().{fld} is not its serde default function")
+        m = re.fullmatch(r"ReceptorState::new\(([^,]+), ([^,]+), ([^,]+), ([^,)]+)\)", text)
+        if not m:
+            raise SystemExit(f"gen: ReceptorMap::default().{fld}: {text}")
+        out[fld] = tuple(float(rs.eval_const(a, {})) for a in m.groups())
+    return out
+
+
+def rc_map_const(fld, part):
+    return f"MSK_RECEPTOR_MAP_DEFAULT_{fld.upper()}_{part.upper()}"
+
+
+def rc_map_default_flat():
+    """ReceptorMap::default() flattened: 19 states of 6 fields, in declaration order."""
+    d = rc_map_defaults()
+    out = []
+    for fld in rc_map_fields():
+        b, tau, kd, ku = d[fld]
+        out += [b, b, 0.0, tau, kd, ku]
+    return out
+
+
+def rc_quiescent(s):
+    """ReceptorState::is_quiescent."""
+    return s[2] == 0.0 and s[0] == s[1]
+
+
+def rc_map_tick_all(flat, occ, dt):
+    """ReceptorMap::tick_all: the flattened map after, or the error. One EMA factor for all 19; a receptor at rest
+    with zero occupancy is skipped."""
+    err = validate_dt(dt)
+    if err:
+        return err
+    alpha = rc_ema_alpha(dt)
+    out = []
+    for k in range(len(occ)):
+        s = list(flat[6 * k:6 * k + 6])
+        if occ[k] != 0.0 or not rc_quiescent(s):
+            s = rc_tick_alpha(s, occ[k], dt, alpha)
+        out += s
+    return out
+
+
+def rc_map_json(flat):
+    return "{" + ",".join(f'"{fld}":' + rc_fields_json(RS_FIELDS, flat[6 * k:6 * k + 6])
+                          for k, fld in enumerate(rc_map_fields())) + "}"
+
+
+def rc_map_value(flat):
+    return ("struct", "ReceptorMap", [(fld, rc_state_value(flat[6 * k:6 * k + 6]))
+                                      for k, fld in enumerate(rc_map_fields())])
+
+
+def serde_rc_map(v):
+    """serde's derive on a ReceptorMap node: the flattened map, or raises ValueError. The ten fields with
+    `#[serde(default = "…")]` take their default when absent (by name) or past a short sequence."""
+    names = rc_map_fields()
+    serde = rc_map_serde_defaults()
+    d = rc_map_default_flat()
+    out = []
+    if isinstance(v, tuple) and v[0] == "OBJ":
+        got = {}
+        for k, val in v[1]:
+            if not utf8_ok(k):
+                raise ValueError("key not UTF-8")
+            if k in names:
+                if k in got:
+                    raise ValueError(f"duplicate field {k}")
+                got[k] = val
+        for k, fld in enumerate(names):
+            if fld in got:
+                out += serde_struct(got[fld], RS_FIELDS)
+            elif fld in serde:
+                out += d[6 * k:6 * k + 6]
+            else:
+                raise ValueError(f"missing field {fld}")
+        return out
+    if isinstance(v, list):
+        if len(v) > len(names):
+            raise ValueError("trailing elements")
+        for k, fld in enumerate(names):
+            if k < len(v):
+                out += serde_struct(v[k], RS_FIELDS)
+            elif fld in serde:
+                out += d[6 * k:6 * k + 6]
+            else:
+                raise ValueError("short sequence")
+        return out
+    raise ValueError("not a struct")
+
+
+def receptor_map_rows(m, rng):
+    """ReceptorMap (M2a part 3): the Default, get / get_mut, is_quiescent, tick_all (class C) and trajectories
+    (class T), the documents and the Debug text."""
+    vs = rc_subtypes()
+    nv = len(vs)
+    dflt = rc_map_default_flat()
+    m.row("receptor::ReceptorMap::default", "A", [], [f(x) for x in dflt])
+
+    def seeded():
+        flat = list(dflt)
+        for k in range(nv):
+            if rng.unit() < 0.7:
+                flat[6 * k] = rng.uniform(0.3, 1.5)
+                flat[6 * k + 2] = rng.uniform(-1.0, 1.0)
+        return flat
+
+    maps = [dflt] + [seeded() for _ in range(5)]
+    sm = maps[1]
+    for k, v in enumerate(vs):
+        for fn in ("get", "get_mut"):
+            m.row(f"receptor::ReceptorMap::{fn}", "A", [f(x) for x in sm] + [g.e("ReceptorSubtype", v), i(k)],
+                  [f(x) for x in sm[6 * k:6 * k + 6]])
+    m.row("receptor::ReceptorMap::is_quiescent", "A", [f(x) for x in dflt], [g.b(True)])
+    for k in range(nv):
+        b = dflt[6 * k]
+        for at, x in ((2, 1e-300), (2, -0.0), (2, NAN), (0, next_down(b)), (0, next_up(b)), (1, 0.5)):
+            flat = list(dflt)
+            flat[6 * k + at] = x
+            m.row("receptor::ReceptorMap::is_quiescent", "A", [f(y) for y in flat],
+                  [g.b(all(rc_quiescent(flat[6 * j:6 * j + 6]) for j in range(nv)))])
+    bench_occ = [0.0] * nv
+    for name, x in (("D1", 0.4), ("D2", -0.3), ("GabaA", 0.6), ("Ht2a", 0.2), ("MuOpioid", 0.5)):
+        bench_occ[vs.index(name)] = x
+    test_occ = [0.0] * nv
+    test_occ[vs.index("GabaA")] = 0.8
+    edge_occ = [-0.0, NAN, 1.5, -2.0, 1e-300] + [0.0] * (nv - 5)
+    occs = [[0.0] * nv, bench_occ, test_occ, edge_occ, [rng.uniform(-1.0, 1.0) for _ in range(nv)],
+            [rng.unit() if rng.unit() < 0.3 else 0.0 for _ in range(nv)]]
+    dts = [0.0, -0.0, 0.016, 1.0, 60.0, 3600.0, 86400.0, 604800.0, -1.0, NAN, INF]
+    for flat in maps:
+        for occ in occs:
+            for dt in dts:
+                out = rc_map_tick_all(flat, occ, dt)
+                m.row("receptor::ReceptorMap::tick_all", "C", [f(x) for x in flat + occ] + [f(dt)],
+                      [g.err(out)] if isinstance(out, str) else [f(x) for x in out])
+    # Trajectories (class T): receptor.rs's test_receptor_map_tick_all at 1 min steps, the bench's occupancies at
+    # its 1 s step, and a perturbed map recovering at zero occupancy.
+    for flat, occ, dt, n in ((dflt, test_occ, 60.0, 1440), (dflt, bench_occ, 1.0, 3600),
+                             (maps[2], [0.0] * nv, 600.0, 432)):
+        cur = flat
+        for _ in range(n):
+            cur = rc_map_tick_all(cur, occ, dt)
+        m.row("receptor::ReceptorMap::tick_all_n", "T", [f(x) for x in flat + occ] + [f(dt), i(n)],
+              [f(x) for x in cur])
+    for flat in maps[:3]:
+        m.row("receptor::ReceptorMap::to_json", "A", [f(x) for x in flat], [g.s(rc_map_json(flat))])
+        val = rc_map_value(flat)
+        m.row("receptor::ReceptorMap::debug", "A", [f(x) for x in flat],
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    for doc in rc_map_docs(maps):
+        out = rc_try(serde_rc_map, doc)
+        m.row("receptor::ReceptorMap::from_json", "A", [g.sb(doc)],
+              [g.err("Deserialize")] if out is None else [f(x) for x in out])
+
+
+def rc_map_docs(maps):
+    """ReceptorMap documents: 2.0's own, a 1.x save without the ten later receptors and in f32 text, sequence forms
+    of 8 to 20 entries, and serde's refusals."""
+    docs = [rc_map_json(flat).encode() for flat in maps[:2]]
+    obj = json.loads(docs[0])
+    serde = rc_map_serde_defaults()
+
+    def dump(x):
+        return json.dumps(x, separators=(",", ":")).encode()
+
+    one_x = {k: x for k, x in obj.items() if k not in serde}
+    one_x["d2"] = {"availability": 0.87654322, "baseline": 1.0, "occupancy_ema": 0.016666668,
+                   "tau_turnover": 1209600.0, "k_des": 0.0000015, "k_up": 0.0000008}
+    docs.append(dump(one_x))
+    for drop in (["h1"], ["cb1"], ["ht1a"], ["gaba_b"], ["cb1", "ox2", "nicotinic_a7"]):
+        docs.append(dump({k: x for k, x in obj.items() if k not in drop}))
+    seq = [list(x.values()) for x in obj.values()]
+    for n in (8, 9, 10, 18, 19, 20):
+        docs.append(dump((seq + [seq[0]])[:n]))
+    docs.append(dump([obj[k] for k in list(obj)[:12]]))
+    bad = dict(obj)
+    bad["nmda"] = None
+    docs.append(dump(bad))
+    bad2 = dict(obj)
+    bad2["d1"] = {k: x for k, x in obj["d1"].items() if k != "k_up"}
+    docs.append(dump(bad2))
+    bad3 = dict(obj)
+    bad3["beta"] = list(obj["beta"].values())[:5]
+    docs.append(dump(bad3))
+    full = docs[0].decode()
+    docs.append(full.replace('"d1":', '"d1":{"availability":1.0},"d1":', 1).encode())
+    docs.append(full.replace('"ht1a":', '"brain":{"ht1a":[1,2]},"ht1a":', 1).encode())
+    docs += [b"{}", b"[]", b"null", b'"ReceptorMap"']
     return docs
 
 

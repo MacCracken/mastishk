@@ -12,7 +12,7 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 | Benchmark | Rust 1.3.0 | Cyrius | Ratio | Twin since | Notes |
 |---|---:|---:|---:|---|---|
 | `neurotransmitter_tick_all` | 67.07 ns | 938 ns | 14.0× | M2a part 1 | 13 correctly rounded `exp` calls per tick, at ~51 ns each (probe P11), are about 660 ns of it; the clone is a 392-byte struct assignment. Over the plan's revised 3–12× (§3.4) |
-| `receptor_map_tick_occupied` | 64.00 ns | — | | M2a part 3 | One ReceptorState's tick, measured at part 2: 162 ns under agonist (two `exp` calls), 185 ns across its baseline |
+| `receptor_map_tick_occupied` | 64.00 ns | 774 ns | 12.1× | M2a part 3 | Median of three runs (719–786 ns). One shared `exp` for the EMA factor and one per occupied receptor (five), about 300 ns at ~51 ns each; the other 14 take the quiescent fast path. One ReceptorState's tick alone: 162–197 ns under agonist (two `exp` calls). Just over the plan's revised 3–12× |
 | `hpa_tick` | 29.17 ns | — | | M3 | P11's transcription measured ~340 ns |
 | `circuit_tick_4pop_5syn` | 95.22 ns | — | | M4 | |
 | `circuit_tick_32pop_64syn_inplace` | 166.16 ns | — | | M4 | |
@@ -34,7 +34,8 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 - **A bit-identical `exp` cache.** A tick's `exp` arguments repeat from tick to tick at a fixed `dt`, because each
   transmitter's rate is fixed. Memoizing `exp(x)` by x's bits returns the same correctly rounded value at a lookup's
   cost. `neurotransmitter_tick_all` is its first measured candidate: its 13 `exp` calls, about 660 of its 938 ns,
-  take arguments that recur every tick.
+  take arguments that recur every tick. In `receptor_map_tick_occupied` the EMA factor's argument recurs, and each
+  receptor's regime argument recurs once its EMA has settled.
 - **Hand-inlined helpers** where a benchmark shows the call overhead (`_msk_clamp` and friends).
 
 Each is a measured change with its before and after, recorded here, and leaves every golden row bit-identical.

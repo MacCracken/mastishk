@@ -11,7 +11,7 @@
 # event built and emitted (to a hook that drops it), plus MASTISHK_LOG's reader and the text writers. M1 part 3a: one
 # f64's serde_json text, and a TransmitterState document written and read (every M2a codec's floor). Part 3b: an
 # f64's `{:?}`, and a TransmitterState's `{:#?}`. M2a part 1: Rust's `neurotransmitter_tick_all` twin. Part 2: one
-# receptor's tick, steady and across its baseline (no Rust twin: Rust benches the whole map, part 3's twin).
+# receptor's tick, steady and across its baseline. Part 3: Rust's `receptor_map_tick_occupied` twin.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -262,6 +262,28 @@ fn main(): i64 {
     while (i < n) {
         rq = rc;
         var tc, vc = msk_receptor_state_tick(&rq, 0.5, big);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # Rust: bench_pharmacology, `receptor_map_tick_occupied` (benches/benchmarks.rs): the default map ticked in place
+    # at dt = 1 s with five subtypes occupied (D1 0.4, D2 -0.3, GABA-A 0.6, 5-HT2A 0.2, mu-opioid 0.5). The other 14
+    # stay at rest and take the quiescent fast path.
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var occ: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&occ);
+    occ.d1 = 0.4;
+    occ.d2 = -0.3;
+    occ.gaba_a = 0.6;
+    occ.ht2a = 0.2;
+    occ.mu_opioid = 0.5;
+    b = bench_new("receptor_map_tick_occupied (Rust 64.00 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var tm, vm = msk_receptor_map_tick_all(&map, &occ, one);
         i = i + 1;
     }
     bench_batch_stop(b, n);

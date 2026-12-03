@@ -6119,12 +6119,134 @@ var _MSK_RECEPTOR_STATE_FIELDS: i64[8] = {
     0x7265766F6E727574, 0x6B007365645F6B00, 0x70755F
 };
 
-# Rust: receptor::ReceptorOccupancies' fields: 19 names, NUL-separated (`ht1a\0ht2a\0…`), packed 8 bytes a word.
+# Rust: ReceptorOccupancies' and ReceptorMap's fields: 19 names, NUL-separated (`ht1a\0ht2a\0…`), packed 8 bytes a word.
 var _MSK_RECEPTOR_OCCUPANCIES_FIELDS: i64[15] = {
     0x3274680061317468, 0x32640031640061, 0x6100316168706C61, 0x656200326168706C, 0x5F61626167006174,
     0x625F616261670061, 0x5F756D0031626300, 0x6E0064696F69706F, 0x61706D610061646D, 0x32786F0031786F00,
     0x696E006332746800, 0x5F63696E69746F63, 0x63696E0032623461, 0x615F63696E69746F, 0x31680037
 };
+
+# ReceptorMap::default(), from receptor.rs: each receptor is `ReceptorState::new(baseline, tau_turnover,
+# k_des, k_up)` (availability at baseline, no occupancy history), and the ten added in 1.x come through
+# their `#[serde(default = "…")]` functions, which supply the same values to a document that lacks them.
+# D1: every f32 literal is the nearest f64 of its decimal text.
+
+# The fields a ReceptorMap document must hold: the first nine, which have no serde default.
+const _MSK_RECEPTOR_MAP_REQUIRED = 9;
+
+# Rust: ReceptorMap::default().ht1a
+const MSK_RECEPTOR_MAP_DEFAULT_HT1A_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_HT1A_TAU_TURNOVER = 604800.0;
+const MSK_RECEPTOR_MAP_DEFAULT_HT1A_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_HT1A_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().ht2a
+const MSK_RECEPTOR_MAP_DEFAULT_HT2A_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_HT2A_TAU_TURNOVER = 345600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_HT2A_K_DES = 0.000003;
+const MSK_RECEPTOR_MAP_DEFAULT_HT2A_K_UP = 0.0000015;
+
+# Rust: ReceptorMap::default().d1
+const MSK_RECEPTOR_MAP_DEFAULT_D1_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_D1_TAU_TURNOVER = 432000.0;
+const MSK_RECEPTOR_MAP_DEFAULT_D1_K_DES = 0.0000025;
+const MSK_RECEPTOR_MAP_DEFAULT_D1_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().d2
+const MSK_RECEPTOR_MAP_DEFAULT_D2_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_D2_TAU_TURNOVER = 1209600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_D2_K_DES = 0.0000015;
+const MSK_RECEPTOR_MAP_DEFAULT_D2_K_UP = 0.0000008;
+
+# Rust: ReceptorMap::default().alpha1
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_TAU_TURNOVER = 345600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().alpha2
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_TAU_TURNOVER = 172800.0;
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_K_DES = 0.000003;
+const MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_K_UP = 0.000002;
+
+# Rust: ReceptorMap::default().beta
+const MSK_RECEPTOR_MAP_DEFAULT_BETA_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_BETA_TAU_TURNOVER = 345600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_BETA_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_BETA_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().gaba_a
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_A_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_A_TAU_TURNOVER = 518400.0;
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_A_K_DES = 0.000003;
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_A_K_UP = 0.0000015;
+
+# Rust: ReceptorMap::default().gaba_b
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_B_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_B_TAU_TURNOVER = 432000.0;
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_B_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_GABA_B_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().cb1, through default_cb1()
+const MSK_RECEPTOR_MAP_DEFAULT_CB1_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_CB1_TAU_TURNOVER = 432000.0;
+const MSK_RECEPTOR_MAP_DEFAULT_CB1_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_CB1_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().mu_opioid, through default_mu_opioid()
+const MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_TAU_TURNOVER = 432000.0;
+const MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_K_DES = 0.000003;
+const MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().nmda, through default_nmda()
+const MSK_RECEPTOR_MAP_DEFAULT_NMDA_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_NMDA_TAU_TURNOVER = 432000.0;
+const MSK_RECEPTOR_MAP_DEFAULT_NMDA_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_NMDA_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().ampa, through default_ampa()
+const MSK_RECEPTOR_MAP_DEFAULT_AMPA_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_AMPA_TAU_TURNOVER = 172800.0;
+const MSK_RECEPTOR_MAP_DEFAULT_AMPA_K_DES = 0.000003;
+const MSK_RECEPTOR_MAP_DEFAULT_AMPA_K_UP = 0.000002;
+
+# Rust: ReceptorMap::default().ox1, through default_ox1()
+const MSK_RECEPTOR_MAP_DEFAULT_OX1_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_OX1_TAU_TURNOVER = 345600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_OX1_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_OX1_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().ox2, through default_ox2()
+const MSK_RECEPTOR_MAP_DEFAULT_OX2_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_OX2_TAU_TURNOVER = 345600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_OX2_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_OX2_K_UP = 0.000001;
+
+# Rust: ReceptorMap::default().ht2c, through default_ht2c()
+const MSK_RECEPTOR_MAP_DEFAULT_HT2C_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_HT2C_TAU_TURNOVER = 864000.0;
+const MSK_RECEPTOR_MAP_DEFAULT_HT2C_K_DES = 0.0000015;
+const MSK_RECEPTOR_MAP_DEFAULT_HT2C_K_UP = 0.0000008;
+
+# Rust: ReceptorMap::default().nicotinic_a4b2, through default_nic_a4b2()
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_TAU_TURNOVER = 172800.0;
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_K_DES = 0.000004;
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_K_UP = 0.000002;
+
+# Rust: ReceptorMap::default().nicotinic_a7, through default_nic_a7()
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_TAU_TURNOVER = 172800.0;
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_K_DES = 0.000003;
+const MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_K_UP = 0.000002;
+
+# Rust: ReceptorMap::default().h1, through default_h1()
+const MSK_RECEPTOR_MAP_DEFAULT_H1_BASELINE = 1.0;
+const MSK_RECEPTOR_MAP_DEFAULT_H1_TAU_TURNOVER = 345600.0;
+const MSK_RECEPTOR_MAP_DEFAULT_H1_K_DES = 0.000002;
+const MSK_RECEPTOR_MAP_DEFAULT_H1_K_UP = 0.000001;
 
 # --- receptor.cyr ---
 
@@ -6443,6 +6565,156 @@ fn _msk_receptor_occupancies_net_of(out: *MskReceptorOccupancies, agonist: *MskR
     return 0;
 }
 
+# ── ReceptorMap ──
+
+# The complete set of receptor states for a brain: one ReceptorState per subtype, in ReceptorSubtype's order, so a
+# subtype's value indexes it. Each has its own turnover: 5-HT1A ~7 days, 5-HT2A ~4, D1 ~5, D2 ~14 (antipsychotic
+# upregulation risk), alpha-2 ~2, GABA-A ~6 (rapid benzodiazepine tolerance), 5-HT2C ~10 (rate-limiting for the SSRI
+# lag), the nicotinic receptors ~2. Mirrors `ReceptorMap`; a copy is a struct assignment (it owns no buffer).
+struct MskReceptorMap {
+    ht1a: MskReceptorState;
+    ht2a: MskReceptorState;
+    d1: MskReceptorState;
+    d2: MskReceptorState;
+    alpha1: MskReceptorState;
+    alpha2: MskReceptorState;
+    beta: MskReceptorState;
+    gaba_a: MskReceptorState;
+    gaba_b: MskReceptorState;
+    cb1: MskReceptorState;
+    mu_opioid: MskReceptorState;
+    nmda: MskReceptorState;
+    ampa: MskReceptorState;
+    ox1: MskReceptorState;
+    ox2: MskReceptorState;
+    ht2c: MskReceptorState;
+    nicotinic_a4b2: MskReceptorState;
+    nicotinic_a7: MskReceptorState;
+    h1: MskReceptorState;
+}
+
+#assert sizeof(MskReceptorMap) == sizeof(MskReceptorState) * MSK_RECEPTOR_SUBTYPE_COUNT, "MskReceptorMap: a state each";
+
+# Fills *out with Rust's ReceptorMap::default() (src/receptor_data.cyr): every receptor at baseline 1.0 with no
+# occupancy history, at its own turnover time and rate constants. The last ten are the values their serde default
+# functions give a document that lacks them.
+fn msk_receptor_map_default(out: *MskReceptorMap) {
+    var w = out;
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_HT1A,
+        MSK_RECEPTOR_MAP_DEFAULT_HT1A_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_HT1A_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_HT1A_K_DES, MSK_RECEPTOR_MAP_DEFAULT_HT1A_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_HT2A,
+        MSK_RECEPTOR_MAP_DEFAULT_HT2A_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_HT2A_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_HT2A_K_DES, MSK_RECEPTOR_MAP_DEFAULT_HT2A_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_D1,
+        MSK_RECEPTOR_MAP_DEFAULT_D1_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_D1_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_D1_K_DES, MSK_RECEPTOR_MAP_DEFAULT_D1_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_D2,
+        MSK_RECEPTOR_MAP_DEFAULT_D2_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_D2_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_D2_K_DES, MSK_RECEPTOR_MAP_DEFAULT_D2_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_ALPHA1,
+        MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_K_DES, MSK_RECEPTOR_MAP_DEFAULT_ALPHA1_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_ALPHA2,
+        MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_K_DES, MSK_RECEPTOR_MAP_DEFAULT_ALPHA2_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_BETA,
+        MSK_RECEPTOR_MAP_DEFAULT_BETA_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_BETA_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_BETA_K_DES, MSK_RECEPTOR_MAP_DEFAULT_BETA_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_GABA_A,
+        MSK_RECEPTOR_MAP_DEFAULT_GABA_A_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_GABA_A_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_GABA_A_K_DES, MSK_RECEPTOR_MAP_DEFAULT_GABA_A_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_GABA_B,
+        MSK_RECEPTOR_MAP_DEFAULT_GABA_B_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_GABA_B_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_GABA_B_K_DES, MSK_RECEPTOR_MAP_DEFAULT_GABA_B_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_CB1,
+        MSK_RECEPTOR_MAP_DEFAULT_CB1_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_CB1_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_CB1_K_DES, MSK_RECEPTOR_MAP_DEFAULT_CB1_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_MU_OPIOID,
+        MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_K_DES, MSK_RECEPTOR_MAP_DEFAULT_MU_OPIOID_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_NMDA,
+        MSK_RECEPTOR_MAP_DEFAULT_NMDA_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_NMDA_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_NMDA_K_DES, MSK_RECEPTOR_MAP_DEFAULT_NMDA_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_AMPA,
+        MSK_RECEPTOR_MAP_DEFAULT_AMPA_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_AMPA_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_AMPA_K_DES, MSK_RECEPTOR_MAP_DEFAULT_AMPA_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_OX1,
+        MSK_RECEPTOR_MAP_DEFAULT_OX1_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_OX1_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_OX1_K_DES, MSK_RECEPTOR_MAP_DEFAULT_OX1_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_OX2,
+        MSK_RECEPTOR_MAP_DEFAULT_OX2_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_OX2_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_OX2_K_DES, MSK_RECEPTOR_MAP_DEFAULT_OX2_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_HT2C,
+        MSK_RECEPTOR_MAP_DEFAULT_HT2C_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_HT2C_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_HT2C_K_DES, MSK_RECEPTOR_MAP_DEFAULT_HT2C_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_NICOTINIC_A4B2,
+        MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_K_DES, MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A4B2_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_NICOTINIC_A7,
+        MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_K_DES, MSK_RECEPTOR_MAP_DEFAULT_NICOTINIC_A7_K_UP);
+    msk_receptor_state_new(w + 48 * MSK_RECEPTOR_SUBTYPE_H1,
+        MSK_RECEPTOR_MAP_DEFAULT_H1_BASELINE, MSK_RECEPTOR_MAP_DEFAULT_H1_TAU_TURNOVER,
+        MSK_RECEPTOR_MAP_DEFAULT_H1_K_DES, MSK_RECEPTOR_MAP_DEFAULT_H1_K_UP);
+    return 0;
+}
+
+# The receptor state for `subtype`, a pointer into the map, or 0 for a value that is no ReceptorSubtype. Mirrors
+# `ReceptorMap::get`.
+#must_use
+#pure
+fn msk_receptor_map_get(p: *MskReceptorMap, subtype): *MskReceptorState {
+    if (subtype < 0 || subtype >= MSK_RECEPTOR_SUBTYPE_COUNT) { return 0; }
+    var w = p;
+    return w + sizeof(MskReceptorState) * subtype;
+}
+
+# The receptor state for `subtype`, to change in place: msk_receptor_map_get's pointer (Cyrius has one pointer kind).
+# Mirrors `ReceptorMap::get_mut`.
+#must_use
+#pure
+fn msk_receptor_map_get_mut(p: *MskReceptorMap, subtype): *MskReceptorState {
+    return msk_receptor_map_get(p, subtype);
+}
+
+# 1 when every receptor is at rest (no occupancy history, availability exactly at baseline), so a tick with zero
+# occupancy would change nothing; else 0. Mirrors `ReceptorMap::is_quiescent`.
+#must_use
+#pure
+fn msk_receptor_map_is_quiescent(p: *MskReceptorMap): i64 {
+    var w = p;
+    var k = 0;
+    while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+        if (_msk_receptor_state_is_quiescent(w + sizeof(MskReceptorState) * k) == 0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Ticks every receptor over dt seconds at its net occupancy in −1.0..=1.0 (negative is net antagonism; see
+# msk_receptor_state_tick), in declaration order, with one EMA factor shared by all 19 (they have the same EMA time
+# constant). A receptor at rest with zero occupancy is skipped: its tick would change nothing. Ok(0), or the dt
+# refusal with the map unchanged. Mirrors `ReceptorMap::tick_all`.
+#must_use
+fn msk_receptor_map_tick_all(p: *MskReceptorMap, occupancies: *MskReceptorOccupancies, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var alpha: f64 = _msk_occupancy_ema_alpha(dt);
+    var w = p;
+    var o = occupancies;
+    var k = 0;
+    while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+        var occ: f64 = load64(o + 8 * k);
+        var r = w + sizeof(MskReceptorState) * k;
+        if (occ != 0.0 || _msk_receptor_state_is_quiescent(r) == 0) {
+            _msk_receptor_state_tick_with_ema_alpha(r, occ, dt, alpha);
+        }
+        k = k + 1;
+    }
+    return Ok(0);
+}
+
 # ── serde (D6, ADR 004) ──
 
 # Appends transporter `k` as serde_json writes a TransporterType (`"Sert"`), on allocator `a`: Ok(0), or
@@ -6577,6 +6849,95 @@ fn msk_receptor_occupancies_from_json(buf, n, out: *MskReceptorOccupancies): Res
     return msk_receptor_occupancies_from_json_a(default_alloc(), buf, n, out);
 }
 
+# Appends the map at `p` as serde_json writes it, its nineteen states in declaration order: 0, or -1.
+fn _msk_rcm_write(a, sb, p): i64 {
+    var e = _msk_jw_byte(a, sb, 123);
+    var w = p;
+    var name = &_MSK_RECEPTOR_OCCUPANCIES_FIELDS;
+    var k = 0;
+    while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_jw_key(a, sb, name, first);
+        e = e | _msk_jw_f64_fields(a, sb, w + sizeof(MskReceptorState) * k, 6, &_MSK_RECEPTOR_STATE_FIELDS);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends ReceptorMap `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_map_to_json_a(a, sb, p: *MskReceptorMap): Result {
+    if (_msk_rcm_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_receptor_map_to_json_a on the default allocator.
+#must_use
+fn msk_receptor_map_to_json(sb, p: *MskReceptorMap): Result {
+    return msk_receptor_map_to_json_a(default_alloc(), sb, p);
+}
+
+# The ReceptorMap at node `v` by serde's derive rules into the 912 bytes at `w`: 1, or 0 for a refusal. An object
+# reads by name; an array is serde's sequence form, 9 to 19 entries. The last ten fields (cb1 to h1) carry
+# `#[serde(default = "…")]`: absent, or past a short sequence, each takes its default, as a 1.x document lacking them
+# gets. Any of the first _MSK_RECEPTOR_MAP_REQUIRED missing refuses the document.
+#must_use
+fn _msk_rcm_from_node(v, w): i64 {
+    if (v == 0) { return 0; }
+    msk_receptor_map_default(w);
+    var tag = bayan_json_v_tag(v);
+    var k = 0;
+    if (tag == JTAG_OBJ) {
+        if (_msk_jr_form(v, MSK_RECEPTOR_SUBTYPE_COUNT) != 1) { return 0; }
+        var name = &_MSK_RECEPTOR_OCCUPANCIES_FIELDS;
+        while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+            var fv = bayan_json_v_obj_get_by_cstr(v, name);
+            if (fv == 0) {
+                if (k < _MSK_RECEPTOR_MAP_REQUIRED) { return 0; }
+            } elif (_msk_jr_f64_fields(fv, w + sizeof(MskReceptorState) * k, 6, &_MSK_RECEPTOR_STATE_FIELDS) == 0) {
+                return 0;
+            }
+            name = name + strlen(name) + 1;
+            k = k + 1;
+        }
+        return 1;
+    }
+    if (tag == JTAG_ARR) {
+        var len = bayan_json_v_arr_len(v);
+        if (len < _MSK_RECEPTOR_MAP_REQUIRED || len > MSK_RECEPTOR_SUBTYPE_COUNT) { return 0; }
+        while (k < len) {
+            var ev = bayan_json_v_arr_get(v, k);
+            if (_msk_jr_f64_fields(ev, w + sizeof(MskReceptorState) * k, 6, &_MSK_RECEPTOR_STATE_FIELDS) == 0) {
+                return 0;
+            }
+            k = k + 1;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+# Reads a ReceptorMap from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
+# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_receptor_map_from_json_a(a, buf, n, out: *MskReceptorMap): Result {
+    var w[912];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_rcm_from_node(v, &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorMap", 11));
+    }
+    memcpy(out, &w, sizeof(MskReceptorMap));
+    return Ok(0);
+}
+
+# msk_receptor_map_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_receptor_map_from_json(buf, n, out: *MskReceptorMap): Result {
+    return msk_receptor_map_from_json_a(default_alloc(), buf, n, out);
+}
+
 # ── Debug (D11, ADR 004) ──
 
 # Appends transporter `k` as the derive writes it, its variant name in both forms (`Sert`), on allocator `a`: Ok(0),
@@ -6615,5 +6976,31 @@ fn msk_receptor_occupancies_debug(a, sb, alt, p: *MskReceptorOccupancies): Resul
     var e = _msk_dbg_f64_fields(a, sb, alt, 0, "ReceptorOccupancies", p, MSK_RECEPTOR_SUBTYPE_COUNT,
         &_MSK_RECEPTOR_OCCUPANCIES_FIELDS);
     if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends ReceptorMap `p` at `depth` as the derive writes it: 0, or -1.
+fn _msk_receptor_map_dbg(a, sb, alt, depth, p): i64 {
+    var e = _msk_dbg_text(a, sb, "ReceptorMap");
+    var w = p;
+    var name = &_MSK_RECEPTOR_OCCUPANCIES_FIELDS;
+    var k = 0;
+    while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_field(a, sb, alt, depth, name, first);
+        e = e | _msk_receptor_state_dbg(a, sb, alt, depth + 1, w + sizeof(MskReceptorState) * k);
+        e = e | _msk_dbg_next(a, sb, alt);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, MSK_RECEPTOR_SUBTYPE_COUNT);
+}
+
+# Appends ReceptorMap `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_map_debug(a, sb, alt, p: *MskReceptorMap): Result {
+    if (_msk_receptor_map_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }

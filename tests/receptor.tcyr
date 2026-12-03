@@ -1,10 +1,9 @@
-# mastishk — src/receptor.cyr: Rust 1.3.0's receptor tests, ported (M2a part 2)
+# mastishk — src/receptor.cyr: Rust 1.3.0's receptor tests, ported (M2a parts 2 and 3)
 # Stdlib auto-included via cyrius.cyml
 #
-# The 14 of receptor.rs's 19 tests that need no ReceptorMap (part 3 ports the other 5), as they are written (D1: on
-# f64; Rust's `f32::EPSILON` tolerance kept as 2^-23). tests/golden/receptor.tsv holds every function's exact values;
-# here also what no row reaches: each enum member's name, a value outside an enum, bit-exact round trips, a refused
-# allocation, and that receptor.rs emits no event.
+# receptor.rs's 19 tests, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23).
+# tests/golden/receptor.tsv holds every function's exact values; here also what no row reaches: each enum member's
+# name, a value outside an enum, bit-exact round trips, a refused allocation, and that receptor.rs emits no event.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -227,6 +226,138 @@ fn net_occupancy() {
     return 0;
 }
 
+# rust src/receptor.rs: test_receptor_map_default_all_available
+fn receptor_map_default_all_available() {
+    test_group("receptor: test_receptor_map_default_all_available");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    assert_eq(near(map.ht1a.availability, 1.0), 1, "ht1a");
+    assert_eq(near(map.d2.availability, 1.0), 1, "d2");
+    assert_eq(near(map.gaba_a.availability, 1.0), 1, "gaba_a");
+    return 0;
+}
+
+# rust src/receptor.rs: test_receptor_map_get
+fn receptor_map_get() {
+    test_group("receptor: test_receptor_map_get");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var r: *MskReceptorState = msk_receptor_map_get(&map, MSK_RECEPTOR_SUBTYPE_HT1A);
+    assert_eq(near(r.availability, 1.0), 1, "get(Ht1a).availability");
+    var g: *MskReceptorState = msk_receptor_map_get(&map, MSK_RECEPTOR_SUBTYPE_GABA_A);
+    assert_eq(near(g.tau_turnover, 518400.0), 1, "get(GabaA).tau_turnover");
+    return 0;
+}
+
+# rust src/receptor.rs: test_receptor_map_tick_all
+fn receptor_map_tick_all() {
+    test_group("receptor: test_receptor_map_tick_all");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var occ: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&occ);
+    occ.gaba_a = 0.8;
+    var ok = 1;
+    var k = 0;
+    while (k < 86400) {
+        var t, v = msk_receptor_map_tick_all(&map, &occ, 1.0);
+        if (is_err_result(t) == 1) { ok = 0; }
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "every tick is Ok");
+    assert(map.gaba_a.availability < 1.0, "GABA-A desensitizes under a day of occupancy");
+    var d: f64 = f64_abs(map.ht1a.availability - 1.0);
+    assert(d < 0.01, "an unoccupied receptor stays near baseline");
+    return 0;
+}
+
+# rust src/receptor.rs: test_quiescent_map_is_untouched
+fn quiescent_map_is_untouched() {
+    test_group("receptor: test_quiescent_map_is_untouched");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var occ: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&occ);
+    var t, v = msk_receptor_map_tick_all(&map, &occ, 60.0);
+    assert_eq(is_err_result(t), 0, "tick_all is Ok");
+    assert_eq(near(map.d2.availability, 1.0), 1, "d2 availability untouched");
+    var e: f64 = f64_abs(map.d2.occupancy_ema);
+    assert(e < _MSK_GUARD_EPSILON, "and no occupancy history");
+    assert_eq(msk_receptor_map_is_quiescent(&map), 1, "the map is still at rest");
+    return 0;
+}
+
+# rust src/receptor.rs: test_serde_roundtrip
+fn receptor_map_serde_roundtrip() {
+    test_group("receptor: test_serde_roundtrip");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var sb = str_builder_new();
+    var t, v = msk_receptor_map_to_json(sb, &map);
+    var back: MskReceptorMap;
+    var t2, v2 = msk_receptor_map_from_json(load64(sb), load64(sb + 8), &back);
+    assert_eq(is_err_result(t2), 0, "the default map reads back");
+    assert_eq(near(back.ht1a.availability, map.ht1a.availability), 1, "ht1a's availability");
+    return 0;
+}
+
+# The map's port-side edges: a value outside the enum, a refused dt, the map round trip after ticks bit for bit, and
+# a 1.x document without the ten later receptors.
+fn receptor_map_edges() {
+    test_group("receptor: ReceptorMap's edges");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    assert_eq(msk_receptor_map_get(&map, MSK_RECEPTOR_SUBTYPE_COUNT), 0, "get(19) is 0");
+    assert_eq(msk_receptor_map_get_mut(&map, 0 - 1), 0, "get_mut(-1) is 0");
+    var mw = &map;
+    var h1: *MskReceptorState = msk_receptor_map_get_mut(&map, MSK_RECEPTOR_SUBTYPE_H1);
+    assert_eq(h1, mw + 48 * 18, "get_mut(H1) is the last state");
+    h1.availability = 0.5;
+    assert_eq(near(map.h1.availability, 0.5), 1, "a change through get_mut is the map's");
+    assert_eq(msk_receptor_map_is_quiescent(&map), 0, "and the map is no longer at rest");
+    var occ: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&occ);
+    occ.d2 = -0.3;
+    var before: MskReceptorMap;
+    before = map;
+    var nan: f64 = 0.0 / 0.0;
+    var t, v = msk_receptor_map_tick_all(&map, &occ, nan);
+    assert_eq(v, MSK_ERR_NON_FINITE_TIME_DELTA, "tick_all(NaN) is NonFiniteTimeDelta");
+    assert_eq(same_words(&map, &before, 114), 1, "with the map unchanged");
+    var k = 0;
+    while (k < 100) {
+        var t1, v1 = msk_receptor_map_tick_all(&map, &occ, 3600.0);
+        k = k + 1;
+    }
+    var sb = str_builder_new();
+    var t2, v2 = msk_receptor_map_to_json(sb, &map);
+    var back: MskReceptorMap;
+    var t3, v3 = msk_receptor_map_from_json(load64(sb), load64(sb + 8), &back);
+    assert_eq(same_words(&map, &back, 114), 1, "a ticked map reads back bit for bit");
+    # The first nine receptors only, as a 1.x save holds them: the other ten take their defaults.
+    var doc = str_builder_new();
+    var name = &_MSK_RECEPTOR_OCCUPANCIES_FIELDS;
+    str_builder_putc(doc, 123);
+    k = 0;
+    while (k < _MSK_RECEPTOR_MAP_REQUIRED) {
+        var e = _msk_jw_key(default_alloc(), doc, name, k == 0);
+        e = _msk_jw_f64_fields(default_alloc(), doc, mw + 48 * k, 6, &_MSK_RECEPTOR_STATE_FIELDS);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    str_builder_putc(doc, 125);
+    var old: MskReceptorMap;
+    var t4, v4 = msk_receptor_map_from_json(load64(doc), load64(doc + 8), &old);
+    assert_eq(is_err_result(t4), 0, "nine receptors read");
+    var dm: MskReceptorMap;
+    msk_receptor_map_default(&dm);
+    var ow = &old;
+    var dw = &dm;
+    assert_eq(same_words(ow, mw, 48), 1, "the nine as written");
+    assert_eq(same_words(ow + 48 * 9, dw + 48 * 9, 60), 1, "the ten at their defaults");
+    return 0;
+}
+
 # 1 if C string `got` is the C string `want`.
 fn is(got, want) {
     var n = strlen(want);
@@ -426,6 +557,13 @@ fn refused_growth() {
     var t7, v7 = msk_receptor_subtype_to_json_a(a, sb, MSK_RECEPTOR_SUBTYPE_D1);
     assert_eq(v7, MSK_ERR_OUT_OF_MEMORY, "\"D1\" after it needs 10");
     assert_eq(load64(sb + 8), 6, "never past the buffer");
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var t8, v8 = msk_receptor_map_to_json_a(a, sb, &map);
+    assert_eq(v8, MSK_ERR_OUT_OF_MEMORY, "ReceptorMap to_json");
+    var t9, v9 = msk_receptor_map_debug(a, sb, 1, &map);
+    assert_eq(v9, MSK_ERR_OUT_OF_MEMORY, "ReceptorMap debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "still never past the buffer");
     return 0;
 }
 
@@ -449,6 +587,9 @@ fn no_events() {
     var o: MskReceptorOccupancies;
     msk_receptor_occupancies_default(&o);
     msk_receptor_occupancies_add(&o, MSK_RECEPTOR_SUBTYPE_D2, 0.5);
+    var map: MskReceptorMap;
+    msk_receptor_map_default(&map);
+    var t2, v2 = msk_receptor_map_tick_all(&map, &o, 60.0);
     assert_eq(_ev_count, 0, "none at TRACE");
     _msk_log_apply(LOG_INFO);
     sakshi_clear_emit_hook();
@@ -472,6 +613,12 @@ fn main() {
     degenerate_time_constants_are_finite();
     occupancies_add_floor_at_zero();
     net_occupancy();
+    receptor_map_default_all_available();
+    receptor_map_get();
+    receptor_map_tick_all();
+    quiescent_map_is_untouched();
+    receptor_map_serde_roundtrip();
+    receptor_map_edges();
     enum_names();
     outside_the_enums();
     quiescent();

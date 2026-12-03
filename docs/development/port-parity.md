@@ -510,3 +510,28 @@ every row).
 - **Benches:** one receptor's tick under agonist, 162 ns (one `exp` for the EMA, one for its regime); across its
   baseline, 185 ns. No Rust twin: Rust benches the map, part 3's `receptor_map_tick_occupied`.
 - **Gates:** `scripts/gates.sh` exits 0 in 233 s: 45,833 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free. The first run caught `dist/mastishk.cyr` stale (receptor joined `[lib]`); `cyrius distlib --all` regenerated it.
+
+### 4.7 receptor, part 3: ReceptorMap (M2a part 3, 2026-12-02)
+
+- **Rows:** 583 more, all ok (receptor has 7,633):
+  - the Default (114 values), `get` and `get_mut` on a seeded map for every subtype, and `is_quiescent` on the
+    default map and with each receptor perturbed six ways (an EMA of 1e-300, −0.0 and NaN, availability one ulp
+    either side of baseline, another baseline);
+  - `tick_all` over 6 maps (the default and five seeded) × 6 occupancy sets (none; the bench's; receptor.rs's test's;
+    −0.0, NaN, 1.5, −2 and 1e-300; random signed; sparse) × 11 time steps, refusals included, class C;
+  - three trajectories (class T): receptor.rs's `test_receptor_map_tick_all` at 1 min steps for a day, the bench's
+    occupancies for 3,600 one-second steps, and a seeded map recovering at zero occupancy for 3 days at 10 min;
+  - the documents (a 1.x save without the ten later receptors and in f32 text; a missing required field; sequences
+    of 8 to 20; a null or short state; a repeated field; an unknown nested member) and the Debug text in both forms.
+- **The Default is read from the source,** each of the ten serde default functions checked to be the function the
+  `Default` literal calls for that field, and the defaulted fields checked to be the last ten
+  (`_MSK_RECEPTOR_MAP_REQUIRED` = 9 is generated).
+- **Tests:** `tests/receptor.tcyr` has 110 assertions with receptor.rs's other five tests (one runs 86,400 map ticks)
+  and the map's edges: `get` outside the enum, a change through `get_mut`, a refused dt leaving the map untouched, a
+  ticked map's bit-exact round trip and a nine-receptor 1.x document. Surface parity: 51 of 51; the ledger: all 33
+  of M2a's due tests ported.
+- **Fuzz:** 352 of 50,000 inputs read as a ReceptorMap, every value finite.
+- **Benchmark:** `receptor_map_tick_occupied`, 774 ns against Rust's 64.00 ns (12.1×; median of three runs, 719–786
+  ns). Five receptors tick (one `exp` each) and share one `exp` for the EMA factor; the other 14 take the quiescent
+  fast path.
+- **Gates:** `scripts/gates.sh` exits 0 in 316 s: 46,416 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (67 of 68). The first run failed lint and audit on one 121-column comment line in the fuzz harness, rewrapped.
