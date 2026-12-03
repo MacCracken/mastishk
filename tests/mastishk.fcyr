@@ -8,7 +8,7 @@
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
-# and HpaState. Each type's codec joins with its module, set_inputs with its.
+# and HpaState; part 2, CircadianState. Each type's codec joins with its module, set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -29,6 +29,8 @@ include "src/pharmacology_data.cyr"
 include "src/pharmacology.cyr"
 include "src/hpa_data.cyr"
 include "src/hpa.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -50,6 +52,7 @@ var _fz_drugs = 0;
 var _fz_states = 0;
 var _fz_profile_doc = 0;
 var _fz_hpa = 0;
+var _fz_circadian = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -295,13 +298,23 @@ fn fuzz_receptor(v) {
     return 0;
 }
 
-# The hpa readers on one parsed input: an accepted HpaKinetics or HpaState holds finite f64s only.
+# The hpa and chronobiology readers on one parsed input: an accepted HpaKinetics, HpaState or CircadianState holds
+# finite f64s only.
 fn fuzz_hpa(v) {
     var w[136];
     var n = 0;
     if (_msk_hpa_kinetics_from_node(v, &w) == 1) { n = 10; }
     if (_msk_hpa_state_from_node(v, &w) == 1) { n = 17; }
     if (n > 0) { _fz_hpa = _fz_hpa + 1; }
+    var cw[56];
+    if (_msk_circadian_state_from_node(v, &cw) == 1) {
+        _fz_circadian = _fz_circadian + 1;
+        var c = 0;
+        while (c < 7) {
+            if (fz_finite(load64(&cw + 8 * c)) == 0) { _fz_bad = _fz_bad + 1; }
+            c = c + 1;
+        }
+    }
     var j = 0;
     while (j < n) {
         if (fz_finite(load64(&w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
@@ -316,7 +329,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 37);
+    var seeds = alloc(8 * 38);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -406,6 +419,12 @@ fn main() {
     str_builder_putc(hsb, 0);
     store64(seeds + 280, load64(hsb));
     store64(seeds + 288, "[0.1,0.1,0.2,0.2,0.0,0.5,0.0,[900.0,900.0,600.0]]");
+    var cst: MskCircadianState;
+    msk_circadian_state_default(&cst);
+    var csb = str_builder_new();
+    var tcs, vcs = msk_circadian_state_to_json(csb, &cst);
+    str_builder_putc(csb, 0);
+    store64(seeds + 296, load64(csb));
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -417,7 +436,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(37)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(38)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -449,6 +468,8 @@ fn main() {
     fmt_int(_fz_states);
     print(", as an HPA type: ", 18);
     fmt_int(_fz_hpa);
+    print(", as a CircadianState: ", 23);
+    fmt_int(_fz_circadian);
     println(")");
     return 0;
 }

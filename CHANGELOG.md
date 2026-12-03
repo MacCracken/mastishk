@@ -89,6 +89,34 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **chronobiology** (M3 part 2) — `src/chronobiology.cyr`, the port of `chronobiology.rs`:
+  - `MskCircadianState` with `default` (its literal, then the rhythms computed from it), `tick` (the phase wrapped
+    into [0, 24), a negative one included), `signal_wake`, `set_photoperiod`, `serotonin_photoperiod_modifier`,
+    `set_light` and `alertness`;
+  - the private waveforms, transcribed in the source's order:
+    - `wrap_24`, whose far-off fallback is Rust's `rem_euclid` on the exact `fmod`;
+    - `wrapped_offset`, and `smooth_ramp`'s raised cosine on f64 π (`_MSK_PI` in `src/mathx.cyr`, D12);
+    - the melatonin curve and its light factor;
+    - the cortisol curve with the CAR pulse;
+    - the temperature curve;
+  - serde codecs and Debug. A 1.x save without `photoperiod_hours` or `last_wake_phase` reads with the values of their
+    default functions, and the sequence form reads 5 to 7 entries;
+  - the TRACE and three DEBUG events.
+
+  The field names and the Default's literal are generated into `src/chronobiology_data.cyr`.
+- **The chronobiology rows** — 6,281 golden rows, all ok. Classes: C 5,427 at 0 ulp, B 751, A 82, T 21.
+  - **Waveforms:** each over 24 h at 1 min with its edges, and the cortisol curve at 288 wake-relative points of a
+    23:00 wake.
+  - **`wrap_24`:** every range edge and the Rust test's grid.
+  - **Extremes (class T):** the Rust tests' maxima, each over 2,400 hours. These are the plan's references: the CAR
+    at +62.6% 36 min after waking, the temperature nadir at 04:30 and peak at 18:00, and the melatonin peak at 03:00.
+  - **Scenarios (class T):** a day at 1 min tracking each rhythm's extreme, a week, a night in the dark then a wake in
+    bright light, and refused steps.
+- **`tests/chronobiology.tcyr`** (62 assertions) — chronobiology.rs's 16 tests (on the private waveforms, as Rust's
+  are) and tests/integration.rs's CircadianState round trip, the setters' NaN semantics, a 1.x save, refused `dt` with
+  the state untouched, a refused allocation, and the four events' text.
+- **Benchmarks** (no Rust twin): a CircadianState tick at 1 min, 353 ns at 08:00 and 306 ns at 02:00 in the dark; the
+  cortisol curve alone, 173 ns.
 - **hpa** (M3 part 1) — `src/hpa.cyr`, the port of `hpa.rs`:
   - `MskHpaKinetics` with `msk_hpa_kinetics_default`, `scale_load_timescales` (Rust's by-value builder, here in place;
     ADR 002 row 3) and `msk_hpa_kinetics_eq` for its derived PartialEq (ADR 002 row 12);
@@ -110,8 +138,7 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **`tests/hpa.tcyr`** (94 assertions) — hpa.rs's 17 tests and tests/integration.rs's two HPA tests, refused `dt`
   with the state untouched, bit-exact round trips, both sequence forms, a refused allocation, and the two events'
   text.
-- **`hpa_tick`** twin: 612 ns against Rust's 29.17 ns, measured at a load average of ~18. The recorded twins ran
-  1.56–2.35× slow in the same runs, which puts it at about 260–390 ns quiet; it is provisional until re-measured.
+- **`hpa_tick`** twin: 329 ns against Rust's 29.17 ns (11.3×), the median of three quiet runs.
 - **Tooling:** `scripts/surface_parity.py` checks that a public struct's derived PartialEq has its `msk_<t>_eq`.
   `gen.py` reads a struct's serde attributes once for every module, its container's included (`struct_serde`), and
   `_msk_jr_f64_fields_opt` (src/json.cyr) reads a struct of f64 fields whose later ones carry serde's `default`.

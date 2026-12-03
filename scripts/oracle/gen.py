@@ -3797,8 +3797,396 @@ def hpa_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── chronobiology (M3 part 2) ──
+#
+# chronobiology.rs read as text: CircadianState (Default, tick, signal_wake, set_photoperiod,
+# serotonin_photoperiod_modifier, set_light, alertness, the private update_rhythms) and the private waveforms
+# (wrap_24, wrapped_offset, smooth_ramp, the melatonin, light, cortisol and temperature curves), their serde and Debug.
+# In binary64 (D1), `exp` and `cos` correctly rounded (MPFR), π the f64 nearest (D12), in the source's operation order.
+
+CS_FIELDS = ["phase_hours", "melatonin", "cortisol_circadian", "temperature_deviation", "light_exposure",
+             "photoperiod_hours", "last_wake_phase"]
+
+
+def cs_src():
+    return rs.module_src("chronobiology")
+
+
+@functools.lru_cache(maxsize=None)
+def cs_check():
+    """CircadianState's fields and serde attributes as the model and src/chronobiology.cyr are written: the last two
+    `#[serde(default = "…")]`, the rest none; Default ends by calling update_rhythms."""
+    names = rs.struct_names(cs_src(), "CircadianState")
+    if names != CS_FIELDS:
+        raise SystemExit(f"gen: CircadianState's fields changed: {names}")
+    cont, fields = struct_serde("chronobiology", "CircadianState")
+    want = [""] * 5 + ['default = "default_photoperiod",', 'default = "default_wake_phase",']
+    if cont or [a for _, a in fields] != want:
+        raise SystemExit(f"gen: CircadianState's serde attributes changed: {cont} {fields}")
+    body = " ".join(rs.fn_body(rs.block(cs_src(), r"impl Default for CircadianState \{"), "default").split())
+    if not body.endswith("state.update_rhythms(); state }"):
+        raise SystemExit("gen: CircadianState::default no longer ends with update_rhythms")
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def cs_literal():
+    """CircadianState::default()'s struct literal, before update_rhythms: {field: (value, via fn or None)}."""
+    cs_check()
+    out = {}
+    for fld, text in rs.default_fields(cs_src(), "CircadianState", CS_FIELDS):
+        m = re.fullmatch(r"(\w+)\(\)", text)
+        via = None
+        if m:
+            via = m.group(1)
+            text = " ".join(rs.fn_body(cs_src(), via)[1:-1].split())
+        out[fld] = (float(rs.eval_const(text, {})), via)
+    return out
+
+
+def cs_k(name):
+    return module_consts("chronobiology")[name]
+
+
+def cs_wrap_24(x):
+    if 0.0 <= x < 24.0:
+        w = x
+    elif -24.0 <= x < 0.0:
+        w = x + 24.0
+    elif 24.0 <= x < 48.0:
+        w = x - 24.0
+    else:
+        w = rem_euclid(x, 24.0)
+    return w - 24.0 if w >= 24.0 else w
+
+
+def cs_wrapped_offset(hour, anchor, lo):
+    return cs_wrap_24(hour - anchor - lo) + lo
+
+
+_CS_COS = {}
+
+
+def cs_smooth_ramp(x):
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    a = x * math.pi
+    k = bits(a)
+    if k not in _CS_COS:
+        _CS_COS[k] = mpfr_ref.cos(a)
+    return 0.5 * (1.0 - _CS_COS[k])
+
+
+def cs_melatonin_curve(hour):
+    d = cs_wrapped_offset(hour, cs_k("MELATONIN_CURVE_PEAK"), -12.0)
+    if d < 0.0:
+        return cs_smooth_ramp(1.0 + d / cs_k("MELATONIN_CURVE_RISE_HOURS"))
+    return cs_smooth_ramp(1.0 - d / cs_k("MELATONIN_CURVE_FALL_HOURS"))
+
+
+def cs_light_factor(lux):
+    m = rmax(lux, 0.0)
+    l2 = m * m
+    half = cs_k("MELATONIN_LIGHT_FACTOR_HALF_LUX")
+    return 1.0 - cs_k("MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION") * l2 / (l2 + half * half)
+
+
+def cs_cortisol_curve(hour, wake):
+    nadir, waking = cs_k("CORTISOL_CURVE_NADIR"), cs_k("CORTISOL_CURVE_WAKING")
+    d = cs_wrapped_offset(hour, wake, -4.0)
+    if d < 0.0:
+        circadian = cs_smooth_ramp(1.0 + d / cs_k("CORTISOL_CURVE_PRE_WAKE_RISE_HOURS"))
+    else:
+        circadian = cs_smooth_ramp(1.0 - d / cs_k("CORTISOL_CURVE_DAY_DECLINE_HOURS"))
+    x = d / cs_k("CORTISOL_CURVE_CAR_PEAK_HOURS")
+    car = cs_k("CORTISOL_CURVE_CAR_AMPLITUDE") * x * hpa_exp(1.0 - x) if 0.0 <= x < 25.0 else 0.0
+    return rclamp(nadir + (waking - nadir) * circadian + car, 0.0, 1.0)
+
+
+def cs_temperature_curve(hour):
+    rise = cs_k("TEMPERATURE_CURVE_RISE_HOURS")
+    d = cs_wrapped_offset(hour, cs_k("TEMPERATURE_CURVE_NADIR"), 0.0)
+    if d < rise:
+        return cs_smooth_ramp(d / rise) - 0.5
+    return cs_smooth_ramp(1.0 - (d - rise) / (24.0 - rise)) - 0.5
+
+
+def cs_update(s):
+    """update_rhythms on the flattened state."""
+    s = list(s)
+    h = s[0]
+    s[1] = rclamp(cs_melatonin_curve(h) * cs_light_factor(s[4]), 0.0, 1.0)
+    s[2] = cs_cortisol_curve(h, s[6])
+    s[3] = cs_temperature_curve(h)
+    return s
+
+
+@functools.lru_cache(maxsize=None)
+def cs_default():
+    lit = cs_literal()
+    return tuple(cs_update([lit[n][0] for n in CS_FIELDS]))
+
+
+def cs_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    s = list(s)
+    s[0] = cs_wrap_24(s[0] + dt)
+    return cs_update(s)
+
+
+def cs_with(**changes):
+    s = list(cs_default())
+    for name, x in changes.items():
+        s[CS_FIELDS.index(name)] = x
+    return s
+
+
+def cs_photoperiod_modifier(p):
+    return 0.7 + 0.6 * rclamp((p - 6.0) / 12.0, 0.0, 1.0)
+
+
+def cs_alertness(mel, temp):
+    return rclamp((1.0 - mel) * 0.6 + (temp + 0.5) * 0.4, 0.0, 1.0)
+
+
+def cs_max_by_hour(fn):
+    """The Rust tests' max_by_hour: over hours i / 100 for i in 0..2400, the first (hour, value) with the largest
+    value (the fold's strict `>`), starting from (0, the lowest finite value)."""
+    best = (0.0, -MAX)
+    for k in range(2400):
+        h = k / 100.0
+        v = fn(h)
+        if v > best[1]:
+            best = (h, v)
+    return best
+
+
+CS_CURVES = {0: lambda h, w: cs_melatonin_curve(h), 1: lambda h, w: -cs_temperature_curve(h),
+             2: lambda h, w: cs_temperature_curve(h), 3: cs_cortisol_curve}
+
+
+def cs_run(start, ops):
+    """A scenario from `start`: ("tick", dt, n), ("wake",), ("photo", x), ("light", x), ("scan", dt, n): n ticks
+    tracking the highest melatonin, the lowest temperature deviation and the highest circadian cortisol, each with its
+    tick index (the first such tick; from the values before the scan). Returns (input tokens, output tokens): the final
+    state and each scan's six values, or the first refusal."""
+    ins = [f(x) for x in start]
+    s = list(start)
+    scans = []
+    for op in ops:
+        if op[0] == "wake":
+            ins.append(i(2))
+            s[6] = s[0]
+            continue
+        if op[0] in ("photo", "light"):
+            ins += [i(3 if op[0] == "photo" else 4), f(op[1])]
+            if op[0] == "photo":
+                s[5] = rclamp(op[1], 6.0, 18.0)
+            else:
+                s[4] = rmax(op[1], 0.0)
+            continue
+        ins += [i(1 if op[0] == "tick" else 5), f(op[1]), i(op[2])]
+        mel, mel_at, tmp, tmp_at, cor, cor_at = s[1], 0, s[3], 0, s[2], 0
+        for t in range(op[2]):
+            s = cs_tick(s, op[1])
+            if isinstance(s, str):
+                return ins, [g.err(s)]
+            if s[1] > mel:
+                mel, mel_at = s[1], t
+            if s[3] < tmp:
+                tmp, tmp_at = s[3], t
+            if s[2] > cor:
+                cor, cor_at = s[2], t
+        if op[0] == "scan":
+            scans += [f(mel), i(mel_at), f(tmp), i(tmp_at), f(cor), i(cor_at)]
+    return ins, [f(x) for x in s] + scans
+
+
+def cs_json(s):
+    return "{" + ",".join(f'"{n}":{rs.json_f64(x)}' for n, x in zip(CS_FIELDS, s)) + "}"
+
+
+def cs_value(s):
+    return ("struct", "CircadianState", [(n, ("f64", x)) for n, x in zip(CS_FIELDS, s)])
+
+
+def serde_cs(v):
+    """CircadianState by serde: the first five fields required, photoperiod_hours (12.0) and last_wake_phase (7.0)
+    from their default functions; a sequence of 5 to 7."""
+    lit = cs_literal()
+    specs = [(n, serde_f64, MISSING) for n in CS_FIELDS[:5]]
+    specs += [(n, serde_f64, lit[n][0]) for n in CS_FIELDS[5:]]
+    return serde_defaulted(v, specs, "CircadianState")
+
+
+def chronobiology_rows():
+    """chronobiology.rs (M3 part 2): every public method of CircadianState, its Default, the private update_rhythms
+    and waveforms (each over a 24 h grid at 1 min, plus edges), the Rust tests' max_by_hour extremes, scenarios (class
+    T), serde documents and Debug text. Class C where `exp` or `cos` runs, B for the other arithmetic, A for the rest."""
+    m = g.Module("chronobiology")
+    rng = Rng(0x63726E31)  # "crn1"
+    D = list(cs_default())
+    m.row("chronobiology::CircadianState::default", "C", [], [f(x) for x in D])
+    # wrap_24 and wrapped_offset: every range edge, the Rust test's grid, far-off values (rem_euclid).
+    xs = [0.0, -0.0, 24.0, next_down(24.0), next_up(24.0), -24.0, next_up(-24.0), next_down(-24.0), 48.0,
+          next_down(48.0), 47.5, -1e-9, -1e-17, -SUB, SUB, 1e-17, 12.0, -12.0, 23.999999999999996, 72.25, -72.25,
+          1e6 + 0.1, -1e6 - 0.1, 1e30, -1e30, MAX, -MAX, INF, -INF, NAN, 2.0 ** 60, -(2.0 ** 60) + 0.5]
+    xs += [k * 0.137 for k in range(-2000, 2000, 7)]
+    for x in xs:
+        m.row("chronobiology::wrap_24", "B", [f(x)], [f(cs_wrap_24(x))])
+    for hour, anchor, lo in [(3.0, 3.0, -12.0), (15.0, 3.0, -12.0), (2.9, 3.0, -12.0), (7.0, 7.0, -4.0),
+                             (2.999999, 7.0, -4.0), (3.0, 7.0, -4.0), (23.0, 7.0, -4.0), (4.5, 4.5, 0.0),
+                             (4.499999, 4.5, 0.0), (0.0, 23.0, -4.0), (NAN, 7.0, -4.0), (8.0, NAN, -4.0),
+                             (8.0, 7.0, NAN), (INF, 7.0, -4.0), (-3.0, 7.0, -4.0), (30.0, 3.0, -12.0)]:
+        m.row("chronobiology::wrapped_offset", "B", [f(hour), f(anchor), f(lo)],
+              [f(cs_wrapped_offset(hour, anchor, lo))])
+    ramps = [0.0, -0.0, 1.0, next_down(1.0), next_up(0.0), SUB, 1e-300, 1e-8, 0.25, 0.5, 0.75, 1.0 / 3.0, -1.0, 2.0,
+             1e300, INF, -INF, NAN]
+    ramps += [rng.unit() for _ in range(40)]
+    for x in ramps:
+        m.row("chronobiology::smooth_ramp", "C", [f(x)], [f(cs_smooth_ramp(x))])
+    # The 24 h waveforms at 1 min, and edges.
+    hours = [k / 60.0 for k in range(1440)]
+    edges = [-0.0, 24.0, next_down(24.0), 3.0, next_down(3.0), 7.5, 21.0, 4.5, 18.0, 15.0, -3.0, 30.0, 1e6, -1e6,
+             MAX, INF, -INF, NAN]
+    for h in hours + edges:
+        m.row("chronobiology::melatonin_curve", "C", [f(h)], [f(cs_melatonin_curve(h))])
+        m.row("chronobiology::temperature_curve", "C", [f(h)], [f(cs_temperature_curve(h))])
+        m.row("chronobiology::cortisol_curve", "C", [f(h), f(7.0)], [f(cs_cortisol_curve(h, 7.0))])
+    wake_edges = [(7.0, 7.0), (7.6, 7.0), (7.0 + 15.0, 7.0), (next_down(22.0), 7.0), (3.0, 7.0), (next_down(3.0), 7.0),
+                  (23.0, 23.0), (2.0, 23.0), (0.0, 0.0), (5.0, 5.0), (10.6, 10.0), (8.0, -1.0), (8.0, 30.0),
+                  (8.0, NAN), (NAN, 7.0), (8.0, INF)]
+    wake_edges += [(k / 12.0, 23.0) for k in range(288)]
+    wake_edges += [(rng.uniform(0.0, 24.0), rng.uniform(0.0, 24.0)) for _ in range(60)]
+    for h, w in wake_edges:
+        m.row("chronobiology::cortisol_curve", "C", [f(h), f(w)], [f(cs_cortisol_curve(h, w))])
+    luxes = [0.0, -0.0, -1.0, 1.0, 50.0, 99.0, 100.0, 101.0, 500.0, 1000.0, 10000.0, 1e154, 1e155, 1e300, MAX, INF,
+             -INF, NAN, SUB]
+    luxes += [rng.log_uniform(-2, 5) for _ in range(30)]
+    for lux in luxes:
+        m.row("chronobiology::melatonin_light_factor", "B", [f(lux)], [f(cs_light_factor(lux))])
+    # The Rust tests' max_by_hour extremes (class T: 2,400 evaluations each).
+    for cid, w in [(0, 7.0), (1, 7.0), (2, 7.0), (3, 7.0), (3, 5.0), (3, 10.0), (3, 23.0), (3, 0.0)]:
+        h, v = cs_max_by_hour(lambda hh: CS_CURVES[cid](hh, w))
+        m.row("chronobiology::max_by_hour", "T", [i(cid), f(w)], [f(h), f(v)])
+    # CircadianState's methods.
+    states = [D, cs_with(phase_hours=3.0, light_exposure=0.0), cs_with(phase_hours=-3.0), cs_with(phase_hours=23.0),
+              cs_with(phase_hours=next_down(24.0)), cs_with(phase_hours=NAN), cs_with(phase_hours=INF),
+              cs_with(light_exposure=NAN), cs_with(last_wake_phase=NAN), cs_with(phase_hours=1e9, light_exposure=-5.0)]
+    for _ in range(20):
+        states.append([rng.uniform(0.0, 24.0), rng.unit(), rng.unit(), rng.uniform(-0.5, 0.5),
+                       rng.log_uniform(-1, 4), rng.uniform(6.0, 18.0), rng.uniform(0.0, 24.0)])
+    dts = [0.0, -0.0, 1.0 / 3600.0, 1.0 / 60.0, 0.016 / 3600.0, 0.25, 1.0, 6.0, 23.0, 24.0, 25.0, 1000.0, 1e30, MAX,
+           SUB, -1.0, -SUB, NAN, INF, -INF]
+    for s in states:
+        for dt in dts:
+            out = cs_tick(s, dt)
+            m.row("chronobiology::CircadianState::tick", "C", [f(x) for x in s] + [f(dt)],
+                  [g.err(out)] if isinstance(out, str) else [f(x) for x in out])
+        m.row("chronobiology::CircadianState::update_rhythms", "C", [f(x) for x in s], [f(x) for x in cs_update(s)])
+        m.row("chronobiology::CircadianState::alertness", "B", [f(s[1]), f(s[3])], [f(cs_alertness(s[1], s[3]))])
+    for mel in [0.0, 1.0, 0.5, NAN, -0.0, 2.0]:
+        for tmp in [-0.5, 0.5, 0.0, -2.0, 2.0, NAN]:
+            m.row("chronobiology::CircadianState::alertness", "B", [f(mel), f(tmp)], [f(cs_alertness(mel, tmp))])
+    for x in [6.0, 18.0, 12.0, 8.0, 16.0, 5.9, 18.1, 0.0, -0.0, -6.0, 1e30, INF, -INF, NAN, next_down(6.0),
+              next_up(18.0)]:
+        m.row("chronobiology::CircadianState::set_photoperiod", "A", [f(x)], [f(rclamp(x, 6.0, 18.0))])
+        m.row("chronobiology::CircadianState::serotonin_photoperiod_modifier", "B", [f(x)],
+              [f(cs_photoperiod_modifier(x))])
+    for x in [0.0, -0.0, -1.0, 1.0, 500.0, -SUB, SUB, MAX, INF, -INF, NAN]:
+        m.row("chronobiology::CircadianState::set_light", "A", [f(x)], [f(rmax(x, 0.0))])
+    for ph in [8.0, 0.0, -0.0, 23.5, NAN]:
+        m.row("chronobiology::CircadianState::signal_wake", "A", [f(ph)], [f(ph)])
+    # Scenarios (class T): the Rust tests' runs, and the plan's 24 h waveforms through the state at 1 min.
+    minute, quarter = 1.0 / 60.0, 0.25
+    scenarios = [
+        (D, [("tick", 6.0, 1)]),
+        (cs_with(phase_hours=23.0), [("tick", 3.0, 1)]),
+        (cs_with(phase_hours=-3.0), [("tick", 1.0, 1)]),
+        (cs_with(phase_hours=3.0, light_exposure=0.0), [("tick", 0.0, 1)]),
+        (cs_with(phase_hours=3.0, light_exposure=1000.0), [("tick", 0.0, 1)]),
+        (cs_with(phase_hours=0.0, light_exposure=0.0), [("scan", minute, 1440)]),
+        (cs_with(phase_hours=0.0, light_exposure=0.0), [("scan", 1.0 / 3600.0, 3600), ("scan", quarter, 96)]),
+        (D, [("scan", minute, 7 * 1440)]),
+        (D, [("tick", 16.0, 1), ("light", 0.0), ("scan", quarter, 32), ("wake",), ("light", 800.0),
+             ("scan", minute, 960)]),
+        (D, [("photo", 8.0), ("tick", 1.0, 72), ("photo", 30.0), ("light", -4.0), ("tick", 0.016 / 3600.0, 3600)]),
+        (cs_with(phase_hours=1e9), [("tick", 0.5, 4)]),
+        (D, [("tick", 1.0, 3), ("tick", -1.0, 1), ("tick", 1.0, 3)]),
+        (D, [("tick", 2.0, 2), ("tick", NAN, 1)]),
+    ]
+    for start, ops in scenarios:
+        ins, outs = cs_run(start, ops)
+        m.row("chronobiology::CircadianState::run", "T", ins, outs)
+    for s in states[:12]:
+        m.row("chronobiology::CircadianState::to_json", "A", [f(x) for x in s], [g.s(cs_json(s))])
+        v = cs_value(s)
+        m.row("chronobiology::CircadianState::debug", "A", [f(x) for x in s],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in cs_docs(states):
+        try:
+            outs = [f(x) for x in serde_cs(py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("chronobiology::CircadianState::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def cs_docs(states):
+    """CircadianState documents: 2.0's own, 1.x saves without photoperiod_hours or last_wake_phase (in f32 text),
+    sequences of 4 to 8, serde's refusals."""
+    docs = [cs_json(s).encode() for s in states[:4]]
+    obj = json.loads(cs_json(states[12]))
+    for drop in (["photoperiod_hours"], ["last_wake_phase"], ["photoperiod_hours", "last_wake_phase"],
+                 ["phase_hours"], ["light_exposure"]):
+        docs.append(json.dumps({k: v for k, v in obj.items() if k not in drop}, separators=(",", ":")).encode())
+    one_x = {k: v for k, v in obj.items() if k not in ("photoperiod_hours", "last_wake_phase")}
+    one_x["phase_hours"] = 8.016666
+    docs.append(json.dumps(one_x, separators=(",", ":")).encode())
+    seq = list(obj.values())
+    for n in (4, 5, 6, 7, 8):
+        docs.append(json.dumps((seq + [0.0])[:n], separators=(",", ":")).encode())
+    for k, bad in (("photoperiod_hours", None), ("melatonin", None), ("last_wake_phase", "7"), ("phase_hours", True)):
+        d = dict(obj)
+        d[k] = bad
+        docs.append(json.dumps(d, separators=(",", ":")).encode())
+    full = cs_json(states[0])
+    docs.append(full.replace('"phase_hours":8.0', '"phase_hours":8.0,"phase_hours":9.0', 1).encode())
+    docs.append(full.replace('"phase_hours":8.0', '"phase_hours":8.0,"scn":{"x":[1,2]}', 1).encode())
+    docs.append(full.replace('"phase_hours":8.0', '"phase_hours":1e400', 1).encode())
+    docs += [b"{}", b"[]", b"null", b'"x"']
+    return docs
+
+
+def chronobiology_data():
+    """src/chronobiology_data.cyr: CircadianState's field names and its Default's literal, from the source."""
+    lit = cs_literal()
+    out = ["# mastishk — chronobiology data: CircadianState's field names and default literal", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# The name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
+           "# little-endian words. The values are CircadianState::default()'s struct literal, before its",
+           "# update_rhythms() call fills the three rhythm fields from the phase; photoperiod_hours and",
+           "# last_wake_phase come through their `#[serde(default = \"…\")]` functions, which supply the same values to",
+           "# a document that lacks them. D1: every f32 literal is the nearest f64 of its decimal text.",
+           "# tests/golden/chronobiology.tsv pins every name and value.", ""]
+    out += cyr_names("_MSK_CIRCADIAN_STATE_FIELDS", CS_FIELDS, "Rust: chronobiology::CircadianState's fields")
+    out.append("# Rust: CircadianState::default()'s literal")
+    for n in CS_FIELDS:
+        x, via = lit[n]
+        if via:
+            out.append(f"# through {via}()")
+        out.append(f"const MSK_CIRCADIAN_STATE_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
-           ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows)]
+           ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
+           ("chronobiology", chronobiology_rows)]
 
 
 def outputs():
@@ -3812,6 +4200,7 @@ def outputs():
     out["src/receptor_data.cyr"] = receptor_data()
     out["src/pharmacology_data.cyr"] = pharmacology_data()
     out["src/hpa_data.cyr"] = hpa_data()
+    out["src/chronobiology_data.cyr"] = chronobiology_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

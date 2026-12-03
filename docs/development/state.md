@@ -35,8 +35,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M2b part 3b: PharmacologyState's serde (the 1.1 migration) and Debug | done 2026-12-02 |
 | **M2b** | **done 2026-12-02** |
 | M3 part 1: hpa | done 2026-12-02 |
-| M3 part 2: chronobiology | next |
-| M3 parts 3–4: sleep; inflammation, gut_brain, autonomic | — |
+| M3 part 2: chronobiology | done 2026-12-02 |
+| M3 part 3: sleep | next |
+| M3 part 4: inflammation, gut_brain, autonomic | — |
 | M4–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -314,11 +315,26 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   the PORTED lists: surface parity 16 of 16 (which now checks a public struct's PartialEq), ledger 91 of 325 with
   every due test ported.
 - **Fuzz:** 6,428 of 50,000 inputs read as an HPA type (any object, or a short number array, is a whole HpaKinetics).
-- **Bench:** the `hpa_tick` twin measured 612 ns under a load average of ~18 from other projects' runs, where the four
-  recorded twins ran 1.56–2.35× slow: about 260–390 ns quiet (~9–13×). It is recorded as provisional, to re-measure
-  on a quiet machine. `#inline` on the three helpers changed nothing and was not kept.
+- **Bench:** the `hpa_tick` twin is 329 ns, 11.3× Rust's 29.17 ns (re-measured quiet at the start of part 2; part 1's
+  612 ns was taken at a load average of ~18). `#inline` on the three helpers changed nothing and was not kept.
 - **Gates:** `scripts/gates.sh` exits 0 in 504 s (at that load): 53,281 rows ok and 16 accepted on ELF, `--bounds`,
   PE and aarch64, one parity summary across them, warning-free; function coverage 98% (145 of 147).
+
+**M3 part 2, 2026-12-02:**
+- **`src/chronobiology.cyr`:** CircadianState (Default: its literal, then the rhythms; `tick`, `signal_wake`,
+  `set_photoperiod`, `serotonin_photoperiod_modifier`, `set_light`, `alertness`), the private `update_rhythms` and
+  waveforms (`wrap_24` on the exact `rem_euclid`, `wrapped_offset`, `smooth_ramp` on `_MSK_PI`, the melatonin, light,
+  cortisol and temperature curves), codecs (1.x saves without the two `default = "…"` fields) and Debug, the four
+  events. `src/chronobiology_data.cyr` is generated.
+- **Rows:** chronobiology has 6,281, all ok: the waveforms over 24 h at 1 min (class C at 0 ulp), `wrap_24`'s edges
+  and the Rust test's grid, the Rust tests' extremes (the CAR +62.6% at 36 min, the temperature nadir 04:30 and peak
+  18:00, the melatonin peak 03:00) and 13 scenarios (class T). The model checks every Rust test's assertion at f64.
+- **Tests:** `tests/chronobiology.tcyr`, 62 assertions: chronobiology.rs's 16 tests and tests/integration.rs's
+  CircadianState round trip (its photoperiod test needs BrainState: M6). chronobiology joins the PORTED lists:
+  surface parity 11 of 11, ledger 108 of 325 with every due test ported.
+- **Fuzz:** 296 of 50,000 inputs read as a CircadianState. **Benches:** a CircadianState tick at 1 min by day and by
+  night, and the cortisol curve (no Rust twin): 353 ns at 08:00, 306 ns at 02:00 in the dark, the curve alone 173 ns.
+- **Gates:** `scripts/gates.sh` exits 0 in 292 s: 59,562 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (157 of 159); surface parity chronobiology 11 of 11, the ledger 108 of 325 with every due test ported.
 
 ## Toolchain
 
@@ -333,22 +349,23 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
-    `src/receptor.cyr`, `src/pharmacology.cyr` and `src/hpa.cyr` (their data generated); `src/owned.cyr` holds the owned types'
+    `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr` and `src/chronobiology.cyr` (their data
+    generated); `src/owned.cyr` holds the owned types'
     memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 53,297 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878): 53,281 ok and 16 accepted (ADR 004)
-  on three targets.
+- **Parity corpus:** 59,578 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281): 59,562 ok and
+  16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
-  94; the smoke suite 2.
-- **Rust test ledger:** 91 of 325 (289 unit, 36 integration). None is due unported.
+  94, `tests/chronobiology.tcyr` 62; the smoke suite 2.
+- **Rust test ledger:** 108 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
-  bindings', the drugs', PharmacologyState's and the HPA types' codecs). **Benches:** 26 in `tests/mastishk.bcyr`,
-  five Rust twins.
+  bindings', the drugs', PharmacologyState's, the HPA types' and CircadianState's codecs). **Benches:** 29 in
+  `tests/mastishk.bcyr`, five Rust twins.
 
 ## Dependencies
 
@@ -364,12 +381,12 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M3 part 2, chronobiology: CircadianState (its `default = "…"` serde fields), `wrap_24` against `rem_euclid` with the
-exact `fmod`, `smooth_ramp`'s `cos`, the melatonin light factor, and the 24 h waveforms at 1 min (the temperature
-nadir at 04:30 and peak at 18:00, the melatonin peak at 03:00, the CAR's +60% about 36 min after waking). Then part 3,
-sleep (the transition loop's 64-step cap, `post_nrem3`, full nights at several `dt`), and part 4, inflammation,
-gut_brain and autonomic. Open: re-measure the `hpa_tick` twin on a quiet machine. Open: the `exp` cache, once a
-decision on when. Two of the twins are past 12× (`neurotransmitter_tick_all` 14.0×, `pharmacology_tick_3drugs`
-16.3×), and three of `hpa_tick`'s four `exp` arguments recur at a fixed `dt`.
+M3 part 3, sleep: SleepStage (a unit enum), SleepState with adenosine (Process S: τw 18.2 h, τs 4.2 h), `fall_asleep`
+/ `wake_up`, and the stage transition loop transcribed exactly (up to 64 transitions a tick, `next_transition`,
+`post_nrem3`, the N1 0.1 h / NREM3 1 min / RETURN_NREM2 / REM-cap thresholds tested on both sides); full nights at
+several `dt` with transition counts (the plan's night architecture: cycles, NREM3 front-loaded, REM growth). Then
+part 4: inflammation, gut_brain and autonomic. Open: the `exp` cache, once a decision on when. Two of the twins are
+past 12× (`neurotransmitter_tick_all` 14.0×, `pharmacology_tick_3drugs` 16.3×), and three of `hpa_tick`'s four `exp`
+arguments recur at a fixed `dt`.
 
 **P5**, the 10⁶-tick soaks, runs at M5b and M6.

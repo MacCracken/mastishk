@@ -1,0 +1,483 @@
+# mastishk — src/chronobiology.cyr: Rust 1.3.0's chronobiology tests, ported (M3 part 2)
+# Stdlib auto-included via cyrius.cyml
+#
+# chronobiology.rs's 16 tests and tests/integration.rs's CircadianState round trip, as they are written (D1: on f64;
+# Rust's `f32::EPSILON` tolerance kept as 2^-23; the tests' grids of `i as f32 / 100.0` hours are `i / 100.0` in f64).
+# The tests call the private waveforms, as Rust's do. tests/golden/chronobiology.tsv holds every function's exact
+# values, the waveforms over 24 h at 1 min, and each test's extremes as class T rows; here also what no row reaches:
+# refused dt with the state untouched, bit-exact round trips, a refused allocation, and the four events' text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# The tests' curves by id at hour h, wake phase w: 0 melatonin, 1 minus temperature, 2 temperature, 3 cortisol.
+fn curve(cid, h: f64, w: f64): f64 {
+    if (cid == 0) {
+        var a: f64 = _msk_melatonin_curve(h);
+        return a;
+    }
+    if (cid == 1 || cid == 2) {
+        var b: f64 = _msk_temperature_curve(h);
+        if (cid == 1) {
+            var nb: f64 = -b;
+            return nb;
+        }
+        return b;
+    }
+    var c: f64 = _msk_cortisol_curve(h, w);
+    return c;
+}
+
+var _best_h: f64 = 0.0;
+var _best_v: f64 = 0.0;
+
+# The Rust tests' max_by_hour: over hours i / 100 for i in 0..2400, the first hour with the largest value of curve
+# `cid`, from (0, the lowest finite f64); into _best_h and _best_v.
+fn max_by_hour(cid, w: f64) {
+    var bh: f64 = 0.0;
+    var bv: f64 = 0xFFEFFFFFFFFFFFFF;
+    var k = 0;
+    while (k < 2400) {
+        var kf: f64 = f64_from(k);
+        var h: f64 = kf / 100.0;
+        var v: f64 = curve(cid, h, w);
+        if (v > bv) {
+            bh = h;
+            bv = v;
+        }
+        k = k + 1;
+    }
+    _best_h = bh;
+    _best_v = bv;
+    return 0;
+}
+
+# The Rust tests' assert_continuous: 1 if no step of curve `cid` over hours i / 200 (i in 1..=4800) exceeds 0.01.
+fn continuous(cid, w: f64) {
+    var prev: f64 = curve(cid, 0.0, w);
+    var k = 1;
+    while (k <= 4800) {
+        var kf: f64 = f64_from(k);
+        var h: f64 = kf / 200.0;
+        var v: f64 = curve(cid, h, w);
+        var d: f64 = v - prev;
+        var ad: f64 = f64_abs(d);
+        if (ad >= 0.01) { return 0; }
+        prev = v;
+        k = k + 1;
+    }
+    return 1;
+}
+
+# rust src/chronobiology.rs: test_car_rise_and_timing
+fn car_rise_and_timing() {
+    test_group("chronobiology: test_car_rise_and_timing");
+    var wake: f64 = 7.0;
+    var waking: f64 = _msk_cortisol_curve(wake, wake);
+    max_by_hour(3, wake);
+    var q: f64 = _best_v / waking;
+    var rise: f64 = q - 1.0;
+    assert(rise >= 0.5 && rise <= 1.6, "the CAR rises 50–160% over the waking level");
+    var dh: f64 = _best_h - wake;
+    var minutes: f64 = dh * 60.0;
+    assert(minutes >= 25.0 && minutes <= 50.0, "it peaks 25–50 minutes after waking");
+    var noon: f64 = _msk_cortisol_curve(12.0, wake);
+    var lim: f64 = 0.65 * _best_v;
+    assert(noon < lim, "noon well below the peak");
+    var midnight: f64 = _msk_cortisol_curve(0.0, wake);
+    var lim2: f64 = 0.2 * _best_v;
+    assert(midnight < lim2, "midnight at the nadir");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_car_follows_wake_time
+fn car_follows_wake_time() {
+    test_group("chronobiology: test_car_follows_wake_time");
+    max_by_hour(3, 5.0);
+    var early: f64 = _best_h;
+    max_by_hour(3, 10.0);
+    var late: f64 = _best_h;
+    var d: f64 = late - early;
+    var e: f64 = d - 5.0;
+    var ae: f64 = f64_abs(e);
+    assert(ae < 0.1, "the peak moves with the wake time");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_temperature_nadir_before_wake
+fn temperature_nadir_before_wake() {
+    test_group("chronobiology: test_temperature_nadir_before_wake");
+    max_by_hour(1, 0.0);
+    assert(_best_h >= 4.0 && _best_h <= 5.0, "the nadir at 04:00–05:00");
+    max_by_hour(2, 0.0);
+    assert(_best_h >= 17.0 && _best_h <= 19.0, "the peak at 17:00–19:00");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_melatonin_near_zero_by_day
+fn melatonin_near_zero_by_day() {
+    test_group("chronobiology: test_melatonin_near_zero_by_day");
+    var m8: f64 = _msk_melatonin_curve(8.0);
+    assert(m8 < 0.05, "near zero at 08:00");
+    var m15: f64 = _msk_melatonin_curve(15.0);
+    assert(m15 < _MSK_GUARD_EPSILON, "zero at 15:00");
+    var m20: f64 = _msk_melatonin_curve(20.0);
+    assert(m20 < 0.05, "near zero at 20:00");
+    max_by_hour(0, 0.0);
+    assert(_best_h >= 2.5 && _best_h <= 3.5 && _best_v > 0.99, "the peak at 02:30–03:30, near 1");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_waveforms_are_continuous
+fn waveforms_are_continuous() {
+    test_group("chronobiology: test_waveforms_are_continuous");
+    assert_eq(continuous(0, 0.0), 1, "melatonin");
+    assert_eq(continuous(2, 0.0), 1, "temperature");
+    assert_eq(continuous(3, 7.0), 1, "cortisol");
+    assert_eq(continuous(3, 23.0), 1, "cortisol (late wake)");
+    var below: f64 = _msk_melatonin_light_factor(99.0);
+    var above: f64 = _msk_melatonin_light_factor(101.0);
+    var d: f64 = below - above;
+    var ad: f64 = f64_abs(d);
+    assert(ad < 0.02, "light suppression has no step at 100 lux");
+    var dark: f64 = _msk_melatonin_light_factor(0.0);
+    assert_eq(near(dark, 1.0), 1, "no suppression in the dark");
+    var at100: f64 = _msk_melatonin_light_factor(100.0);
+    var e: f64 = at100 - 0.55;
+    var ae: f64 = f64_abs(e);
+    assert(ae < 0.01, "about half suppressed at 100 lux");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_wrap_24_matches_rem_euclid
+fn wrap_24_matches_rem_euclid() {
+    test_group("chronobiology: test_wrap_24_matches_rem_euclid");
+    var out_of_range = 0;
+    var mismatched = 0;
+    var i = 0 - 2000;
+    while (i < 2000) {
+        var fi: f64 = f64_from(i);
+        var x: f64 = fi * 0.137;
+        var w: f64 = _msk_wrap_24(x);
+        if (w < 0.0 || w >= 24.0) { out_of_range = out_of_range + 1; }
+        var r: f64 = _msk_rem_euclid(x, 24.0);
+        if (r >= 24.0) {
+            var r2: f64 = r - 24.0;
+            r = r2;
+        }
+        var d: f64 = w - r;
+        var ad: f64 = f64_abs(d);
+        if (ad >= 0.0001 && ad <= 23.999) { mismatched = mismatched + 1; }
+        i = i + 1;
+    }
+    assert_eq(out_of_range, 0, "every value lands in [0, 24)");
+    assert_eq(mismatched, 0, "and matches rem_euclid");
+    var tiny: f64 = _msk_wrap_24(-0.000000001);
+    assert(tiny < 24.0, "a tiny negative value stays below 24");
+    var tinier: f64 = _msk_wrap_24(-0.00000000000000001);
+    assert_eq(near(tinier, 0.0), 1, "and one that rounds to 24 wraps to 0");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_negative_phase_wraps_into_range
+fn negative_phase_wraps_into_range() {
+    test_group("chronobiology: test_negative_phase_wraps_into_range");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    c.phase_hours = -3.0;
+    var t, v = msk_circadian_state_tick(&c, 1.0);
+    assert_eq(is_err_result(t), 0, "tick Ok");
+    var d: f64 = c.phase_hours - 22.0;
+    var ad: f64 = f64_abs(d);
+    assert(ad < 0.0001, "-3 + 1 wraps to 22");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_melatonin_peaks_at_night
+fn melatonin_peaks_at_night() {
+    test_group("chronobiology: test_melatonin_peaks_at_night");
+    var night: f64 = _msk_melatonin_curve(3.0);
+    var noon: f64 = _msk_melatonin_curve(15.0);
+    assert(night > noon, "night above noon");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_cortisol_peaks_morning
+fn cortisol_peaks_morning() {
+    test_group("chronobiology: test_cortisol_peaks_morning");
+    var morning: f64 = _msk_cortisol_curve(8.0, 7.0);
+    var midnight: f64 = _msk_cortisol_curve(0.0, 7.0);
+    assert(morning > midnight, "an hour after waking above midnight");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_tick_advances_phase
+fn tick_advances_phase() {
+    test_group("chronobiology: test_tick_advances_phase");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var t, v = msk_circadian_state_tick(&c, 6.0);
+    assert_eq(is_err_result(t), 0, "tick Ok");
+    assert_eq(near(c.phase_hours, 14.0), 1, "08:00 + 6 h is 14:00");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_light_suppresses_melatonin
+fn light_suppresses_melatonin() {
+    test_group("chronobiology: test_light_suppresses_melatonin");
+    var dark: MskCircadianState;
+    msk_circadian_state_default(&dark);
+    dark.phase_hours = 3.0;
+    dark.light_exposure = 0.0;
+    var t, v = msk_circadian_state_tick(&dark, 0.0);
+    var bright: MskCircadianState;
+    msk_circadian_state_default(&bright);
+    bright.phase_hours = 3.0;
+    bright.light_exposure = 1000.0;
+    var t2, v2 = msk_circadian_state_tick(&bright, 0.0);
+    assert(bright.melatonin < dark.melatonin, "light suppresses melatonin");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_serde_roundtrip
+# rust tests/integration.rs: test_circadian_state_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("chronobiology: test_serde_roundtrip, test_circadian_state_serde_roundtrip");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var sb = str_builder_new();
+    var t, v = msk_circadian_state_to_json(sb, &c);
+    assert_eq(is_err_result(t), 0, "to_json Ok");
+    var c2: MskCircadianState;
+    var t2, v2 = msk_circadian_state_from_json(load64(sb), load64(sb + 8), &c2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(near(c2.phase_hours, c.phase_hours), 1, "phase_hours");
+    assert_eq(near(c2.melatonin, c.melatonin), 1, "melatonin");
+    assert_eq(near(c2.cortisol_circadian, c.cortisol_circadian), 1, "cortisol_circadian");
+    assert_eq(same_words(&c, &c2, 7), 1, "bit for bit");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_negative_dt_rejected
+fn negative_dt_rejected() {
+    test_group("chronobiology: test_negative_dt_rejected");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var before: MskCircadianState;
+    memcpy(&before, &c, 56);
+    var t, v = msk_circadian_state_tick(&c, -1.0);
+    assert_eq(is_err_result(t), 1, "tick(-1) is Err");
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    var nan: f64 = 0x7FF8000000000000;
+    var t2, v2 = msk_circadian_state_tick(&c, nan);
+    assert_eq(v2, MSK_ERR_NON_FINITE_TIME_DELTA, "tick(NaN) is NonFiniteTimeDelta");
+    var t3, v3 = msk_circadian_state_tick(&c, _MSK_INF);
+    assert_eq(v3, MSK_ERR_NON_FINITE_TIME_DELTA, "tick(inf) is NonFiniteTimeDelta");
+    assert_eq(same_words(&c, &before, 7), 1, "a refused tick leaves the state untouched");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_alertness
+fn alertness() {
+    test_group("chronobiology: test_alertness");
+    var morning: MskCircadianState;
+    msk_circadian_state_default(&morning);
+    var t, v = msk_circadian_state_tick(&morning, 0.0);
+    var ma: f64 = msk_circadian_state_alertness(&morning);
+    var night: MskCircadianState;
+    msk_circadian_state_default(&night);
+    night.phase_hours = 3.0;
+    night.light_exposure = 0.0;
+    var t2, v2 = msk_circadian_state_tick(&night, 0.0);
+    var na: f64 = msk_circadian_state_alertness(&night);
+    assert(ma > na, "more alert in the morning than at 03:00");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_phase_wraps_at_24
+fn phase_wraps_at_24() {
+    test_group("chronobiology: test_phase_wraps_at_24");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    c.phase_hours = 23.0;
+    var t, v = msk_circadian_state_tick(&c, 3.0);
+    assert_eq(near(c.phase_hours, 2.0), 1, "23:00 + 3 h is 02:00");
+    return 0;
+}
+
+# rust src/chronobiology.rs: test_temperature_curve_range
+fn temperature_curve_range() {
+    test_group("chronobiology: test_temperature_curve_range");
+    var bad = 0;
+    var h = 0;
+    while (h < 24) {
+        var hf: f64 = f64_from(h);
+        var tc: f64 = _msk_temperature_curve(hf);
+        if (tc < -0.5 || tc > 0.5) { bad = bad + 1; }
+        h = h + 1;
+    }
+    assert_eq(bad, 0, "within ±0.5 °C at every hour");
+    return 0;
+}
+
+# The port's edges: the setters clamp with Rust's NaN semantics, a mid-day state round-trips bit for bit, a 1.x save
+# without photoperiod_hours and last_wake_phase reads with their defaults, and a refused document leaves *out
+# untouched.
+fn setters_and_round_trips() {
+    test_group("chronobiology: setters, round trips and refusals");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    msk_circadian_state_set_photoperiod(&c, 30.0);
+    assert_eq(near(c.photoperiod_hours, 18.0), 1, "the photoperiod clamps to 18");
+    var hi: f64 = msk_circadian_state_serotonin_photoperiod_modifier(&c);
+    assert_eq(near(hi, 1.3), 1, "the modifier tops out at 1.3");
+    msk_circadian_state_set_light(&c, -4.0);
+    assert_eq(near(c.light_exposure, 0.0), 1, "negative lux is 0");
+    var nan: f64 = 0x7FF8000000000000;
+    msk_circadian_state_set_light(&c, nan);
+    assert_eq(near(c.light_exposure, 0.0), 1, "and NaN lux is 0 (Rust's max)");
+    var t, v = msk_circadian_state_tick(&c, 5.25);
+    msk_circadian_state_signal_wake(&c);
+    assert_eq(near(c.last_wake_phase, c.phase_hours), 1, "signal_wake anchors the CAR at the phase");
+    var sb = str_builder_new();
+    var t2, v2 = msk_circadian_state_to_json(sb, &c);
+    var c2: MskCircadianState;
+    var t3, v3 = msk_circadian_state_from_json(load64(sb), load64(sb + 8), &c2);
+    assert_eq(same_words(&c, &c2, 7), 1, "a mid-day state round-trips bit for bit");
+    var old = str_builder_new();
+    str_builder_add_cstr(old, "{\"phase_hours\":8.0,\"melatonin\":0.0,\"cortisol_circadian\":0.5,");
+    str_builder_add_cstr(old, "\"temperature_deviation\":-0.3,\"light_exposure\":500.0}");
+    var t4, v4 = msk_circadian_state_from_json(load64(old), load64(old + 8), &c2);
+    assert_eq(is_err_result(t4), 0, "a 1.x save reads");
+    assert_eq(near(c2.photoperiod_hours, 12.0), 1, "with the default photoperiod");
+    assert_eq(near(c2.last_wake_phase, 7.0), 1, "and the default wake phase");
+    var before: MskCircadianState;
+    memcpy(&before, &c2, 56);
+    var bad = "[8.0,0.0,0.5,-0.3]";
+    var t5, v5 = msk_circadian_state_from_json(bad, strlen(bad), &c2);
+    assert_eq(v5, MSK_ERR_DESERIALIZE, "four entries are refused");
+    assert_eq(same_words(&c2, &before, 7), 1, "and *out is untouched");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: both writers return
+# Err(MSK_ERR_OUT_OF_MEMORY), never exit, and never write past the buffer.
+fn refused_growth() {
+    test_group("chronobiology: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var t, v = msk_circadian_state_to_json_a(a, sb, &c);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "to_json");
+    var t2, v2 = msk_circadian_state_debug(a, sb, 1, &c);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's four events, at TRACE: tick's TRACE, and signal_wake's, set_photoperiod's and set_light's DEBUG (each with
+# the value stored); none at INFO.
+fn events() {
+    test_group("chronobiology: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var t, v = msk_circadian_state_tick(&c, 0.5);
+    assert_eq(_ev_is("mastishk::chronobiology: ticking circadian clock dt_hours=0.5 phase=8"), 1, "tick");
+    msk_circadian_state_signal_wake(&c);
+    assert_eq(_ev_is("mastishk::chronobiology: wake signaled for CAR wake_phase=8.5"), 1, "signal_wake");
+    msk_circadian_state_set_photoperiod(&c, 20.0);
+    assert_eq(_ev_is("mastishk::chronobiology: photoperiod set photoperiod=18"), 1, "set_photoperiod");
+    msk_circadian_state_set_light(&c, -3.0);
+    assert_eq(_ev_is("mastishk::chronobiology: light exposure set lux=0"), 1, "set_light");
+    _msk_log_apply(LOG_INFO);
+    var before = _ev_count;
+    var t2, v2 = msk_circadian_state_tick(&c, 0.5);
+    msk_circadian_state_signal_wake(&c);
+    msk_circadian_state_set_photoperiod(&c, 8.0);
+    msk_circadian_state_set_light(&c, 100.0);
+    assert_eq(_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the chronobiology suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    car_rise_and_timing();
+    car_follows_wake_time();
+    temperature_nadir_before_wake();
+    melatonin_near_zero_by_day();
+    waveforms_are_continuous();
+    wrap_24_matches_rem_euclid();
+    negative_phase_wraps_into_range();
+    melatonin_peaks_at_night();
+    cortisol_peaks_morning();
+    tick_advances_phase();
+    light_suppresses_melatonin();
+    serde_roundtrip();
+    negative_dt_rejected();
+    alertness();
+    phase_wraps_at_24();
+    temperature_curve_range();
+    setters_and_round_trips();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

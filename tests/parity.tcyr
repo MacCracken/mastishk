@@ -60,6 +60,8 @@ include "src/pharmacology_data.cyr"
 include "src/pharmacology.cyr"
 include "src/hpa_data.cyr"
 include "src/hpa.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -1885,6 +1887,281 @@ fn _par_hpa_text(fp, fl): i64 {
     return 0;
 }
 
+# ── chronobiology rows ──────────────────────────────────────────────────────────────
+# src/chronobiology.cyr (M3 part 2). A CircadianState is its 7 f64 words.
+
+var _par_cs[56];
+
+# Curve `cid` of the max_by_hour rows at hour h (wake phase w): 0 melatonin, 1 minus temperature, 2 temperature,
+# 3 cortisol.
+fn _par_cs_curve(cid, h: f64, w: f64): f64 {
+    if (cid == 0) {
+        var a: f64 = _msk_melatonin_curve(h);
+        return a;
+    }
+    if (cid == 1 || cid == 2) {
+        var b: f64 = _msk_temperature_curve(h);
+        if (cid == 1) {
+            var nb: f64 = -b;
+            return nb;
+        }
+        return b;
+    }
+    var c: f64 = _msk_cortisol_curve(h, w);
+    return c;
+}
+
+# A CircadianState scenario from the 7 words of the row's start state: the ops — 1 n ticks at dt; 2 signal_wake;
+# 3 set_photoperiod(x); 4 set_light(x); 5 n ticks at dt tracking the highest melatonin, the lowest temperature
+# deviation and the highest circadian cortisol, each with the index of the tick that first reached it — then the whole
+# state and each scan's six values. A refused tick ends the row with its error.
+fn _par_cs_run(cs, n): i64 {
+    var sc[240];
+    var ns = 0;
+    var k = 7;
+    while (k < n) {
+        var op = _par_in(k);
+        if (op == 2) {
+            msk_circadian_state_signal_wake(cs);
+            k = k + 1;
+        } elif (op == 3 || op == 4) {
+            var x: f64 = _par_in(k + 1);
+            if (op == 3) {
+                msk_circadian_state_set_photoperiod(cs, x);
+            } else {
+                msk_circadian_state_set_light(cs, x);
+            }
+            k = k + 2;
+        } elif (op == 1 || op == 5) {
+            if (ns == 5) { return 0 - 1; }
+            var dt: f64 = _par_in(k + 1);
+            var steps = _par_in(k + 2);
+            var mel: f64 = load64(cs + 8);
+            var tmp: f64 = load64(cs + 24);
+            var cor: f64 = load64(cs + 16);
+            var mel_at = 0;
+            var tmp_at = 0;
+            var cor_at = 0;
+            var j = 0;
+            while (j < steps) {
+                var t, v = msk_circadian_state_tick(cs, dt);
+                if (is_err_result(t) == 1) {
+                    _par_got_err(v);
+                    return 1;
+                }
+                var m1: f64 = load64(cs + 8);
+                var t1: f64 = load64(cs + 24);
+                var c1: f64 = load64(cs + 16);
+                if (m1 > mel) {
+                    mel = m1;
+                    mel_at = j;
+                }
+                if (t1 < tmp) {
+                    tmp = t1;
+                    tmp_at = j;
+                }
+                if (c1 > cor) {
+                    cor = c1;
+                    cor_at = j;
+                }
+                j = j + 1;
+            }
+            if (op == 5) {
+                var w = &sc + 48 * ns;
+                store64(w, mel);
+                store64(w + 8, mel_at);
+                store64(w + 16, tmp);
+                store64(w + 24, tmp_at);
+                store64(w + 32, cor);
+                store64(w + 40, cor_at);
+                ns = ns + 1;
+            }
+            k = k + 3;
+        } else {
+            return 0 - 1;
+        }
+    }
+    _par_got_words(cs, 7);
+    var q = 0;
+    while (q < ns) {
+        var r = &sc + 48 * q;
+        _par_got_f(load64(r));
+        _par_got_i(load64(r + 8));
+        _par_got_f(load64(r + 16));
+        _par_got_i(load64(r + 24));
+        _par_got_f(load64(r + 32));
+        _par_got_i(load64(r + 40));
+        q = q + 1;
+    }
+    return 1;
+}
+
+# The chronobiology rows.
+fn _par_chronobiology(fp, fl): i64 {
+    var cs = &_par_cs;
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::default") == 1 && n == 0) {
+        msk_circadian_state_default(cs);
+        _par_got_words(cs, 7);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::wrap_24") == 1 && n == 1) {
+        var x: f64 = _par_in(0);
+        var r1: f64 = _msk_wrap_24(x);
+        _par_got_f(r1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::wrapped_offset") == 1 && n == 3) {
+        var h: f64 = _par_in(0);
+        var an: f64 = _par_in(1);
+        var lo: f64 = _par_in(2);
+        var r2: f64 = _msk_wrapped_offset(h, an, lo);
+        _par_got_f(r2);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::smooth_ramp") == 1 && n == 1) {
+        var x2: f64 = _par_in(0);
+        var r3: f64 = _msk_smooth_ramp(x2);
+        _par_got_f(r3);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::melatonin_curve") == 1 && n == 1) {
+        var h2: f64 = _par_in(0);
+        var r4: f64 = _msk_melatonin_curve(h2);
+        _par_got_f(r4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::temperature_curve") == 1 && n == 1) {
+        var h3: f64 = _par_in(0);
+        var r5: f64 = _msk_temperature_curve(h3);
+        _par_got_f(r5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::cortisol_curve") == 1 && n == 2) {
+        var h4: f64 = _par_in(0);
+        var wk: f64 = _par_in(1);
+        var r6: f64 = _msk_cortisol_curve(h4, wk);
+        _par_got_f(r6);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::melatonin_light_factor") == 1 && n == 1) {
+        var lux: f64 = _par_in(0);
+        var r7: f64 = _msk_melatonin_light_factor(lux);
+        _par_got_f(r7);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::max_by_hour") == 1 && n == 2) {
+        var cid = _par_in(0);
+        var wk2: f64 = _par_in(1);
+        var best_h: f64 = 0.0;
+        var best_v: f64 = 0xFFEFFFFFFFFFFFFF;
+        var k = 0;
+        while (k < 2400) {
+            var kf: f64 = f64_from(k);
+            var hh: f64 = kf / 100.0;
+            var vv: f64 = _par_cs_curve(cid, hh, wk2);
+            if (vv > best_v) {
+                best_h = hh;
+                best_v = vv;
+            }
+            k = k + 1;
+        }
+        _par_got_f(best_h);
+        _par_got_f(best_v);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::tick") == 1 && n == 8) {
+        _par_load_words(cs, 0, 7);
+        var dt: f64 = _par_in(7);
+        var t, v = msk_circadian_state_tick(cs, dt);
+        _par_got_result_words(t, v, cs, 7);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::update_rhythms") == 1 && n == 7) {
+        _par_load_words(cs, 0, 7);
+        _msk_circadian_state_update_rhythms(cs);
+        _par_got_words(cs, 7);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::run") == 1 && n >= 7) {
+        _par_load_words(cs, 0, 7);
+        return _par_cs_run(cs, n);
+    }
+    msk_circadian_state_default(cs);
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::alertness") == 1 && n == 2) {
+        store64(cs + 8, _par_in(0));
+        store64(cs + 24, _par_in(1));
+        var r8: f64 = msk_circadian_state_alertness(cs);
+        _par_got_f(r8);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::set_photoperiod") == 1 && n == 1) {
+        var ph: f64 = _par_in(0);
+        msk_circadian_state_set_photoperiod(cs, ph);
+        _par_got_words(cs + 40, 1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::serotonin_photoperiod_modifier") == 1 && n == 1) {
+        store64(cs + 40, _par_in(0));
+        var r9: f64 = msk_circadian_state_serotonin_photoperiod_modifier(cs);
+        _par_got_f(r9);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::set_light") == 1 && n == 1) {
+        var lx: f64 = _par_in(0);
+        msk_circadian_state_set_light(cs, lx);
+        _par_got_words(cs + 32, 1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::signal_wake") == 1 && n == 1) {
+        store64(cs, _par_in(0));
+        msk_circadian_state_signal_wake(cs);
+        _par_got_words(cs + 48, 1);
+        return 1;
+    }
+    return _par_chronobiology_text(fp, fl);
+}
+
+# The chronobiology serde and Debug rows.
+fn _par_chronobiology_text(fp, fl): i64 {
+    var cs = &_par_cs;
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::to_json") == 1 && n == 7) {
+        _par_load_words(cs, 0, 7);
+        var t, v = msk_circadian_state_to_json(sb, cs);
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var alt = 0;
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::debug") == 1 && n == 7) {
+        _par_load_words(cs, 0, 7);
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t2, v2 = msk_circadian_state_debug(a, sb, alt, cs);
+            if (is_err_result(t2) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    var lw[8];
+    if (_par_eq(fp, fl, "chronobiology::CircadianState::from_json") == 1) {
+        if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+        reset_via(_par_jarena);
+        var dp = _par_in_bytes(0, &lw);
+        if (dp == 0) { return 0 - 1; }
+        var t3, v3 = msk_circadian_state_from_json_a(_par_jarena, dp, load64(&lw), cs);
+        _par_got_result_words(t3, v3, cs, 7);
+        return 1;
+    }
+    return 0;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -1900,6 +2177,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "receptor") == 1) { return _par_receptor(fp, fl); }
     if (_par_eq(mp, ml, "pharmacology") == 1) { return _par_pharmacology(fp, fl); }
     if (_par_eq(mp, ml, "hpa") == 1) { return _par_hpa(fp, fl); }
+    if (_par_eq(mp, ml, "chronobiology") == 1) { return _par_chronobiology(fp, fl); }
     return 0;
 }
 

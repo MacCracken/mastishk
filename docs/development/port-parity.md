@@ -660,4 +660,31 @@ every row).
   type), and on HpaState's last two fields. The 1.x saves of `test_old_save_gets_default_kinetics` are rows.
 - **Events:** a refused tick emits only the refusal's DEBUG event (ADR 002 row 2), not the tick's TRACE; a zero `dt`
   traces, as Rust's event comes before its early return.
-- **Gates:** `scripts/gates.sh` exits 0 in 504 s at a load average of ~20 (other projects' runs): 53,281 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (145 of 147); surface parity hpa 16 of 16, the ledger 91 of 325 with every due test ported. Its bench lines ran 1.6–2.4× slow under that load, so the `hpa_tick` twin is recorded as provisional.
+- **Gates:** `scripts/gates.sh` exits 0 in 504 s at a load average of ~20 (other projects' runs): 53,281 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (145 of 147); surface parity hpa 16 of 16, the ledger 91 of 325 with every due test ported. Its bench lines ran 1.6–2.4× slow under that load; the `hpa_tick` twin, re-measured quiet at the start of part 2, is 329 ns (11.3×).
+
+### 4.13 chronobiology (M3 part 2, 2026-12-02)
+
+- **Rows:** 6,281, all ok: C 5,427, B 751, A 82, T 21.
+  - **The 24 h waveforms at 1 min** (the plan's grid): the melatonin, temperature and cortisol curves at 1,440 hours
+    each, plus edges (each peak and one ulp before it, ±24, ±1e6, ±inf, NaN); the cortisol curve also at 288 points
+    of a 23:00 wake (its window crossing midnight) and 60 random (hour, wake) pairs. Class C at 0 ulp: `cos` and `exp`
+    by MPFR, π the f64 nearest.
+  - **`wrap_24`** (class B): every boundary of its three one-period branches (0, 24, −24, 48 and one ulp around each),
+    −1e-17 (x + 24 rounds to 24, then wraps to 0), far-off values through `rem_euclid`, ±inf and NaN, and the Rust
+    test's grid of k · 0.137.
+  - **The Rust tests' extremes** (class T, 2,400 hours each): the CAR at +62.6% over the waking level 36 min after a
+    07:00 wake, following the wake (5:00 and 10:00 peaks 5 h apart), the temperature nadir at 04:30 and peak at
+    18:00, the melatonin peak at 03:00. These are the plan's references (Clow 2004, Stalder 2016, Baehr 2000).
+  - **13 scenarios** (class T), each tracking the highest melatonin, lowest temperature and highest cortisol with
+    their tick index:
+    - a dark day at 1 min, and an hour at 1 s then a day in quarter hours;
+    - a week at 1 min;
+    - a night in the dark, then a wake at 08:00 into bright light;
+    - photoperiod and light set past their limits;
+    - a phase of 10⁹ h, and refused steps.
+- **The model checks the Rust tests' claims at f64:** each assertion of chronobiology.rs's 16 tests holds on it,
+  among them the waveforms' continuity (the largest step over 4,800 points is 0.0049) and `wrap_24` against
+  `rem_euclid` on the whole grid.
+- **Fuzz:** 296 of 50,000 inputs read as a CircadianState.
+- **Benches** (quiet, medians of three; `hpa_tick` at 330–333 ns as the control): a CircadianState tick at 1 min, 353 ns at 08:00 (the cortisol decline's `cos`, the CAR's `exp`, the temperature rise's `cos`; melatonin flat) and 306 ns at 02:00 in the dark (two `cos`); the cortisol curve alone, 173 ns.
+- **Gates:** `scripts/gates.sh` exits 0 in 292 s: 59,562 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (157 of 159); surface parity chronobiology 11 of 11, the ledger 108 of 325 with every due test ported.

@@ -144,3 +144,6 @@ var _MSK_INF: f64 = 0x7FF0000000000000;
 
 # ln 2, Rust's `core::f32::consts::LN_2` under D1: the f64 constant (pharmacology's elimination rate ke = ln 2 / t½).
 var _MSK_LN_2: f64 = 0x3FE62E42FEFA39EF;
+
+# π, Rust's `core::f32::consts::PI` under D1 and D12: the f64 nearest π (chronobiology's raised-cosine ramp).
+var _MSK_PI: f64 = 0x400921FB54442D18;

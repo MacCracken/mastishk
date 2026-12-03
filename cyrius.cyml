@@ -72,4 +72,6 @@ modules = [
     "src/pharmacology.cyr",
     "src/hpa_data.cyr",
     "src/hpa.cyr",
+    "src/chronobiology_data.cyr",
+    "src/chronobiology.cyr",
 ]

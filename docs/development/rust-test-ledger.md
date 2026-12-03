@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 91 ported; 53 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 108 ported; 36 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -14,7 +14,7 @@
 | `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
 | `src/brain.rs` | 24 | 0 | 0 | 24 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
-| `src/chronobiology.rs` | 16 | 0 | 0 | 16 (M3) |
+| `src/chronobiology.rs` | 16 | 16 | 0 | — |
 | `src/circuit.rs` | 16 | 0 | 0 | 16 (M4) |
 | `src/coupling.rs` | 20 | 0 | 0 | 20 (M6) |
 | `src/dmn.rs` | 9 | 0 | 0 | 9 (M4) |
@@ -29,13 +29,29 @@
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
-| `tests/integration.rs` | 36 | 9 | 0 | 3 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **91** | **0** | |
+| `tests/integration.rs` | 36 | 10 | 0 | 2 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
+| **Total** | **325** | **108** | **0** | |
 
 ## Where each is ported
 
 | Rust test | Cyrius test |
 |---|---|
+| `src/chronobiology.rs` `test_alertness` | `tests/chronobiology.tcyr` `alertness` |
+| `src/chronobiology.rs` `test_car_follows_wake_time` | `tests/chronobiology.tcyr` `car_follows_wake_time` |
+| `src/chronobiology.rs` `test_car_rise_and_timing` | `tests/chronobiology.tcyr` `car_rise_and_timing` |
+| `src/chronobiology.rs` `test_cortisol_peaks_morning` | `tests/chronobiology.tcyr` `cortisol_peaks_morning` |
+| `src/chronobiology.rs` `test_light_suppresses_melatonin` | `tests/chronobiology.tcyr` `light_suppresses_melatonin` |
+| `src/chronobiology.rs` `test_melatonin_near_zero_by_day` | `tests/chronobiology.tcyr` `melatonin_near_zero_by_day` |
+| `src/chronobiology.rs` `test_melatonin_peaks_at_night` | `tests/chronobiology.tcyr` `melatonin_peaks_at_night` |
+| `src/chronobiology.rs` `test_negative_dt_rejected` | `tests/chronobiology.tcyr` `negative_dt_rejected` |
+| `src/chronobiology.rs` `test_negative_phase_wraps_into_range` | `tests/chronobiology.tcyr` `negative_phase_wraps_into_range` |
+| `src/chronobiology.rs` `test_phase_wraps_at_24` | `tests/chronobiology.tcyr` `phase_wraps_at_24` |
+| `src/chronobiology.rs` `test_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
+| `src/chronobiology.rs` `test_temperature_curve_range` | `tests/chronobiology.tcyr` `temperature_curve_range` |
+| `src/chronobiology.rs` `test_temperature_nadir_before_wake` | `tests/chronobiology.tcyr` `temperature_nadir_before_wake` |
+| `src/chronobiology.rs` `test_tick_advances_phase` | `tests/chronobiology.tcyr` `tick_advances_phase` |
+| `src/chronobiology.rs` `test_waveforms_are_continuous` | `tests/chronobiology.tcyr` `waveforms_are_continuous` |
+| `src/chronobiology.rs` `test_wrap_24_matches_rem_euclid` | `tests/chronobiology.tcyr` `wrap_24_matches_rem_euclid` |
 | `src/error.rs` `test_validate_dt_accepts_zero_and_positive` | `tests/error.tcyr` `accepts_zero_and_positive` |
 | `src/error.rs` `test_validate_dt_rejects_negative` | `tests/error.tcyr` `rejects_negative` |
 | `src/error.rs` `test_validate_dt_rejects_non_finite` | `tests/error.tcyr` `rejects_non_finite` |
@@ -118,6 +134,7 @@
 | `src/receptor.rs` `test_upregulation_does_not_apply_when_above_baseline` | `tests/receptor.tcyr` `upregulation_not_above_baseline` |
 | `src/receptor.rs` `test_upregulation_on_withdrawal` | `tests/receptor.tcyr` `upregulation_on_withdrawal` |
 | `src/receptor.rs` `test_zero_occupancy_maintains_baseline` | `tests/receptor.tcyr` `zero_occupancy_maintains_baseline` |
+| `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_error_display_invalid_circuit` | `tests/error.tcyr` `display_invalid_circuit` |
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |
 | `tests/integration.rs` `test_error_display_level_out_of_range` | `tests/error.tcyr` `display_level_out_of_range` |
