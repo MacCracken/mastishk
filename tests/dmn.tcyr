@@ -1,0 +1,286 @@
+# mastishk — src/dmn.cyr: Rust 1.3.0's dmn tests, ported (M4 part 3)
+# Stdlib auto-included via cyrius.cyml
+#
+# dmn.rs's 9 tests and tests/integration.rs's DmnState round trip, as they are written (D1: on f64; Rust's
+# `f32::EPSILON` tolerance kept as 2^-23). tests/golden/dmn.tsv holds every function's exact values, both sides of
+# update_rumination's branch and tick's zero test, and the tests' runs as class T rows; here also what no row reaches:
+# refused dt with the state untouched, bit-exact round trips, a refused allocation, and the three events' text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# rust src/dmn.rs: test_meditation_depth_fades
+fn meditation_depth_fades() {
+    test_group("dmn: test_meditation_depth_fades");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    var k = 0;
+    while (k < 60) {
+        var t, v = msk_dmn_state_meditate(&d, 1.0);
+        var t2, v2 = msk_dmn_state_tick(&d, 1.0);
+        k = k + 1;
+    }
+    var deep: f64 = d.meditation_depth;
+    assert_eq(deep > 0.9, 1, "sustained meditation deepens");
+    k = 0;
+    while (k < 1800) {
+        var t3, v3 = msk_dmn_state_tick(&d, 1.0);
+        k = k + 1;
+    }
+    assert_eq(d.meditation_depth < 0.01, 1, "and fades once it stops");
+    return 0;
+}
+
+# rust src/dmn.rs: test_task_engagement_suppresses_dmn
+fn task_engagement_suppresses_dmn() {
+    test_group("dmn: test_task_engagement_suppresses_dmn");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    msk_dmn_state_engage_task(&d, 1.0);
+    assert_eq(d.tpn_activation > 0.5, 1, "TPN up");
+    assert_eq(d.dmn_activation < 0.5, 1, "DMN down");
+    return 0;
+}
+
+# rust src/dmn.rs: test_rest_activates_dmn
+fn rest_activates_dmn() {
+    test_group("dmn: test_rest_activates_dmn");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.dmn_activation = 0.3;
+    msk_dmn_state_rest(&d, 1.0);
+    assert_eq(d.dmn_activation > 0.3, 1, "DMN up");
+    return 0;
+}
+
+# rust src/dmn.rs: test_meditation_suppresses_dmn
+fn meditation_suppresses_dmn() {
+    test_group("dmn: test_meditation_suppresses_dmn");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.dmn_activation = 0.8;
+    var k = 0;
+    while (k < 20) {
+        var t, v = msk_dmn_state_meditate(&d, 1.0);
+        k = k + 1;
+    }
+    assert_eq(d.dmn_activation < 0.5, 1, "DMN suppressed");
+    assert_eq(d.tpn_activation == 0.3, 1, "without engaging TPN");
+    return 0;
+}
+
+# rust src/dmn.rs: test_rumination
+fn rumination() {
+    test_group("dmn: test_rumination");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.dmn_activation = 0.8;
+    var t, v = msk_dmn_state_update_rumination(&d, -0.7, 5.0);
+    assert_eq(d.rumination > 0.0, 1, "rumination rises");
+    return 0;
+}
+
+# rust src/dmn.rs: test_serde_roundtrip
+# rust tests/integration.rs: test_dmn_state_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("dmn: test_serde_roundtrip, test_dmn_state_serde_roundtrip");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    var sb = str_builder_new();
+    var t, v = msk_dmn_state_to_json(sb, &d);
+    var d2: MskDmnState;
+    var t2, v2 = msk_dmn_state_from_json(load64(sb), load64(sb + 8), &d2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(near(d2.dmn_activation, d.dmn_activation), 1, "dmn_activation");
+    assert_eq(near(d2.tpn_activation, d.tpn_activation), 1, "tpn_activation");
+    assert_eq(near(d2.meditation_depth, d.meditation_depth), 1, "meditation_depth");
+    var t3, v3 = msk_dmn_state_meditate(&d, 3.0);
+    store64(sb + 8, 0);
+    var t4, v4 = msk_dmn_state_to_json(sb, &d);
+    var t5, v5 = msk_dmn_state_from_json(load64(sb), load64(sb + 8), &d2);
+    assert_eq(same_words(&d, &d2, 4), 1, "bit for bit");
+    return 0;
+}
+
+# rust src/dmn.rs: test_negative_dt_rejected
+fn negative_dt_rejected() {
+    test_group("dmn: test_negative_dt_rejected");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.meditation_depth = 0.4;
+    var before: MskDmnState;
+    memcpy(&before, &d, 32);
+    var t, v = msk_dmn_state_meditate(&d, -1.0);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "meditate(-1) is NegativeTimeDelta");
+    var t2, v2 = msk_dmn_state_update_rumination(&d, -0.5, -1.0);
+    assert_eq(v2, MSK_ERR_NEGATIVE_TIME_DELTA, "update_rumination(-1) is NegativeTimeDelta");
+    var nan: f64 = 0x7FF8000000000000;
+    var t3, v3 = msk_dmn_state_tick(&d, nan);
+    assert_eq(v3, MSK_ERR_NON_FINITE_TIME_DELTA, "tick(NaN) is NonFiniteTimeDelta");
+    assert_eq(same_words(&d, &before, 4), 1, "refusals leave the state untouched");
+    return 0;
+}
+
+# rust src/dmn.rs: test_self_referential
+fn self_referential() {
+    test_group("dmn: test_self_referential");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    var sr: f64 = msk_dmn_state_self_referential(&d);
+    assert_eq(sr >= 0.0 && sr <= 1.0, 1, "in [0, 1]");
+    d.dmn_activation = 0.9;
+    d.tpn_activation = 0.1;
+    var hi: f64 = msk_dmn_state_self_referential(&d);
+    assert_eq(hi > 0.5, 1, "high DMN, low TPN: high");
+    d.dmn_activation = 0.1;
+    d.tpn_activation = 0.9;
+    var lo: f64 = msk_dmn_state_self_referential(&d);
+    assert_eq(near(lo, 0.0), 1, "low DMN, high TPN: 0");
+    return 0;
+}
+
+# rust src/dmn.rs: test_rumination_decays_with_positive_valence
+fn rumination_decays_with_positive_valence() {
+    test_group("dmn: test_rumination_decays_with_positive_valence");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.dmn_activation = 0.8;
+    d.rumination = 0.5;
+    var t, v = msk_dmn_state_update_rumination(&d, 0.5, 5.0);
+    assert_eq(d.rumination < 0.5, 1, "rumination decays");
+    return 0;
+}
+
+# The branch points: update_rumination spirals only for negative valence with the DMN strictly above 0.5 (−0.0 is
+# not negative); tick fades only a nonzero depth, so −0.0 stays −0.0.
+fn branches() {
+    test_group("dmn: update_rumination's branch, tick's zero test");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.dmn_activation = 0.5;
+    d.rumination = 0.5;
+    var t, v = msk_dmn_state_update_rumination(&d, -1.0, 1.0);
+    assert_eq(d.rumination == 0.48, 1, "a DMN of exactly 0.5 decays");
+    var nz: f64 = -0.0;
+    d.dmn_activation = 0.9;
+    var t2, v2 = msk_dmn_state_update_rumination(&d, nz, 1.0);
+    assert_eq(d.rumination < 0.48, 1, "a valence of -0.0 decays");
+    d.meditation_depth = nz;
+    var t3, v3 = msk_dmn_state_tick(&d, 10.0);
+    var mw: f64 = d.meditation_depth;
+    assert_eq(memeq(&mw, &nz, 8), 1, "a depth of -0.0 is left as it is");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: both writers return
+# Err(MSK_ERR_OUT_OF_MEMORY), never exit, and never write past the buffer.
+fn refused_growth() {
+    test_group("dmn: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var s: MskDmnState;
+    msk_dmn_state_default(&s);
+    var t, v = msk_dmn_state_to_json_a(a, sb, &s);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "to_json");
+    var t2, v2 = msk_dmn_state_debug(a, sb, 1, &s);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's three events, at TRACE: engage_task's and rest's DEBUG, meditate's TRACE (the depth before the step); none at
+# INFO.
+fn events() {
+    test_group("dmn: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    msk_dmn_state_engage_task(&d, 1.0);
+    assert_eq(_ev_is("mastishk::dmn: task engaged intensity=1 dmn=0.3 tpn=0.6"), 1, "engage_task");
+    msk_dmn_state_default(&d);
+    msk_dmn_state_rest(&d, 1.0);
+    assert_eq(_ev_is("mastishk::dmn: resting duration_factor=1 dmn=0.7"), 1, "rest");
+    var t, v = msk_dmn_state_meditate(&d, 2.0);
+    assert_eq(_ev_is("mastishk::dmn: meditating dt=2 depth=0"), 1, "meditate");
+    var before = _ev_count;
+    var t2, v2 = msk_dmn_state_tick(&d, 1.0);
+    var t3, v3 = msk_dmn_state_update_rumination(&d, -0.5, 1.0);
+    assert_eq(_ev_count, before, "tick and update_rumination are silent");
+    _msk_log_apply(LOG_INFO);
+    var before2 = _ev_count;
+    msk_dmn_state_engage_task(&d, 0.5);
+    var t4, v4 = msk_dmn_state_meditate(&d, 1.0);
+    assert_eq(_ev_count, before2, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the dmn suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    meditation_depth_fades();
+    task_engagement_suppresses_dmn();
+    rest_activates_dmn();
+    meditation_suppresses_dmn();
+    rumination();
+    serde_roundtrip();
+    negative_dt_rejected();
+    self_referential();
+    rumination_decays_with_positive_valence();
+    branches();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

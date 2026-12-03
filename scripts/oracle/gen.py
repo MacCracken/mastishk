@@ -4835,9 +4835,9 @@ def plain_docs(ty, states):
     return docs
 
 
-def plain_data(module, items):
+def plain_data(module, items, enums=()):
     """src/<module>_data.cyr: each plain state's field names and its Default's literal; `items` is [(type, the
-    constants' prefix)]."""
+    constants' prefix)], `enums` [(variable, variant names, description)] written first."""
     tys = [ty for ty, _ in items]
     what = tys[0] if len(tys) == 1 else f"the {len(tys)} region states"
     out = [f"# mastishk — {module} data: {what}' field names and default literals" if len(tys) > 1 else
@@ -4850,6 +4850,8 @@ def plain_data(module, items):
            "struct literal. D1: every f32 literal is the" if len(tys) == 1 else
            "# little-endian words. The values are each state's Default struct literal. D1: every f32 literal is the",
            f"# nearest f64 of its decimal text. tests/golden/{module}.tsv pins every name and value.", ""]
+    for var, names, what in enums:
+        out += cyr_names(var, names, what)
     for ty, prefix in items:
         fields = PLAIN[ty][1]
         out += cyr_names(f"_MSK_{prefix}_FIELDS", fields, f"Rust: {module}::{ty}'s fields")
@@ -5229,7 +5231,7 @@ def cb_practice(s, dt):
 
 
 # Each region of part 1: (tick, [(action, fn)], [(reading, fn, kind)], tracked fields, fixed probe states).
-REGIONS = {
+STATE_OPS = {
     "PfcState": (pfc_tick, [("exert_control", pfc_exert), ("load_working_memory", pfc_load)],
                  [("impulse_control", lambda s: rclamp(s[0] * (1.0 - s[4] * 0.5), 0.0, 1.0), "f"),
                   ("available_capacity", lambda s: rmax(s[2] - s[1], 0.0), "f")], (0, 4), ()),
@@ -5253,30 +5255,32 @@ REGION_ARGS = [0.0, -0.0, 0.1, 0.5, 0.8, 1.0, 2.0, 3.5, 10.0, -0.5, -2.0, 1e300,
 
 
 def region_rows(m, ty, rng, fixed, scenarios):
-    """A region's rows: the plain ones, each action over states × arguments (class B), each reading over the states
-    (class B, or A for a bool), and its scenarios (class T)."""
-    tick, acts, reads, track, calls = REGIONS[ty]
+    """A plain state's rows (a region's, dmn's, eeg's): the plain ones, its multi-argument functions over states ×
+    argument sets (class C), each action over states × arguments (class B), each reading over the states (class B,
+    or A for a bool or an enum value), and its scenarios (class T)."""
+    tick, acts, reads, track, calls = STATE_OPS[ty]
+    mod = PLAIN[ty][0]
     states = plain_states(ty, rng, fixed)
     plain_rows(m, ty, states, PLAIN_DTS, tick)
     for name, fn, argsets in calls:
         for s in states[:10]:
             for args in argsets:
                 out = fn(s, *args)
-                m.row(f"regions::{ty}::{name}", "C", [f(v) for v in s] + [f(a) for a in args],
+                m.row(f"{mod}::{ty}::{name}", "C", [f(v) for v in s] + [f(a) for a in args],
                       [g.err(out)] if isinstance(out, str) else [f(v) for v in out])
     for name, fn in acts:
         for s in states[:12] + states[-4:]:
             for x in REGION_ARGS:
-                m.row(f"regions::{ty}::{name}", "B", [f(v) for v in s] + [f(x)], [f(v) for v in fn(s, x)])
+                m.row(f"{mod}::{ty}::{name}", "B", [f(v) for v in s] + [f(x)], [f(v) for v in fn(s, x)])
     for name, fn, kind in reads:
         for s in states:
             out = fn(s)
-            m.row(f"regions::{ty}::{name}", "A" if kind == "b" else "B", [f(v) for v in s],
-                  [g.b(out)] if kind == "b" else [f(out)])
+            m.row(f"{mod}::{ty}::{name}", "B" if kind == "f" else "A", [f(v) for v in s],
+                  [g.b(out)] if kind == "b" else [i(out)] if kind == "i" else [f(out)])
     for start, ops in scenarios:
         ins, outs = plain_run(start, ops, tick, acts[0][1] if acts else None, track, [fn for _, fn in acts],
                               [fn for _, fn, _ in calls])
-        m.row(f"regions::{ty}::run", "T", ins, outs)
+        m.row(f"{mod}::{ty}::run", "T", ins, outs)
 
 
 def regions_rows():
@@ -5486,7 +5490,7 @@ def ins_disgust(s, x):
 
 CALL_DTS = [0.0, -0.0, 0.016, 1.0, 60.0, 3600.0, 1e30, SUB, -1.0, NAN, INF]
 
-REGIONS.update({
+STATE_OPS.update({
     "RewardCircuitState": (rwd_tick, [("reward_cue", rwd_cue), ("receive_reward", rwd_reward)],
                            [("wanting", lambda s: s[1], "f"), ("is_craving", lambda s: s[2] > 0.4, "b")], (0, 1, 2),
                            ()),
@@ -5575,11 +5579,180 @@ def regions_data():
                                   ("AccState", "ACC_STATE"), ("InsulaState", "INSULA_STATE")])
 
 
+# ── dmn and eeg (M4 part 3) ──
+#
+# dmn.rs: DmnState (engage_task, rest, meditate, update_rumination, tick, self_referential). eeg.rs: EegBand and
+# EegState (tick_toward a target state, dominant_band, total_power). Plain states, through the same helpers.
+
+PLAIN.update({
+    "DmnState": ("dmn", ["dmn_activation", "tpn_activation", "meditation_depth", "rumination"]),
+    "EegState": ("eeg", ["delta", "theta", "alpha", "beta", "gamma"]),
+})
+
+
+def dmn_engage(s, x):
+    s = list(s)
+    s[1] = rmin(s[1] + x * 0.3, 1.0)
+    s[0] = rmax(s[0] - x * 0.2, 0.0)
+    return s
+
+
+def dmn_rest(s, x):
+    s = list(s)
+    s[0] = rmin(s[0] + x * 0.2, 1.0)
+    s[1] = rmax(s[1] - x * 0.1, 0.0)
+    return s
+
+
+def dmn_meditate(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    dm, tp, md, ru = s
+    md = rmin(md + 0.05 * dt, 1.0)
+    dm = rmax(dm - md * 0.1 * dt, 0.0)
+    ru = rmax(ru - md * 0.15 * dt, 0.0)
+    return [dm, tp, md, ru]
+
+
+def dmn_rumination(s, valence, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    s = list(s)
+    if valence < 0.0 and s[0] > 0.5:
+        push = s[0] * (-valence) * 0.1 * dt
+        s[3] = rmin(s[3] + push, 1.0)
+    else:
+        s[3] = rmax(s[3] - 0.02 * dt, 0.0)
+    return s
+
+
+def dmn_tick(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    s = list(s)
+    if s[2] != 0.0:
+        s[2] = s[2] * hpa_exp(-dt / 300.0)
+    return s
+
+
+@functools.lru_cache(maxsize=None)
+def eeg_bands():
+    body = rs.block(rs.module_src("eeg"), r"pub enum EegBand\b[^{]*\{")
+    names = re.findall(r"^\s*([A-Z]\w*),", body, re.M)
+    if names != ["Delta", "Theta", "Alpha", "Beta", "Gamma"]:
+        raise SystemExit(f"gen: EegBand's variants changed: {names}")
+    return names
+
+
+def eeg_toward(s, t0, t1, t2, t3, t4, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    a = 1.0 - hpa_exp(-0.5 * dt)
+    return [x + (tg - x) * a for x, tg in zip(s, (t0, t1, t2, t3, t4))]
+
+
+def eeg_dominant(s):
+    """dominant_band: Iterator::max_by over (power, band) with partial_cmp, NaN comparing Equal; std's max_by keeps
+    the later element unless the earlier compares Greater."""
+    best = 0
+    for k in range(1, 5):
+        if not s[best] > s[k]:
+            best = k
+    return best
+
+
+def eeg_total(s):
+    return s[0] + s[1] + s[2] + s[3] + s[4]
+
+
+STATE_OPS.update({
+    "DmnState": (dmn_tick, [("engage_task", dmn_engage), ("rest", dmn_rest)],
+                 [("self_referential", lambda s: rclamp(s[0] - s[1] * 0.5, 0.0, 1.0), "f")], (0, 2, 3),
+                 [("meditate", dmn_meditate, [(dt,) for dt in (0.0, -0.0, 0.016, 1.0, 5.0, 20.0, 60.0, 1e30, SUB,
+                                                               -1.0, NAN, INF)]),
+                  ("update_rumination", dmn_rumination,
+                   [(v, dt) for v in (-0.7, -1.0, 0.5, 0.0, -0.0, -SUB, NAN, -INF, 2.0)
+                    for dt in (0.0, 1.0, 5.0, 60.0, 1e30, -1.0, NAN)])]),
+    "EegState": (None, [], [("dominant_band", eeg_dominant, "i"), ("total_power", eeg_total, "f")], (0, 1, 2, 3, 4),
+                 [("tick_toward", eeg_toward,
+                   [tg + (dt,) for tg in ((0.8, 0.1, 0.05, 0.02, 0.01), (0.1, 0.15, 0.5, 0.3, 0.1),
+                                          (1.0, 1.0, 1.0, 1.0, 1.0), (NAN, 0.5, 0.5, 0.5, 0.5),
+                                          (-1.0, 2.0, INF, 0.0, -0.0))
+                    for dt in (0.0, -0.0, 0.016, 1.0, 2.0, 60.0, 1e30, -1.0, NAN)])]),
+})
+
+
+def dmn_rows():
+    """dmn.rs (M4 part 3): DmnState's Default, tick (class C: the meditation fade's `exp`, skipped at a zero depth),
+    meditate and update_rumination (class C, their branches each side), the two actions and self_referential (class
+    B), the Rust tests' runs (class T), serde documents and Debug text."""
+    m = g.Module("dmn")
+    rng = Rng(0x646D6E31)  # "dmn1"
+    w = lambda **c: plain_with("DmnState", **c)  # noqa: E731
+    D = list(plain_default("DmnState"))
+    region_rows(m, "DmnState", rng, [
+        w(dmn_activation=0.5), w(dmn_activation=next_up(0.5)), w(dmn_activation=next_down(0.5)),
+        w(dmn_activation=0.8, rumination=0.5), w(meditation_depth=1.0), w(meditation_depth=-0.0),
+        w(meditation_depth=NAN), w(dmn_activation=0.9, tpn_activation=0.1), w(dmn_activation=0.1, tpn_activation=0.9),
+        w(rumination=INF)], [
+        (D, [("call", 0, (1.0,), 1), ("tick", 1.0, 1)] * 60 + [("tick", 1.0, 1800)]),
+        (D, [("act", 1.0)]),
+        (w(dmn_activation=0.3), [("do", 1, 1.0)]),
+        (w(dmn_activation=0.8), [("call", 0, (1.0,), 20)]),
+        (w(dmn_activation=0.8), [("call", 1, (-0.7, 5.0), 1)]),
+        (w(dmn_activation=0.8, rumination=0.5), [("call", 1, (0.5, 5.0), 1)]),
+        (D, [("call", 0, (-1.0,), 1)]),
+        (D, [("call", 1, (-0.5, -1.0), 1)]),
+        (D, [("call", 0, (0.016,), 3750), ("scan", 0.016, 3750)]),
+        (w(dmn_activation=0.9), [("call", 1, (-1.0, 1.0), 60), ("call", 0, (1.0,), 30), ("scan", 1.0, 600)]),
+    ])
+    return m
+
+
+def eeg_rows():
+    """eeg.rs (M4 part 3): EegBand's Debug and serde; EegState's Default, tick_toward a target (class C: one `exp` by
+    MPFR), dominant_band (std's max_by: ties and NaN take the later band) and total_power, the Rust tests' runs (class
+    T), serde documents and Debug text."""
+    m = g.Module("eeg")
+    rng = Rng(0x65656731)  # "eeg1"
+    bands = eeg_bands()
+    for k, v in enumerate(bands):
+        m.row("eeg::EegBand::debug", "A", [g.e("EegBand", v), i(k)], [g.s(v), g.s(v)])
+        m.row("eeg::EegBand::to_json", "A", [g.e("EegBand", v), i(k)], [g.s(f'"{v}"')])
+    for doc in rc_unit_docs(bands):
+        k = rc_try(lambda x: serde_unit(x, bands), doc)
+        m.row("eeg::EegBand::from_json", "A", [g.sb(doc)], [g.err("Deserialize") if k is None else i(k)])
+    D = list(plain_default("EegState"))
+    region_rows(m, "EegState", rng, [
+        [0.5] * 5, [0.1, 0.5, 0.5, 0.2, 0.1], [0.9, 0.1, 0.9, 0.1, 0.9], [NAN, 0.1, 0.5, 0.3, 0.1],
+        [0.1, NAN, 0.5, 0.3, 0.1], [0.1, 0.2, 0.5, 0.3, NAN], [NAN] * 5, [-0.0, 0.0, -0.0, 0.0, -0.0],
+        [INF, 0.5, INF, 0.1, 0.0], [-INF, -1.0, -2.0, -3.0, -4.0], [0.8, 0.1, 0.05, 0.02, 0.01]], [
+        (D, [("call", 0, (0.8, 0.1, 0.05, 0.02, 0.01, 1.0), 100)]),
+        (D, [("call", 0, (0.8, 0.1, 0.05, 0.02, 0.01, 0.016), 375)]),
+        (D, [("call", 0, (0.05, 0.6, 0.2, 0.1, 0.05, 0.1), 50), ("call", 0, (0.1, 0.15, 0.5, 0.3, 0.1, 2.0), 5)]),
+        (D, [("call", 0, (0.1, 0.1, 0.1, 0.1, 0.1, -1.0), 1)]),
+    ])
+    return m
+
+
+def dmn_data():
+    return plain_data("dmn", [("DmnState", "DMN_STATE")])
+
+
+def eeg_data():
+    return plain_data("eeg", [("EegState", "EEG_STATE")],
+                      [("_MSK_EEG_BAND_NAMES", eeg_bands(), "Rust: EegBand's variants")])
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
            ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
-           ("regions", regions_rows)]
+           ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows)]
 
 
 def outputs():
@@ -5599,6 +5772,8 @@ def outputs():
     out["src/gut_brain_data.cyr"] = gut_brain_data()
     out["src/autonomic_data.cyr"] = autonomic_data()
     out["src/regions_data.cyr"] = regions_data()
+    out["src/dmn_data.cyr"] = dmn_data()
+    out["src/eeg_data.cyr"] = eeg_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

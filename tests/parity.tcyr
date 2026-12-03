@@ -72,6 +72,10 @@ include "src/autonomic_data.cyr"
 include "src/autonomic.cyr"
 include "src/regions_data.cyr"
 include "src/regions.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+include "src/eeg_data.cyr"
+include "src/eeg.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -2464,7 +2468,7 @@ fn _par_sleep_text(fp, fl): i64 {
 # src/inflammation.cyr, src/gut_brain.cyr and src/autonomic.cyr (M3 part 4) and src/regions.cyr (M4): plain states of
 # f64 words, through one dispatcher by kind — 1 InflammationState, 2 GutBrainState, 3 AutonomicState, 11 PfcState,
 # 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState, 16 RewardCircuitState,
-# 17 LocusCoeruleusState, 18 RapheState, 19 AccState, 20 InsulaState.
+# 17 LocusCoeruleusState, 18 RapheState, 19 AccState, 20 InsulaState, 21 DmnState (dmn.rs), 22 EegState (eeg.rs).
 
 var _par_pl[64];
 
@@ -2472,7 +2476,7 @@ var _par_pl[64];
 fn _par_pl_n(kind): i64 {
     if (kind == 3 || kind == 17 || kind == 19) { return 3; }
     if (kind == 18) { return 2; }
-    if (kind == 20) { return 4; }
+    if (kind == 20 || kind == 21) { return 4; }
     if (kind >= 11) { return 5; }
     return 4;
 }
@@ -2492,6 +2496,8 @@ fn _par_pl_default(kind, w) {
     if (kind == 18) { msk_raphe_state_default(w); }
     if (kind == 19) { msk_acc_state_default(w); }
     if (kind == 20) { msk_insula_state_default(w); }
+    if (kind == 21) { msk_dmn_state_default(w); }
+    if (kind == 22) { msk_eeg_state_default(w); }
     return 0;
 }
 
@@ -2509,12 +2515,14 @@ fn _par_pl_tick(kind, w, dt: f64): Result {
     if (kind == 17) { return msk_locus_coeruleus_state_tick(w, dt); }
     if (kind == 19) { return msk_acc_state_tick(w, dt); }
     if (kind == 20) { return msk_insula_state_tick(w, dt); }
+    if (kind == 21) { return msk_dmn_state_tick(w, dt); }
     return msk_cerebellum_state_tick(w, dt);
 }
 
 # Plain state `kind`'s multi-argument function `k` on `w`, its arguments the `na` f64 words at `args`: 17, 0
 # tick_toward(resting, dt); 18, 0 tick(serotonin, dt), 1 tick_with_autoreceptor(serotonin, ht1a, dt); 20, 0
-# update_from_body(sympathetic, sickness, dt), which returns nothing (Ok(0) here). Err(-1) for no such function.
+# update_from_body(sympathetic, sickness, dt), which returns nothing (Ok(0) here); 21, 0 meditate(dt), 1
+# update_rumination(valence, dt); 22, 0 tick_toward(the target's five powers, dt). Err(-1) for no such function.
 #must_use
 fn _par_pl_call(kind, w, k, na, args): Result {
     var a0: f64 = load64(args);
@@ -2527,6 +2535,14 @@ fn _par_pl_call(kind, w, k, na, args): Result {
         msk_insula_state_update_from_body(w, a0, a1, a2);
         return Ok(0);
     }
+    if (kind == 21 && k == 0 && na == 1) { return msk_dmn_state_meditate(w, a0); }
+    if (kind == 21 && k == 1 && na == 2) { return msk_dmn_state_update_rumination(w, a0, a1); }
+    if (kind == 22 && k == 0 && na == 6) {
+        var tg: MskEegState;
+        memcpy(&tg, args, 40);
+        var a5: f64 = load64(args + 40);
+        return msk_eeg_state_tick_toward(w, &tg, a5);
+    }
     return Err(0 - 1);
 }
 
@@ -2536,6 +2552,9 @@ fn _par_pl_call_index(kind, mp, ml, na): i64 {
     if (kind == 18 && _par_eq(mp, ml, "tick") == 1) { store64(na, 2); return 0; }
     if (kind == 18 && _par_eq(mp, ml, "tick_with_autoreceptor") == 1) { store64(na, 3); return 1; }
     if (kind == 20 && _par_eq(mp, ml, "update_from_body") == 1) { store64(na, 3); return 0; }
+    if (kind == 21 && _par_eq(mp, ml, "meditate") == 1) { store64(na, 1); return 0; }
+    if (kind == 21 && _par_eq(mp, ml, "update_rumination") == 1) { store64(na, 2); return 1; }
+    if (kind == 22 && _par_eq(mp, ml, "tick_toward") == 1) { store64(na, 6); return 0; }
     return 0 - 1;
 }
 
@@ -2565,6 +2584,8 @@ fn _par_pl_act(kind, w, k, x: f64): i64 {
     if (kind == 19 && k == 0) { msk_acc_state_signal_conflict(w, x); return 1; }
     if (kind == 19 && k == 1) { msk_acc_state_signal_error(w, x); return 1; }
     if (kind == 20 && k == 0) { msk_insula_state_signal_disgust(w, x); return 1; }
+    if (kind == 21 && k == 0) { msk_dmn_state_engage_task(w, x); return 1; }
+    if (kind == 21 && k == 1) { msk_dmn_state_rest(w, x); return 1; }
     return 0;
 }
 
@@ -2591,6 +2612,8 @@ fn _par_pl_act_index(kind, mp, ml): i64 {
     if (kind == 19 && _par_eq(mp, ml, "signal_conflict") == 1) { return 0; }
     if (kind == 19 && _par_eq(mp, ml, "signal_error") == 1) { return 1; }
     if (kind == 20 && _par_eq(mp, ml, "signal_disgust") == 1) { return 0; }
+    if (kind == 21 && _par_eq(mp, ml, "engage_task") == 1) { return 0; }
+    if (kind == 21 && _par_eq(mp, ml, "rest") == 1) { return 1; }
     return 0 - 1;
 }
 
@@ -2638,6 +2661,13 @@ fn _par_pl_read(kind, w, mp, ml): i64 {
         r = msk_raphe_state_serotonin_synthesis_modifier(w);
     } elif (kind == 19 && _par_eq(mp, ml, "control_demand") == 1) {
         r = msk_acc_state_control_demand(w);
+    } elif (kind == 21 && _par_eq(mp, ml, "self_referential") == 1) {
+        r = msk_dmn_state_self_referential(w);
+    } elif (kind == 22 && _par_eq(mp, ml, "dominant_band") == 1) {
+        _par_got_i(msk_eeg_state_dominant_band(w));
+        return 1;
+    } elif (kind == 22 && _par_eq(mp, ml, "total_power") == 1) {
+        r = msk_eeg_state_total_power(w);
     } else {
         found = 0;
     }
@@ -2659,6 +2689,8 @@ fn _par_pl_to_json(kind, sb, w): i64 {
     if (kind == 18) { var tb, vb = msk_raphe_state_to_json(sb, w); return is_err_result(tb); }
     if (kind == 19) { var tc, vc = msk_acc_state_to_json(sb, w); return is_err_result(tc); }
     if (kind == 20) { var td, vd = msk_insula_state_to_json(sb, w); return is_err_result(td); }
+    if (kind == 21) { var te, ve = msk_dmn_state_to_json(sb, w); return is_err_result(te); }
+    if (kind == 22) { var tf, vf = msk_eeg_state_to_json(sb, w); return is_err_result(tf); }
     var t8, v8 = msk_cerebellum_state_to_json(sb, w);
     return is_err_result(t8);
 }
@@ -2677,6 +2709,8 @@ fn _par_pl_debug(kind, a, sb, alt, w): i64 {
     if (kind == 18) { var tb, vb = msk_raphe_state_debug(a, sb, alt, w); return is_err_result(tb); }
     if (kind == 19) { var tc, vc = msk_acc_state_debug(a, sb, alt, w); return is_err_result(tc); }
     if (kind == 20) { var td, vd = msk_insula_state_debug(a, sb, alt, w); return is_err_result(td); }
+    if (kind == 21) { var te, ve = msk_dmn_state_debug(a, sb, alt, w); return is_err_result(te); }
+    if (kind == 22) { var tf, vf = msk_eeg_state_debug(a, sb, alt, w); return is_err_result(tf); }
     var t8, v8 = msk_cerebellum_state_debug(a, sb, alt, w);
     return is_err_result(t8);
 }
@@ -2696,6 +2730,8 @@ fn _par_pl_from_json(kind, a, dp, n, w): Result {
     if (kind == 18) { return msk_raphe_state_from_json_a(a, dp, n, w); }
     if (kind == 19) { return msk_acc_state_from_json_a(a, dp, n, w); }
     if (kind == 20) { return msk_insula_state_from_json_a(a, dp, n, w); }
+    if (kind == 21) { return msk_dmn_state_from_json_a(a, dp, n, w); }
+    if (kind == 22) { return msk_eeg_state_from_json_a(a, dp, n, w); }
     return msk_cerebellum_state_from_json_a(a, dp, n, w);
 }
 
@@ -2711,6 +2747,15 @@ fn _par_pl_track(kind, tr): i64 {
     if (kind == 16 || kind == 17 || kind == 19) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 2); return 3; }
     if (kind == 18) { store64(tr, 0); return 1; }
     if (kind == 20) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 3); return 3; }
+    if (kind == 21) { store64(tr, 0); store64(tr + 8, 2); store64(tr + 16, 3); return 3; }
+    if (kind == 22) {
+        var q = 0;
+        while (q < 5) {
+            store64(tr + 8 * q, q);
+            q = q + 1;
+        }
+        return 5;
+    }
     store64(tr, 0);
     store64(tr + 8, 2);
     store64(tr + 16, 4);
@@ -2723,7 +2768,7 @@ fn _par_pl_track(kind, tr): i64 {
 # row with its error.
 fn _par_pl_run(kind, w, n): i64 {
     var nf = _par_pl_n(kind);
-    var tr[24];
+    var tr[48];
     var nt = _par_pl_track(kind, &tr);
     var sc[384];
     var ns = 0;
@@ -2745,8 +2790,8 @@ fn _par_pl_run(kind, w, n): i64 {
         } elif (op == 6) {
             var ci = _par_in(k + 1);
             var na = _par_in(k + 2);
-            if (na > 3) { return 0 - 1; }
-            var cargs[24];
+            if (na > 8) { return 0 - 1; }
+            var cargs[64];
             var u0 = 0;
             while (u0 < na) {
                 store64(&cargs + 8 * u0, _par_in(k + 3 + u0));
@@ -2845,7 +2890,7 @@ fn _par_plain(kind, fp, fl, ty): i64 {
     var ci = _par_pl_call_index(kind, mp, ml, &naw);
     if (ci >= 0 && n == nf + load64(&naw)) {
         _par_load_words(w, 0, nf);
-        var cargs[24];
+        var cargs[64];
         _par_load_words(&cargs, nf, load64(&naw));
         var tcl, vcl = _par_pl_call(kind, w, ci, load64(&naw), &cargs);
         if (is_err_result(tcl) == 1 && vcl < 0) { return 0 - 1; }
@@ -2924,6 +2969,45 @@ fn _par_regions(fp, fl): i64 {
     return r;
 }
 
+# The eeg rows: EegBand's (Debug, serde; a variant input is its name and its value, a read variant its value), then
+# EegState's.
+fn _par_eeg(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    if (_par_eq(fp, fl, "eeg::EegBand::debug") == 1 && n == 2) {
+        var alt = 0;
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t, v = msk_eeg_band_debug(default_alloc(), sb, alt, _par_in(1));
+            if (is_err_result(t) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    if (_par_eq(fp, fl, "eeg::EegBand::to_json") == 1 && n == 2) {
+        var t2, v2 = msk_eeg_band_to_json(sb, _par_in(1));
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "eeg::EegBand::from_json") == 1 && n == 1) {
+        if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+        reset_via(_par_jarena);
+        var lw[8];
+        var dp = _par_in_bytes(0, &lw);
+        if (dp == 0) { return 0 - 1; }
+        var kw[8];
+        var t3, v3 = msk_eeg_band_from_json_a(_par_jarena, dp, load64(&lw), &kw);
+        _par_got_result_words(t3, v3, &kw, 0);
+        if (is_err_result(t3) == 0) { _par_got_i(load64(&kw)); }
+        return 1;
+    }
+    return _par_plain(22, fp, fl, "eeg::EegState::");
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -2947,6 +3031,8 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "gut_brain") == 1) { return _par_plain(2, fp, fl, "gut_brain::GutBrainState::"); }
     if (_par_eq(mp, ml, "autonomic") == 1) { return _par_plain(3, fp, fl, "autonomic::AutonomicState::"); }
     if (_par_eq(mp, ml, "regions") == 1) { return _par_regions(fp, fl); }
+    if (_par_eq(mp, ml, "dmn") == 1) { return _par_plain(21, fp, fl, "dmn::DmnState::"); }
+    if (_par_eq(mp, ml, "eeg") == 1) { return _par_eeg(fp, fl); }
     return 0;
 }
 

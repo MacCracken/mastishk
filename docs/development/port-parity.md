@@ -789,3 +789,23 @@ every row).
   LocusCoeruleusState tick at 60 fps after `fire_phasic(1.0)`, 130 ns (two `exp`s); a RapheState
   `tick_with_autoreceptor` at 60 fps, 73 ns (one).
 - **Gates:** `scripts/gates.sh` exits 0 in 308 s: 80,388 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (311 of 313); surface parity regions 99 of 99, the ledger 174 of 325 with every due test ported. Two earlier runs at a load of 4–7 lost suites' output under wine (receptor, error, hpa and the smoke suite, none changed here: the truncation §5 step 8 warns of); wine passed alone three times, then the whole run passed in a quiet window. The first run also caught a duplicate local in the new benches.
+
+### 4.18 dmn and eeg (M4 part 3, 2026-12-02)
+
+- **Rows:** 2,606, all ok: dmn 2,000 (C 1,370, B 575, A 45, T 10), eeg 606 (C 450, A 120, B 32, T 4).
+  - **dmn's branch points, each side:** `update_rumination` at valences −0.7, −1, 0.5, 0, −0, −subnormal, NaN, −inf
+    and 2 against DMN activations at 0.5 and one ulp either side (the spiral needs `valence < 0 && dmn > 0.5`);
+    `tick` at depths −0 (left as it is: `!= 0.0` is false) and NaN (faded: NaN `!= 0.0` is true).
+  - **eeg's `dominant_band`** (class A) on all-equal powers (Gamma, the last), two tied maxima (the later), NaN in the
+    first, second and last positions, all NaN (Gamma), ±0 mixes and infinities: std's `max_by` keeps the running best
+    only when it compares Greater, and `partial_cmp`'s None reads as Equal.
+  - **`tick_toward`** (class C) over five targets (one with NaN, one with ±inf and −0) × nine `dt`.
+  - **Scenarios** (class T): every Rust test's run (60 s of meditation then 30 min of fading; 20 s of meditation;
+    100 s toward deep sleep), plus 60 fps runs and refused steps.
+- **The model checks the Rust tests' claims at f64:** each assertion of the 13 tests holds on it (60 s of meditation
+  reach a depth of 0.9967).
+- **Fuzz:** 3,733 reads of 50,000 inputs by the twelve region, DMN and EEG readers.
+- **Benches** (no Rust twins; medians of three at a load of ~5.5, `hpa_tick` at 344–390 ns as the control; each
+  read the same in all three runs): a DmnState `meditate` then `tick` at 1 s, 96 ns; an EegState `tick_toward` at
+  60 fps, 89 ns (one `exp` each).
+- **Gates:** `scripts/gates.sh` exits 0 in 304 s: 82,994 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (338 of 340); surface parity dmn 11 of 11 and eeg 17 of 17, the ledger 188 of 325 with every due test ported.

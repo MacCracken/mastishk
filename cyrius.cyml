@@ -84,4 +84,8 @@ modules = [
     "src/autonomic.cyr",
     "src/regions_data.cyr",
     "src/regions.cyr",
+    "src/dmn_data.cyr",
+    "src/dmn.cyr",
+    "src/eeg_data.cyr",
+    "src/eeg.cyr",
 ]

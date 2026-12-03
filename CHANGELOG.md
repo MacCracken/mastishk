@@ -89,6 +89,28 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **dmn and eeg** (M4 part 3) — `src/dmn.cyr` and `src/eeg.cyr`, the ports of `dmn.rs` and `eeg.rs`:
+  - `MskDmnState` with `default`, `engage_task`, `rest`, `meditate`, `update_rumination` (the rumination spiral for
+    negative valence and a DMN above 0.5), `tick` (the meditation depth's 5-minute fade, applied only to a nonzero
+    depth, as Rust's `!= 0.0` reads) and `self_referential`;
+  - `MskEegBand` (Delta … Gamma) with its name, serde codecs and Debug, and `MskEegState` with `default`,
+    `tick_toward` a target state, `dominant_band` and `total_power`. `dominant_band` follows Rust's `Iterator::max_by`
+    with `partial_cmp`: on a tie, or a comparison with NaN, the later band wins;
+  - serde codecs and Debug for both states, and the four events.
+
+  The names and Defaults are generated into `src/dmn_data.cyr` and `src/eeg_data.cyr`.
+- **The rows** — 2,606 golden rows, all ok: dmn 2,000 (C 1,370 at 0 ulp, B 575, A 45, T 10), eeg 606 (C 450, A 120,
+  B 32, T 4). The branch points are tested on both sides: `update_rumination`'s valence at ±0 and DMN at 0.5 ±1 ulp,
+  and `tick` at depths of −0 and NaN. `dominant_band` is tested on ties, NaN in each position, and all NaN. The
+  scenarios (class T) are every Rust test's run. The model checks the 13 tests' assertions at f64.
+- **Tests** — `tests/dmn.tcyr` (32 assertions) and `tests/eeg.tcyr` (19): dmn.rs's 9 tests, tests/integration.rs's
+  DmnState round trip, and eeg.rs's 4, plus the branch points, refused `dt`, refused allocations and the events'
+  text.
+- **Benchmarks** (no Rust twins), medians of three runs: a DMN step at 1 s (`meditate` then `tick`) 96 ns, an EEG
+  `tick_toward` at 60 fps 89 ns (one `exp` each).
+- **Tooling:** the plain-state row helper (`region_rows`) serves any module now, readings may return an enum value,
+  and `plain_data` writes enum name lists. In the harness, a multi-argument call takes up to eight arguments (eeg's
+  `tick_toward` passes a whole target state).
 - **regions, part 2** (M4 part 2) — the other five region states, which completes `regions.rs` (99 of 99 public
   items, its 30 tests):
   - `MskRewardCircuitState` (`reward_cue`, `receive_reward`, `wanting`, `is_craving`);

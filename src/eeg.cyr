@@ -1,0 +1,201 @@
+# eeg.cyr — EEG band powers as observable correlates of brain state (Rust 1.3.0's `eeg.rs`, M4 part 3).
+#
+# The band powers are not simulated from spike trains: the whole brain (M6) derives them from the sleep stage, arousal,
+# PFC activity, meditation depth and amygdala activation. Delta (0.5–4 Hz): deep sleep (NREM3); theta (4–8 Hz): light
+# sleep, meditation, memory encoding; alpha (8–12 Hz): relaxed wakefulness, eyes closed; beta (12–30 Hz): active
+# thinking, focused attention; gamma (30–100 Hz): active processing, perceptual binding.
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). The
+# names and the Default's literal come from src/eeg_data.cyr, generated from the source.
+
+# ── the band ──
+
+# EEG frequency band (Rust's `#[non_exhaustive]` EegBand; ADR 002 row 9). A value that is no variant writes `Unknown`
+# in Debug and serde, which no reader takes.
+enum MskEegBand {
+    MSK_EEG_BAND_DELTA = 0;
+    MSK_EEG_BAND_THETA = 1;
+    MSK_EEG_BAND_ALPHA = 2;
+    MSK_EEG_BAND_BETA = 3;
+    MSK_EEG_BAND_GAMMA = 4;
+}
+
+# The number of EegBand variants: every value is in 0 .. MSK_EEG_BAND_COUNT - 1.
+const MSK_EEG_BAND_COUNT = 5;
+
+# A band's Rust variant name (`"Alpha"`), its Debug and serde text, or "Unknown" for a value that is no variant.
+#must_use
+fn msk_eeg_band_name(k): cstring {
+    return _msk_name_at(&_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, k);
+}
+
+# Appends band `k` as serde_json writes an EegBand (`"Delta"`), on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_eeg_band_to_json_a(a, sb, k): Result {
+    if (_msk_jw_unit(a, sb, msk_eeg_band_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_eeg_band_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_eeg_band_to_json(sb, k): Result {
+    return msk_eeg_band_to_json_a(default_alloc(), sb, k);
+}
+
+# Reads an EegBand from the `n`-byte document at `buf` (`"Beta"` or `{"Beta":null}`), its tree on allocator `a`: Ok(0)
+# with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+#must_use
+fn msk_eeg_band_from_json_a(a, buf, n, out): Result {
+    var kw[8];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_unit(v, &_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, &kw) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "EegBand", 7));
+    }
+    store64(out, load64(&kw));
+    return Ok(0);
+}
+
+# msk_eeg_band_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_eeg_band_from_json(buf, n, out): Result {
+    return msk_eeg_band_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends band `k` as the derive writes it, its variant name in both forms: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_eeg_band_debug(a, sb, alt, k): Result {
+    if (_msk_dbg_text(a, sb, msk_eeg_band_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── the state ──
+
+# EEG band powers (0.0–1.0 each): delta, theta, alpha, beta and gamma.
+struct MskEegState {
+    delta: f64;
+    theta: f64;
+    alpha: f64;
+    beta: f64;
+    gamma: f64;
+}
+
+#assert sizeof(MskEegState) == 40, "MskEegState: five f64s";
+
+# Fills *out with Rust's EegState::default(), relaxed wakefulness (src/eeg_data.cyr).
+fn msk_eeg_state_default(out: *MskEegState) {
+    out.delta = MSK_EEG_STATE_DEFAULT_DELTA;
+    out.theta = MSK_EEG_STATE_DEFAULT_THETA;
+    out.alpha = MSK_EEG_STATE_DEFAULT_ALPHA;
+    out.beta = MSK_EEG_STATE_DEFAULT_BETA;
+    out.gamma = MSK_EEG_STATE_DEFAULT_GAMMA;
+    return 0;
+}
+
+# Moves each band's power toward `target`'s over dt seconds, with one step factor 1 − exp(−0.5 · dt) (a ~2 s
+# transition). Ok(0), or Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state
+# unchanged. `target` may be `p` itself. Mirrors `EegState::tick_toward`, and its TRACE event.
+#must_use
+fn msk_eeg_state_tick_toward(p: *MskEegState, target: *MskEegState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var k: f64 = -0.5;
+    var q: f64 = k * dt;
+    var e: f64 = _msk_km_cr_exp(q);
+    var a: f64 = 1.0 - e;
+    var w = p;
+    var tw = target;
+    var j = 0;
+    while (j < 5) {
+        var x: f64 = load64(w + 8 * j);
+        var tg: f64 = load64(tw + 8 * j);
+        var gap: f64 = tg - x;
+        var step: f64 = gap * a;
+        var y: f64 = x + step;
+        store64(w + 8 * j, y);
+        j = j + 1;
+    }
+    if (_msk_trace_on() == 1) {
+        var de: f64 = p.delta;
+        var al: f64 = p.alpha;
+        var be: f64 = p.beta;
+        _msk_trace_f3("mastishk::eeg", "EEG tick", "delta", de, "alpha_band", al, "beta", be);
+    }
+    return Ok(0);
+}
+
+# The dominant band, the one of highest power (an EegBand value). As Rust's `Iterator::max_by` with `partial_cmp`
+# does, a band replaces the one so far unless that one is strictly greater: ties go to the later band, and a
+# comparison with NaN (Equal there) too. Mirrors `EegState::dominant_band`.
+#must_use
+#pure
+fn msk_eeg_state_dominant_band(p: *MskEegState): i64 {
+    var w = p;
+    var best = 0;
+    var j = 1;
+    while (j < 5) {
+        var b: f64 = load64(w + 8 * best);
+        var c: f64 = load64(w + 8 * j);
+        if (b > c) {
+            j = j + 1;
+        } else {
+            best = j;
+            j = j + 1;
+        }
+    }
+    return best;
+}
+
+# The total power: delta + theta + alpha + beta + gamma, summed in that order. Mirrors `EegState::total_power`.
+#must_use
+#pure
+fn msk_eeg_state_total_power(p: *MskEegState): f64 {
+    var s1: f64 = p.delta + p.theta;
+    var s2: f64 = s1 + p.alpha;
+    var s3: f64 = s2 + p.beta;
+    var s4: f64 = s3 + p.gamma;
+    return s4;
+}
+
+# ── serde (D6, ADR 004) and Debug (D11) ──
+
+# Appends EegState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_eeg_state_to_json_a(a, sb, p: *MskEegState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 5, &_MSK_EEG_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_eeg_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_eeg_state_to_json(sb, p: *MskEegState): Result {
+    return msk_eeg_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an EegState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_eeg_state_from_json_a(a, buf, n, out: *MskEegState): Result {
+    var w[40];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 5, &_MSK_EEG_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "EegState", 8));
+    }
+    memcpy(out, &w, 40);
+    return Ok(0);
+}
+
+# msk_eeg_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_eeg_state_from_json(buf, n, out: *MskEegState): Result {
+    return msk_eeg_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends EegState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_eeg_state_debug(a, sb, alt, p: *MskEegState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "EegState", p, 5, &_MSK_EEG_STATE_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}

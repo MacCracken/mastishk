@@ -18,7 +18,8 @@
 # (no Rust twin) at 08:00 and at 02:00 in the dark, and the cortisol curve alone. Part 3 (no Rust twin: sleep is in
 # Rust's benches only inside the M6 composites): tick_adenosine awake, a 1-minute night step, and a 7.5 h step through
 # 18 stage transitions. Part 4 (no Rust twins): the inflammation, gut-brain and autonomic ticks. M4 part 1 (no Rust
-# twins): the PFC, amygdala and cerebellum ticks. Part 2 (no Rust twins): the LC and raphe ticks.
+# twins): the PFC, amygdala and cerebellum ticks. Part 2 (no Rust twins): the LC and raphe ticks. Part 3 (no Rust
+# twins): a DMN meditation step and an EEG tick_toward.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -51,6 +52,10 @@ include "src/autonomic_data.cyr"
 include "src/autonomic.cyr"
 include "src/regions_data.cyr"
 include "src/regions.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+include "src/eeg_data.cyr"
+include "src/eeg.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -690,6 +695,49 @@ fn main(): i64 {
     while (i < n) {
         rphq = rph;
         var trp, vrp = msk_raphe_state_tick_with_autoreceptor(&rphq, s5, av, step);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # A DMN step at 1 s while meditating: meditate then tick (the depth's 5-minute fade, one `exp`), cloned per
+    # iteration from 30 s into a session.
+    var dmn: MskDmnState;
+    msk_dmn_state_default(&dmn);
+    var md0 = 0;
+    while (md0 < 30) {
+        var tm0, vm0 = msk_dmn_state_meditate(&dmn, 1.0);
+        md0 = md0 + 1;
+    }
+    var dq: MskDmnState;
+    b = bench_new("dmn: DmnState meditate + tick, dt 1 s");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        dq = dmn;
+        var tdm, vdm = msk_dmn_state_meditate(&dq, 1.0);
+        var tdt, vdt = msk_dmn_state_tick(&dq, 1.0);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # An EegState tick_toward a deep-sleep target at dt 0.016, cloned per iteration: one `exp`, five relaxations.
+    var eeg: MskEegState;
+    msk_eeg_state_default(&eeg);
+    var etg: MskEegState;
+    etg.delta = 0.8;
+    etg.theta = 0.1;
+    etg.alpha = 0.05;
+    etg.beta = 0.02;
+    etg.gamma = 0.01;
+    var eq: MskEegState;
+    b = bench_new("eeg: EegState tick_toward, dt 0.016");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        eq = eeg;
+        var tee, vee = msk_eeg_state_tick_toward(&eq, &etg, step);
         i = i + 1;
     }
     bench_batch_stop(b, n);
