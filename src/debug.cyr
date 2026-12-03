@@ -228,3 +228,27 @@ fn _msk_dbg_f64_fields(a, sb, alt, depth, name, w, n, names): i64 {
     }
     return e | _msk_dbg_struct_end(a, sb, alt, depth, n);
 }
+
+# Appends an enum field's `name: Variant` and the separator after it: 0, or -1.
+fn _msk_dbg_unit_field(a, sb, alt, depth, name, first, variant): i64 {
+    var e = _msk_dbg_field(a, sb, alt, depth, name, first);
+    e = e | _msk_dbg_text(a, sb, variant);
+    return e | _msk_dbg_next(a, sb, alt);
+}
+
+# Appends the f64 fields `from` .. `to` - 1 of the struct at `w`, named from `name` on in the list: 0, or -1. Returns
+# through *np the name after the last one written.
+fn _msk_dbg_f64_run(a, sb, alt, depth, w, from, to, name, np): i64 {
+    var e = 0;
+    var k = from;
+    while (k < to) {
+        e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_dbg_f64(a, sb, x);
+        e = e | _msk_dbg_next(a, sb, alt);
+        name = name + strlen(name) + 1;
+        k = k + 1;
+    }
+    store64(np, name);
+    return e;
+}

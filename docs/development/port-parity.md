@@ -688,3 +688,36 @@ every row).
 - **Fuzz:** 296 of 50,000 inputs read as a CircadianState.
 - **Benches** (quiet, medians of three; `hpa_tick` at 330–333 ns as the control): a CircadianState tick at 1 min, 353 ns at 08:00 (the cortisol decline's `cos`, the CAR's `exp`, the temperature rise's `cos`; melatonin flat) and 306 ns at 02:00 in the dark (two `cos`); the cortisol curve alone, 173 ns.
 - **Gates:** `scripts/gates.sh` exits 0 in 292 s: 59,562 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (157 of 159); surface parity chronobiology 11 of 11, the ledger 108 of 325 with every due test ported.
+
+### 4.14 sleep (M3 part 3, 2026-12-02)
+
+- **Rows:** 2,271, all ok: B 1,404, C 651, A 185, T 31.
+  - **`tick_adenosine`** (class C at 0 ulp): 31 states (awake and in each stage; adenosine at 0, 1, NaN, ±inf, −0.5
+    and 2; debts and totals at NaN and −0) at 21 `dt` (0, −0, 1 min, 1 s, 60 fps, 1–1,000 h, 10³⁰, MAX, the
+    subnormal, the refusals). Process S's `exp` by MPFR.
+  - **The thresholds, each at its value and one ulp either side** (`next_transition`, class B): NREM1's 0.1 h, the
+    post-NREM3 return's 0.15 h, the opening NREM2's length at 17 pressures × 7 cycle counts (the 1-min NREM3
+    threshold's pressure and the one below it, the floor, the NREM3 cap's pressure, NaN, ±inf; cycles 0–7 and
+    2³² − 1), NREM3's at each pressure, REM's at 15 cycle counts (the 0.6 h cap from the fourth cycle). 472 rows.
+  - **The transition loop** (`tick_stage_transitions`, class B, with the transitions made): 32 states from a night
+    and random ones at 19 `dt`; the 64-transition cap at the step that makes the 64th transition and the one that
+    would make the 65th, ±1 ulp, each followed by a subnormal step.
+  - **31 scenarios** (class T), each night tallying its transitions, the hours in each stage, NREM3's and REM's hours
+    by cycle and the stage sequence, as the Rust tests' `night()` does:
+    - every Rust test's run (one 7.5 h step against 450 minutes; 2 h and 8 h in the stages-first order; nights from
+      0.62, 0.85 and 0.4; the sequence's 4 h);
+    - full nights from 0.62 at 1 s, 1 min, 5 min, 15 min, 30 min, 1.5 h and one 8 h step, and at 0.1 h stages-first;
+    - nights from 0.2, 0.0 and 1.0; two 16 h / 8 h days at 1 min, five in quarter hours, 40 h awake then 10 h asleep;
+    - the stage set as a field, a 1,000 h step at the cap, refused steps.
+- **The model checks the Rust tests' claims at f64:** each assertion of sleep.rs's 21 tests holds on it. A night
+  from 0.62 at 1 min: N2 55.4%, N3 18.3%, REM 25.0%, five cycles, NREM3 in cycles 1–3 only (45, 31 and 12 min), REM
+  10 → 36 min; the sequence N1 N2 N3 N2 REM N2 …; deprivation (0.85) 27.1% N3, short pressure (0.4) 5.8%. One
+  7.5 h step and 450 one-minute steps both end at five cycles.
+- **Not in the rows:** an integer `-0` in a SleepState document. bayan reads it as +0 (serde_json: −0.0 for an f64, a
+  refusal for the u32); the json module's reader rows map that filed gap (ADR 004), and serde_json never writes one.
+- **Fuzz:** 569 of 50,000 inputs read as a SleepState, each with a variant stage, a u32 cycle count and a 0 / 1 flag.
+- **Benches** (no Rust twin; medians of seven runs at a load of ~3 from other projects, `hpa_tick` at 332–340 ns as
+  the control against its quiet 329–336): `tick_adenosine` awake at 1 min, 81 ns (one `exp`); a 1-minute night step,
+  `tick_adenosine` then `tick_stage_transitions` in NREM3 with no transition due, 118 ns; one 7.5 h step through 18
+  transitions, 571 ns (~30 ns a transition).
+- **Gates:** `scripts/gates.sh` exits 0 in 284 s: 61,833 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 98% (177 of 179); surface parity sleep 22 of 22, the ledger 131 of 325 with every due test ported. (An earlier run lost `tests/json.tcyr`'s output under wine at load ~4, the truncation §5 step 8 warns of; the target passed alone twice, then the whole run.)

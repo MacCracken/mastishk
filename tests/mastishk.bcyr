@@ -15,7 +15,9 @@
 # Hill curve, the absorption profile's solve, and its Bateman concentration; part 2, a warm cache lookup and an active
 # drug's PK step at it (no Rust twin). Part 3a: Rust's `pharmacology_tick_3drugs` and `pharmacology_tick_idle` twins.
 # M3 part 1: Rust's `hpa_tick` twin, and the same tick in place a stressor later. Part 2: a CircadianState tick at 1 min
-# (no Rust twin) at 08:00 and at 02:00 in the dark, and the cortisol curve alone.
+# (no Rust twin) at 08:00 and at 02:00 in the dark, and the cortisol curve alone. Part 3 (no Rust twin: sleep is in
+# Rust's benches only inside the M6 composites): tick_adenosine awake, a 1-minute night step, and a 7.5 h step through
+# 18 stage transitions.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -38,6 +40,8 @@ include "src/hpa_data.cyr"
 include "src/hpa.cyr"
 include "src/chronobiology_data.cyr"
 include "src/chronobiology.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -492,6 +496,60 @@ fn main(): i64 {
     i = 0;
     while (i < n) {
         var cc: f64 = _msk_cortisol_curve(hr40, wk7);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # tick_adenosine awake at 1 min, the default cloned per iteration: one `exp` (Process S's rise), the debt.
+    var sl: MskSleepState;
+    msk_sleep_state_default(&sl);
+    var sq: MskSleepState;
+    b = bench_new("sleep: tick_adenosine, awake, dt 1 min");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        sq = sl;
+        var ts, vs = msk_sleep_state_tick_adenosine(&sq, minute);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # A night step at 1 min, as the Rust tests take one: tick_adenosine (asleep: Process S's decay `exp`) then
+    # tick_stage_transitions, 40 min into a night from adenosine 0.62 (in the first cycle's NREM3), cloned per
+    # iteration. No transition is due: the loop computes the stage lengths once and stops.
+    sl.adenosine = 0.62;
+    msk_sleep_state_fall_asleep(&sl);
+    var k40 = 0;
+    while (k40 < 40) {
+        var ta, va = msk_sleep_state_tick_adenosine(&sl, minute);
+        msk_sleep_state_tick_stage_transitions(&sl, minute);
+        k40 = k40 + 1;
+    }
+    b = bench_new("sleep: a night step at 1 min (tick_adenosine, tick_stage_transitions), NREM3");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        sq = sl;
+        var ts2, vs2 = msk_sleep_state_tick_adenosine(&sq, minute);
+        msk_sleep_state_tick_stage_transitions(&sq, minute);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # One 7.5 h step of tick_stage_transitions from sleep onset at adenosine 0.62: 18 transitions carried in one call.
+    var onset: MskSleepState;
+    msk_sleep_state_default(&onset);
+    onset.adenosine = 0.62;
+    msk_sleep_state_fall_asleep(&onset);
+    b = bench_new("sleep: tick_stage_transitions, one 7.5 h step (18 transitions)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        sq = onset;
+        msk_sleep_state_tick_stage_transitions(&sq, 7.5);
         i = i + 1;
     }
     bench_batch_stop(b, n);

@@ -1,0 +1,685 @@
+# mastishk — src/sleep.cyr: Rust 1.3.0's sleep tests, ported (M3 part 3)
+# Stdlib auto-included via cyrius.cyml
+#
+# sleep.rs's 21 tests and tests/integration.rs's two SleepState tests, as they are written (D1: on f64; Rust's
+# `f32::EPSILON` tolerance kept as 2^-23; the tests' 1-minute step `1.0 / 60.0`). tests/golden/sleep.tsv holds every
+# function's exact values, each threshold one ulp either side, the 64-transition cap and full nights at several dt as
+# class T rows; here also what no row reaches: a stage value that is no variant, the u32 cycle count's wrap, refused
+# dt with the state untouched, bit-exact round trips, a refused allocation, and the four events' text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 if the `n` words at `a` and `b` are bit-identical.
+fn same_words(a, b, n) {
+    return memeq(a, b, 8 * n);
+}
+
+# The tests' 1-minute step.
+fn minute(): f64 {
+    var m: f64 = 1.0 / 60.0;
+    return m;
+}
+
+# One step as the tests take it: tick_adenosine then tick_stage_transitions (`sa` 0), or the other order (`sa` 1).
+fn step(s: *MskSleepState, dt: f64, sa) {
+    if (sa == 1) { msk_sleep_state_tick_stage_transitions(s, dt); }
+    var t, v = msk_sleep_state_tick_adenosine(s, dt);
+    if (sa == 0) { msk_sleep_state_tick_stage_transitions(s, dt); }
+    return is_err_result(t);
+}
+
+# night()'s results: the fractions of the 8 h in NREM2, NREM3 and REM, and NREM3's and REM's hours by cycle.
+var _n2: f64 = 0.0;
+var _n3: f64 = 0.0;
+var _rem: f64 = 0.0;
+var _n3_by_cycle[64];
+var _rem_by_cycle[64];
+
+# The Rust tests' night(adenosine_at_onset): 8 h at 1 min from sleep onset, tallying the hours in NREM2, NREM3 and REM
+# (as fractions of the 8 h) and NREM3's and REM's hours by cycle (min(cycles_completed, 7)), into the globals above.
+fn night(adenosine_at_onset: f64) {
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.adenosine = adenosine_at_onset;
+    msk_sleep_state_fall_asleep(&s);
+    var dt: f64 = minute();
+    var n2: f64 = 0.0;
+    var n3: f64 = 0.0;
+    var rem: f64 = 0.0;
+    var z: f64 = 0.0;
+    var k = 0;
+    while (k < 8) {
+        store64(&_n3_by_cycle + 8 * k, z);
+        store64(&_rem_by_cycle + 8 * k, z);
+        k = k + 1;
+    }
+    var i = 0;
+    while (i < 480) {
+        step(&s, dt, 0);
+        var c = s.cycles_completed;
+        if (c > 7) { c = 7; }
+        if (s.stage == MSK_SLEEP_STAGE_NREM2) {
+            n2 = n2 + dt;
+        } elif (s.stage == MSK_SLEEP_STAGE_NREM3) {
+            n3 = n3 + dt;
+            var a3: f64 = load64(&_n3_by_cycle + 8 * c);
+            var b3: f64 = a3 + dt;
+            store64(&_n3_by_cycle + 8 * c, b3);
+        } elif (s.stage == MSK_SLEEP_STAGE_REM) {
+            rem = rem + dt;
+            var ar: f64 = load64(&_rem_by_cycle + 8 * c);
+            var br: f64 = ar + dt;
+            store64(&_rem_by_cycle + 8 * c, br);
+        }
+        i = i + 1;
+    }
+    _n2 = n2 / 8.0;
+    _n3 = n3 / 8.0;
+    _rem = rem / 8.0;
+    return 0;
+}
+
+# Cycle c's entry of a by-cycle tally.
+fn by_cycle(tally, c): f64 {
+    var x: f64 = load64(tally + 8 * c);
+    return x;
+}
+
+# rust src/sleep.rs: test_one_long_step_matches_many_short_steps
+fn one_long_step_matches_many_short_steps() {
+    test_group("sleep: test_one_long_step_matches_many_short_steps");
+    var coarse: MskSleepState;
+    msk_sleep_state_default(&coarse);
+    msk_sleep_state_fall_asleep(&coarse);
+    var fine: MskSleepState;
+    memcpy(&fine, &coarse, 56);
+    step(&coarse, 7.5, 0);
+    var k = 0;
+    while (k < 450) {
+        step(&fine, minute(), 0);
+        k = k + 1;
+    }
+    var d = coarse.cycles_completed - fine.cycles_completed;
+    if (d < 0) { d = 0 - d; }
+    assert_eq(d <= 1, 1, "coarse and fine cycles within one");
+    assert_eq(coarse.cycles_completed >= 3, 1, "at least 3 cycles in one 7.5 h step");
+    assert_eq(_msk_sleep_state_transitions(&coarse, 0.0), 0, "a zero step makes no transition");
+    return 0;
+}
+
+# rust src/sleep.rs: test_stage_transitions_ignore_non_finite_dt
+fn stage_transitions_ignore_non_finite_dt() {
+    test_group("sleep: test_stage_transitions_ignore_non_finite_dt");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    msk_sleep_state_fall_asleep(&s);
+    msk_sleep_state_tick_stage_transitions(&s, _MSK_INF);
+    var nan: f64 = 0x7FF8000000000000;
+    msk_sleep_state_tick_stage_transitions(&s, nan);
+    var ninf: f64 = 0xFFF0000000000000;
+    msk_sleep_state_tick_stage_transitions(&s, ninf);
+    msk_sleep_state_tick_stage_transitions(&s, -0.5);
+    assert_eq(s.stage, MSK_SLEEP_STAGE_NREM1, "still NREM1");
+    assert_eq(_msk_is_finite(s.time_in_stage), 1, "time_in_stage finite");
+    assert_eq(s.time_in_stage == 0.0, 1, "and untouched");
+    return 0;
+}
+
+# rust src/sleep.rs: test_default_is_awake
+fn default_is_awake() {
+    test_group("sleep: test_default_is_awake");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    assert_eq(s.stage, MSK_SLEEP_STAGE_WAKE, "Wake");
+    assert_eq(msk_sleep_state_is_asleep(&s), 0, "not asleep");
+    assert_eq(s.adenosine == 0.3, 1, "adenosine 0.3");
+    assert_eq(s.cycles_completed, 0, "no cycles");
+    assert_eq(s.post_nrem3, 0, "post_nrem3 false");
+    return 0;
+}
+
+# rust src/sleep.rs: test_sleep_pressure_rises
+# rust tests/integration.rs: test_sleep_pressure_rises_during_wake
+fn sleep_pressure_rises() {
+    test_group("sleep: test_sleep_pressure_rises, test_sleep_pressure_rises_during_wake");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var initial: f64 = msk_sleep_state_sleep_pressure(&s);
+    var t, v = msk_sleep_state_tick_adenosine(&s, 8.0);
+    var after8: f64 = msk_sleep_state_sleep_pressure(&s);
+    assert_eq(after8 > initial, 1, "8 h awake raises the pressure");
+    var s2: MskSleepState;
+    msk_sleep_state_default(&s2);
+    var t2, v2 = msk_sleep_state_tick_adenosine(&s2, 16.0);
+    var after16: f64 = msk_sleep_state_sleep_pressure(&s2);
+    assert_eq(after16 > initial, 1, "16 h awake raises the pressure");
+    return 0;
+}
+
+# rust src/sleep.rs: test_adenosine_clears_during_sleep
+fn adenosine_clears_during_sleep() {
+    test_group("sleep: test_adenosine_clears_during_sleep");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.adenosine = 0.8;
+    s.stage = MSK_SLEEP_STAGE_NREM3;
+    var t, v = msk_sleep_state_tick_adenosine(&s, 4.0);
+    assert_eq(is_err_result(t), 0, "Ok");
+    assert_eq(s.adenosine < 0.8, 1, "adenosine cleared");
+    return 0;
+}
+
+# rust src/sleep.rs: test_recovery_multiplier
+fn recovery_multiplier() {
+    test_group("sleep: test_recovery_multiplier");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var r0: f64 = msk_sleep_state_recovery_multiplier(&s);
+    assert_eq(near(r0, 0.0), 1, "Wake 0.0");
+    s.stage = MSK_SLEEP_STAGE_NREM3;
+    var r3: f64 = msk_sleep_state_recovery_multiplier(&s);
+    assert_eq(near(r3, 1.0), 1, "NREM3 1.0");
+    return 0;
+}
+
+# rust src/sleep.rs: test_serde_roundtrip
+# rust tests/integration.rs: test_sleep_state_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("sleep: test_serde_roundtrip, test_sleep_state_serde_roundtrip");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var sb = str_builder_new();
+    var t, v = msk_sleep_state_to_json(sb, &s);
+    assert_eq(is_err_result(t), 0, "to_json Ok");
+    var s2: MskSleepState;
+    var t2, v2 = msk_sleep_state_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(is_err_result(t2), 0, "from_json Ok");
+    assert_eq(s2.stage, MSK_SLEEP_STAGE_WAKE, "stage Wake");
+    assert_eq(near(s2.adenosine, s.adenosine), 1, "adenosine");
+    assert_eq(near(s2.sleep_debt, s.sleep_debt), 1, "sleep_debt");
+    assert_eq(same_words(&s, &s2, 7), 1, "bit for bit");
+    return 0;
+}
+
+# rust src/sleep.rs: test_negative_dt_rejected
+fn negative_dt_rejected() {
+    test_group("sleep: test_negative_dt_rejected");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var before: MskSleepState;
+    memcpy(&before, &s, 56);
+    var t, v = msk_sleep_state_tick_adenosine(&s, -1.0);
+    assert_eq(is_err_result(t), 1, "tick_adenosine(-1) is Err");
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    var nan: f64 = 0x7FF8000000000000;
+    var t2, v2 = msk_sleep_state_tick_adenosine(&s, nan);
+    assert_eq(v2, MSK_ERR_NON_FINITE_TIME_DELTA, "NaN is NonFiniteTimeDelta");
+    var t3, v3 = msk_sleep_state_tick_adenosine(&s, _MSK_INF);
+    assert_eq(v3, MSK_ERR_NON_FINITE_TIME_DELTA, "inf is NonFiniteTimeDelta");
+    assert_eq(same_words(&s, &before, 7), 1, "a refused tick leaves the state untouched");
+    var t4, v4 = msk_sleep_state_tick_adenosine(&s, -0.0);
+    assert_eq(is_err_result(t4), 0, "-0.0 is a valid dt");
+    return 0;
+}
+
+# rust src/sleep.rs: test_consolidation_rate
+fn consolidation_rate() {
+    test_group("sleep: test_consolidation_rate");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var c0: f64 = msk_sleep_state_consolidation_rate(&s);
+    assert_eq(near(c0, 0.0), 1, "Wake 0.0");
+    s.stage = MSK_SLEEP_STAGE_REM;
+    var c4: f64 = msk_sleep_state_consolidation_rate(&s);
+    assert_eq(near(c4, 1.0), 1, "REM 1.0");
+    s.stage = MSK_SLEEP_STAGE_NREM3;
+    var c3: f64 = msk_sleep_state_consolidation_rate(&s);
+    assert_eq(near(c3, 0.7), 1, "NREM3 0.7");
+    return 0;
+}
+
+# rust src/sleep.rs: test_total_sleep_accumulates
+fn total_sleep_accumulates() {
+    test_group("sleep: test_total_sleep_accumulates");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = MSK_SLEEP_STAGE_NREM2;
+    var t, v = msk_sleep_state_tick_adenosine(&s, 4.0);
+    assert_eq(near(s.total_sleep, 4.0), 1, "4 h counted");
+    return 0;
+}
+
+# rust src/sleep.rs: test_sleep_debt_accumulates_during_wake
+fn sleep_debt_accumulates_during_wake() {
+    test_group("sleep: test_sleep_debt_accumulates_during_wake");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var t, v = msk_sleep_state_tick_adenosine(&s, 8.0);
+    assert_eq(s.sleep_debt > 0.0, 1, "debt accumulates");
+    assert_eq(s.sleep_debt == 1.0, 1, "an hour per 8 h awake");
+    return 0;
+}
+
+# rust src/sleep.rs: test_is_asleep_stages
+fn is_asleep_stages() {
+    test_group("sleep: test_is_asleep_stages");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    assert_eq(msk_sleep_state_is_asleep(&s), 0, "Wake is not asleep");
+    var k = MSK_SLEEP_STAGE_NREM1;
+    while (k <= MSK_SLEEP_STAGE_REM) {
+        s.stage = k;
+        assert_eq(msk_sleep_state_is_asleep(&s), 1, msk_sleep_stage_name(k));
+        k = k + 1;
+    }
+    return 0;
+}
+
+# rust src/sleep.rs: test_fall_asleep_transitions_to_nrem1
+fn fall_asleep_transitions_to_nrem1() {
+    test_group("sleep: test_fall_asleep_transitions_to_nrem1");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    msk_sleep_state_fall_asleep(&s);
+    assert_eq(s.stage, MSK_SLEEP_STAGE_NREM1, "NREM1");
+    s.time_in_stage = 0.05;
+    msk_sleep_state_fall_asleep(&s);
+    assert_eq(s.time_in_stage == 0.05, 1, "asleep: fall_asleep changes nothing");
+    return 0;
+}
+
+# rust src/sleep.rs: test_wake_up_transitions_to_wake
+fn wake_up_transitions_to_wake() {
+    test_group("sleep: test_wake_up_transitions_to_wake");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = MSK_SLEEP_STAGE_NREM3;
+    s.cycles_completed = 2;
+    s.total_sleep = 3.0;
+    msk_sleep_state_wake_up(&s);
+    assert_eq(s.stage, MSK_SLEEP_STAGE_WAKE, "Wake");
+    assert_eq(s.cycles_completed, 2, "the cycle count is kept");
+    assert_eq(s.total_sleep == 3.0, 1, "the night's total is kept");
+    return 0;
+}
+
+# rust src/sleep.rs: test_ultradian_cycle_progresses
+fn ultradian_cycle_progresses() {
+    test_group("sleep: test_ultradian_cycle_progresses");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    msk_sleep_state_fall_asleep(&s);
+    var k = 0;
+    while (k < 120) {
+        step(&s, minute(), 1);
+        k = k + 1;
+    }
+    assert_eq(s.stage != MSK_SLEEP_STAGE_NREM1, 1, "past NREM1");
+    assert_eq(msk_sleep_state_is_asleep(&s), 1, "asleep");
+    return 0;
+}
+
+# rust src/sleep.rs: test_full_night_completes_cycles
+fn full_night_completes_cycles() {
+    test_group("sleep: test_full_night_completes_cycles");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    msk_sleep_state_fall_asleep(&s);
+    var k = 0;
+    while (k < 480) {
+        step(&s, minute(), 1);
+        k = k + 1;
+    }
+    assert_eq(s.cycles_completed >= 3, 1, "at least 3 cycles in 8 h");
+    return 0;
+}
+
+# rust src/sleep.rs: test_night_architecture_matches_norms
+fn night_architecture_matches_norms() {
+    test_group("sleep: test_night_architecture_matches_norms");
+    night(0.62);
+    assert_eq(_n3 >= 0.13 && _n3 <= 0.22, 1, "N3 15–20%");
+    assert_eq(_rem >= 0.20 && _rem <= 0.28, 1, "REM 20–25%");
+    assert_eq(_n2 >= 0.45 && _n2 <= 0.62, 1, "N2 45–55%+");
+    var total: f64 = 0.0;
+    var k = 0;
+    while (k < 8) {
+        var x: f64 = by_cycle(&_n3_by_cycle, k);
+        total = total + x;
+        k = k + 1;
+    }
+    var c1: f64 = by_cycle(&_n3_by_cycle, 0);
+    var c2: f64 = by_cycle(&_n3_by_cycle, 1);
+    var first2: f64 = c1 + c2;
+    var share: f64 = first2 / total;
+    assert_eq(share > 0.8, 1, "N3 front-loaded");
+    var c4: f64 = by_cycle(&_n3_by_cycle, 3);
+    assert_eq(c4 < 0.000001, 1, "no N3 in cycle 4");
+    var r4: f64 = by_cycle(&_rem_by_cycle, 3);
+    var r1: f64 = by_cycle(&_rem_by_cycle, 0);
+    assert_eq(r4 > 2.0 * r1, 1, "REM periods lengthen");
+    return 0;
+}
+
+# rust src/sleep.rs: test_nrem3_returns_to_nrem2_before_rem
+fn nrem3_returns_to_nrem2_before_rem() {
+    test_group("sleep: test_nrem3_returns_to_nrem2_before_rem");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.adenosine = 0.62;
+    msk_sleep_state_fall_asleep(&s);
+    var seq[512];
+    store64(&seq, s.stage);
+    var n = 1;
+    var direct = 0;
+    var k = 0;
+    while (k < 240) {
+        step(&s, minute(), 0);
+        var last = load64(&seq + 8 * (n - 1));
+        if (last != s.stage) {
+            if (last == MSK_SLEEP_STAGE_NREM3 && s.stage == MSK_SLEEP_STAGE_REM) { direct = 1; }
+            if (n < 64) {
+                store64(&seq + 8 * n, s.stage);
+                n = n + 1;
+            }
+        }
+        k = k + 1;
+    }
+    assert_eq(n >= 6, 1, "six stages at least");
+    assert_eq(load64(&seq), MSK_SLEEP_STAGE_NREM1, "1: NREM1");
+    assert_eq(load64(&seq + 8), MSK_SLEEP_STAGE_NREM2, "2: NREM2");
+    assert_eq(load64(&seq + 16), MSK_SLEEP_STAGE_NREM3, "3: NREM3");
+    assert_eq(load64(&seq + 24), MSK_SLEEP_STAGE_NREM2, "4: NREM2");
+    assert_eq(load64(&seq + 32), MSK_SLEEP_STAGE_REM, "5: REM");
+    assert_eq(load64(&seq + 40), MSK_SLEEP_STAGE_NREM2, "6: NREM2");
+    assert_eq(direct, 0, "REM never straight from NREM3");
+    return 0;
+}
+
+# rust src/sleep.rs: test_post_nrem3_flag_resets
+fn post_nrem3_flag_resets() {
+    test_group("sleep: test_post_nrem3_flag_resets");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.adenosine = 0.62;
+    msk_sleep_state_fall_asleep(&s);
+    var k = 0;
+    while (k < 180) {
+        if (s.stage == MSK_SLEEP_STAGE_NREM2 && s.post_nrem3 == 1) { break; }
+        step(&s, minute(), 0);
+        k = k + 1;
+    }
+    assert_eq(s.post_nrem3, 1, "reached the post-NREM3 NREM2");
+    msk_sleep_state_wake_up(&s);
+    assert_eq(s.post_nrem3, 0, "wake_up resets it");
+    return 0;
+}
+
+# rust src/sleep.rs: test_deprivation_rebounds_slow_wave_sleep
+fn deprivation_rebounds_slow_wave_sleep() {
+    test_group("sleep: test_deprivation_rebounds_slow_wave_sleep");
+    night(0.62);
+    var normal: f64 = _n3;
+    night(0.85);
+    var deprived: f64 = _n3;
+    night(0.4);
+    var short: f64 = _n3;
+    assert_eq(deprived > normal + 0.05, 1, "deprivation rebounds N3");
+    assert_eq(short < normal, 1, "low pressure shortens N3");
+    return 0;
+}
+
+# rust src/sleep.rs: test_no_transitions_during_wake
+fn no_transitions_during_wake() {
+    test_group("sleep: test_no_transitions_during_wake");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    msk_sleep_state_tick_stage_transitions(&s, 1.0);
+    assert_eq(s.stage, MSK_SLEEP_STAGE_WAKE, "Wake");
+    assert_eq(s.time_in_stage == 0.0, 1, "no time in stage awake");
+    return 0;
+}
+
+# The 64-transition cap: a 1,000 h step makes 64 transitions and keeps the rest of its time in the stage it reached;
+# the next step, however small, carries on from there.
+fn transition_cap() {
+    test_group("sleep: the 64-transition cap carries the time left");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    msk_sleep_state_fall_asleep(&s);
+    assert_eq(_msk_sleep_state_transitions(&s, 1000.0), 64, "64 transitions");
+    assert_eq(s.time_in_stage > 900.0, 1, "the rest kept in the stage");
+    var tiny: f64 = 0.000000001;
+    assert_eq(_msk_sleep_state_transitions(&s, tiny), 64, "and the next step takes 64 more");
+    return 0;
+}
+
+# A stage value that is no SleepStage (no value Rust can hold; ADR 002 row 9): asleep, no transition, rates 0.0,
+# adenosine decays as asleep, wake_up wakes it; Debug and serde write `Unknown`, which no reader takes.
+fn unknown_stage() {
+    test_group("sleep: a value that is no stage");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = 9;
+    assert_eq(msk_sleep_state_is_asleep(&s), 1, "asleep (not Wake)");
+    var r: f64 = msk_sleep_state_recovery_multiplier(&s);
+    var c: f64 = msk_sleep_state_consolidation_rate(&s);
+    assert_eq(r == 0.0 && c == 0.0, 1, "rates 0.0");
+    var dw[8];
+    s.time_in_stage = 50.0;
+    assert_eq(_msk_sleep_state_next_transition(&s, &dw), 0 - 1, "no transition");
+    assert_eq(_msk_sleep_state_transitions(&s, 1.0), 0, "none in a step");
+    assert_eq(s.time_in_stage == 51.0, 1, "the time still counts");
+    var t, v = msk_sleep_state_tick_adenosine(&s, 4.2);
+    assert_eq(s.adenosine < 0.3, 1, "adenosine decays");
+    assert_eq(s.total_sleep == 4.2, 1, "sleep counted");
+    var sb = str_builder_new();
+    var t2, v2 = msk_sleep_state_to_json(sb, &s);
+    assert_eq(memeq(load64(sb), "{\"stage\":\"Unknown\",", 19), 1, "serde writes Unknown");
+    var s2: MskSleepState;
+    var t3, v3 = msk_sleep_state_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(v3, MSK_ERR_DESERIALIZE, "which no reader takes");
+    store64(sb + 8, 0);
+    var t4, v4 = msk_sleep_stage_debug(default_alloc(), sb, 0, 0 - 1);
+    assert_eq(load64(sb + 8), 7, "Debug writes Unknown");
+    msk_sleep_state_wake_up(&s);
+    assert_eq(s.stage, MSK_SLEEP_STAGE_WAKE, "wake_up wakes it");
+    return 0;
+}
+
+# cycles_completed is a u32: the transition out of REM at 2^32 − 1 cycles wraps to 0, as Rust's release build does
+# (ADR 002 row 17), and the next REM is the first cycle's again.
+fn cycle_count_wraps() {
+    test_group("sleep: the u32 cycle count wraps");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = MSK_SLEEP_STAGE_REM;
+    s.cycles_completed = 4294967295;
+    s.time_in_stage = 0.59;
+    var rd: f64 = _msk_sleep_state_rem_duration(&s);
+    assert_eq(rd == 0.6, 1, "REM capped at 0.6 h");
+    assert_eq(_msk_sleep_state_transitions(&s, 0.02), 1, "one transition");
+    assert_eq(s.cycles_completed, 0, "wraps to 0");
+    assert_eq(s.stage, MSK_SLEEP_STAGE_NREM2, "NREM2");
+    return 0;
+}
+
+# The readers: a 1.x save (no post_nrem3) reads false; the sequence form takes 6 or 7 entries; a refusal leaves *out
+# untouched; the stage's object form reads.
+fn readers() {
+    test_group("sleep: 1.x saves, sequences, refusals");
+    var s: MskSleepState;
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"stage\":\"Nrem2\",\"adenosine\":0.6189823,\"sleep_debt\":0.0,");
+    str_builder_add_cstr(sb, "\"time_in_stage\":0.016666668,\"total_sleep\":0.15000002,\"cycles_completed\":0}");
+    s.post_nrem3 = 1;
+    var t, v = msk_sleep_state_from_json(load64(sb), load64(sb + 8), &s);
+    assert_eq(is_err_result(t), 0, "a 1.x save reads");
+    assert_eq(s.post_nrem3, 0, "post_nrem3 defaults to false");
+    assert_eq(s.stage, MSK_SLEEP_STAGE_NREM2, "stage");
+    var before: MskSleepState;
+    var seq6 = "[\"Rem\",0.5,1.0,0.1,2.0,3]";
+    var t2, v2 = msk_sleep_state_from_json(seq6, strlen(seq6), &s);
+    assert_eq(is_err_result(t2), 0, "six entries read");
+    assert_eq(s.stage == MSK_SLEEP_STAGE_REM && s.cycles_completed == 3 && s.post_nrem3 == 0, 1, "by position");
+    memcpy(&before, &s, 56);
+    var seq5 = "[\"Rem\",0.5,1.0,0.1,2.0]";
+    var t3, v3 = msk_sleep_state_from_json(seq5, strlen(seq5), &s);
+    assert_eq(v3, MSK_ERR_DESERIALIZE, "five entries are refused");
+    var big = "[\"Rem\",0.5,1.0,0.1,2.0,4294967296,false]";
+    var t4, v4 = msk_sleep_state_from_json(big, strlen(big), &s);
+    assert_eq(v4, MSK_ERR_DESERIALIZE, "a cycle count past u32 is refused");
+    assert_eq(same_words(&s, &before, 7), 1, "and *out is untouched");
+    var kw[8];
+    var obj = "{\"Nrem3\":null}";
+    var t5, v5 = msk_sleep_stage_from_json(obj, strlen(obj), &kw);
+    assert_eq(load64(&kw), MSK_SLEEP_STAGE_NREM3, "a stage's object form");
+    var low = "\"nrem3\"";
+    var t6, v6 = msk_sleep_stage_from_json(low, strlen(low), &kw);
+    assert_eq(v6, MSK_ERR_DESERIALIZE, "no other case");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer (4 bytes for the stage, whose longest text is 7) on an allocator that refuses
+# its first allocation: every writer returns Err(MSK_ERR_OUT_OF_MEMORY), never exits, and never writes past the buffer.
+fn refused_growth() {
+    test_group("sleep: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var t, v = msk_sleep_state_to_json_a(a, sb, &s);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "SleepState to_json");
+    var t2, v2 = msk_sleep_state_debug(a, sb, 1, &s);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "SleepState debug");
+    store64(sb + 8, 0);
+    store64(sb + 16, 4);
+    var t3, v3 = msk_sleep_stage_to_json_a(a, sb, MSK_SLEEP_STAGE_NREM3);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "SleepStage to_json");
+    store64(sb + 8, 0);
+    var t4, v4 = msk_sleep_stage_debug(a, sb, 0, MSK_SLEEP_STAGE_NREM3);
+    assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "SleepStage debug");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Rust's four events, at TRACE: tick_adenosine's TRACE (the stage as its Debug name), fall_asleep's and wake_up's
+# DEBUG, and a TRACE per stage transition (the cycle count after the transition); none at INFO, and none from the
+# setters that change nothing.
+fn events() {
+    test_group("sleep: events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var t, v = msk_sleep_state_tick_adenosine(&s, 0.5);
+    assert_eq(_ev_is("mastishk::sleep: ticking adenosine dt_hours=0.5 stage=Wake adenosine=0.3"), 1, "tick_adenosine");
+    var before = _ev_count;
+    msk_sleep_state_wake_up(&s);
+    assert_eq(_ev_count, before, "wake_up awake: no event");
+    msk_sleep_state_fall_asleep(&s);
+    assert_eq(_ev_is("mastishk::sleep: sleep onset"), 1, "fall_asleep");
+    var before2 = _ev_count;
+    msk_sleep_state_fall_asleep(&s);
+    assert_eq(_ev_count, before2, "fall_asleep asleep: no event");
+    msk_sleep_state_tick_stage_transitions(&s, 0.2);
+    assert_eq(_ev_is("mastishk::sleep: sleep stage transition from=Nrem1 to=Nrem2 cycle=0"), 1, "transition");
+    var t2, v2 = msk_sleep_state_tick_adenosine(&s, 0.25);
+    var pre = "mastishk::sleep: ticking adenosine dt_hours=0.25 stage=Nrem2 adenosine=0.31";
+    assert_eq(memeq(&_ev_buf, pre, strlen(pre)), 1, "tick_adenosine asleep");
+    msk_sleep_state_wake_up(&s);
+    assert_eq(_ev_is("mastishk::sleep: woke up cycles=0 total_sleep=0.25"), 1, "wake_up");
+    var before3 = _ev_count;
+    var t3, v3 = msk_sleep_state_tick_adenosine(&s, -1.0);
+    assert_eq(_ev_count, before3 + 1, "a refused dt emits one event");
+    assert_eq(_ev_is("negative time delta: -1"), 1, "the refusal's (ADR 002 row 2), not the tick's");
+    _msk_log_apply(LOG_INFO);
+    var before4 = _ev_count;
+    var t4, v4 = msk_sleep_state_tick_adenosine(&s, 0.5);
+    msk_sleep_state_fall_asleep(&s);
+    msk_sleep_state_tick_stage_transitions(&s, 0.5);
+    msk_sleep_state_wake_up(&s);
+    assert_eq(_ev_count, before4, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the sleep suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    one_long_step_matches_many_short_steps();
+    stage_transitions_ignore_non_finite_dt();
+    default_is_awake();
+    sleep_pressure_rises();
+    adenosine_clears_during_sleep();
+    recovery_multiplier();
+    serde_roundtrip();
+    negative_dt_rejected();
+    consolidation_rate();
+    total_sleep_accumulates();
+    sleep_debt_accumulates_during_wake();
+    is_asleep_stages();
+    fall_asleep_transitions_to_nrem1();
+    wake_up_transitions_to_wake();
+    ultradian_cycle_progresses();
+    full_night_completes_cycles();
+    night_architecture_matches_norms();
+    nrem3_returns_to_nrem2_before_rem();
+    post_nrem3_flag_resets();
+    deprivation_rebounds_slow_wave_sleep();
+    no_transitions_during_wake();
+    transition_cap();
+    unknown_stage();
+    cycle_count_wraps();
+    readers();
+    refused_growth();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

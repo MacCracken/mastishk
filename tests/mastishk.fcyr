@@ -8,7 +8,8 @@
 # part 1: NeurotransmitterProfile's and TransmitterState's codecs. M2a part 2: the receptor readers (both unit enums,
 # ReceptorState, ReceptorOccupancies); part 3, ReceptorMap's. M2b part 1: DrugMechanism and the two bindings; part
 # 2, DrugProfile and ActiveDrug (each accepted one dropped again); part 3b, PharmacologyState. M3 part 1: HpaKinetics
-# and HpaState; part 2, CircadianState. Each type's codec joins with its module, set_inputs with its.
+# and HpaState; part 2, CircadianState; part 3, SleepStage and SleepState. Each type's codec joins with its module,
+# set_inputs with its.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -31,6 +32,8 @@ include "src/hpa_data.cyr"
 include "src/hpa.cyr"
 include "src/chronobiology_data.cyr"
 include "src/chronobiology.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -53,6 +56,7 @@ var _fz_states = 0;
 var _fz_profile_doc = 0;
 var _fz_hpa = 0;
 var _fz_circadian = 0;
+var _fz_sleep = 0;
 
 # xorshift64*: the next pseudo-random word.
 fn fz_next(): i64 {
@@ -298,8 +302,9 @@ fn fuzz_receptor(v) {
     return 0;
 }
 
-# The hpa and chronobiology readers on one parsed input: an accepted HpaKinetics, HpaState or CircadianState holds
-# finite f64s only.
+# The hpa, chronobiology and sleep readers on one parsed input: an accepted HpaKinetics, HpaState or CircadianState
+# holds finite f64s only; an accepted SleepState also a stage that is a variant, a u32 cycle count and a 0 / 1 flag,
+# and an accepted SleepStage a variant.
 fn fuzz_hpa(v) {
     var w[136];
     var n = 0;
@@ -320,6 +325,25 @@ fn fuzz_hpa(v) {
         if (fz_finite(load64(&w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
         j = j + 1;
     }
+    var sw[56];
+    if (_msk_sleep_state_from_node(v, &sw) == 1) {
+        _fz_sleep = _fz_sleep + 1;
+        var st = load64(&sw);
+        var cy = load64(&sw + 40);
+        var pf = load64(&sw + 48);
+        if (st < 0 || st >= MSK_SLEEP_STAGE_COUNT || cy < 0 || cy > 0xFFFFFFFF || pf < 0 || pf > 1) {
+            _fz_bad = _fz_bad + 1;
+        }
+        var q = 1;
+        while (q < 5) {
+            if (fz_finite(load64(&sw + 8 * q)) == 0) { _fz_bad = _fz_bad + 1; }
+            q = q + 1;
+        }
+    }
+    var kw[8];
+    if (_msk_jr_unit(v, &_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, &kw) == 1) {
+        if (load64(&kw) < 0 || load64(&kw) >= MSK_SLEEP_STAGE_COUNT) { _fz_bad = _fz_bad + 1; }
+    }
     return 0;
 }
 
@@ -329,7 +353,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 38);
+    var seeds = alloc(8 * 40);
     var pd: MskNeurotransmitterProfile;
     msk_neurotransmitter_profile_default(&pd);
     var psb = str_builder_new();
@@ -425,6 +449,16 @@ fn main() {
     var tcs, vcs = msk_circadian_state_to_json(csb, &cst);
     str_builder_putc(csb, 0);
     store64(seeds + 296, load64(csb));
+    var sst: MskSleepState;
+    msk_sleep_state_default(&sst);
+    sst.adenosine = 0.62;
+    msk_sleep_state_fall_asleep(&sst);
+    msk_sleep_state_tick_stage_transitions(&sst, 1.2);
+    var ssb2 = str_builder_new();
+    var tss, vss = msk_sleep_state_to_json(ssb2, &sst);
+    str_builder_putc(ssb2, 0);
+    store64(seeds + 304, load64(ssb2));
+    store64(seeds + 312, "[\"Nrem2\",0.62,0.0,0.1,1.5,4294967295,true]");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -436,7 +470,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(38)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(40)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -470,6 +504,8 @@ fn main() {
     fmt_int(_fz_hpa);
     print(", as a CircadianState: ", 23);
     fmt_int(_fz_circadian);
+    print(", as a SleepState: ", 19);
+    fmt_int(_fz_sleep);
     println(")");
     return 0;
 }

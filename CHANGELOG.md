@@ -89,6 +89,38 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **sleep** (M3 part 3) — `src/sleep.cyr`, the port of `sleep.rs`:
+  - `MskSleepStage` (Wake, NREM1–3, REM) with its name, serde codecs and Debug;
+  - `MskSleepState` with `default`, `sleep_pressure`, `is_asleep`, `recovery_multiplier`, `consolidation_rate`,
+    `tick_adenosine` (Process S: the rise with τw 18.2 h awake, the decay with τs 4.2 h asleep, the debt and the
+    night's total), `fall_asleep`, `wake_up` and `tick_stage_transitions`;
+  - the stage transition loop, transcribed: up to 64 transitions a step, the time left after each carried into the
+    next stage, and the private `next_transition`, `nrem3_duration` and `rem_duration` with every threshold a strict
+    `>` as in the source;
+  - serde codecs and Debug. A 1.x save without `post_nrem3` reads it as false, the sequence form reads 6 or 7
+    entries, and the cycle count reads as a u32;
+  - the TRACE and DEBUG events: the adenosine tick, sleep onset, waking, and each stage transition.
+
+  `cycles_completed` is Rust's u32 in an i64 word. Its increment wraps at 2³² as Rust's release build does (ADR 002
+  row 17). A stage value that is no variant is defined (ADR 002 row 9). The names, the Default and the two per-stage
+  maps' arms are generated into `src/sleep_data.cyr`.
+- **The sleep rows** — 2,271 golden rows, all ok. Classes: B 1,404, C 651 at 0 ulp, A 185, T 31.
+  - **Thresholds:** each one at its value and one ulp either side: NREM1's 0.1 h, the 1-min NREM3 threshold, the
+    post-NREM3 return's 0.15 h, the opening NREM2's floor and the REM cap.
+  - **The 64-transition cap:** the step that makes the 64th transition and the one that would make the 65th, ±1 ulp.
+  - **Scenarios (class T):** each Rust test's run, and full nights from 1 s to 8 h steps, each with its transition
+    count, the hours in every stage, NREM3's and REM's hours by cycle, and the stage sequence. Also multi-day 16 h /
+    8 h schedules, 40 h awake, and refused steps.
+  - **Model check:** every Rust test's assertion held on the Python model before the port existed. A night from
+    adenosine 0.62 gives N2 55.4%, N3 18.3% and REM 25.0% over five cycles, with NREM3 in the first three only.
+- **`tests/sleep.tcyr`** (111 assertions) — sleep.rs's 21 tests and tests/integration.rs's two SleepState tests, the
+  transition cap, a stage value that is no variant, the u32 wrap, 1.x saves and sequence forms, a refused allocation,
+  and the four events' text.
+- **Benchmarks** (no Rust twin: Rust benches sleep only inside the M6 composites), medians of seven runs:
+  `tick_adenosine` awake at 1 min, 81 ns; a 1-minute night step (`tick_adenosine` then `tick_stage_transitions`),
+  118 ns; one 7.5 h step through 18 stage transitions, 571 ns.
+- **Refactor:** the Debug writers' `_msk_dbg_unit_field` and `_msk_dbg_f64_run` moved from `src/pharmacology.cyr` to
+  `src/debug.cyr`, now that sleep is their third user.
 - **chronobiology** (M3 part 2) — `src/chronobiology.cyr`, the port of `chronobiology.rs`:
   - `MskCircadianState` with `default` (its literal, then the rhythms computed from it), `tick` (the phase wrapped
     into [0, 24), a negative one included), `signal_wake`, `set_photoperiod`, `serotonin_photoperiod_modifier`,

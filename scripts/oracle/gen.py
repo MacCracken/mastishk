@@ -4184,9 +4184,523 @@ def chronobiology_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── sleep (M3 part 3) ──
+#
+# sleep.rs read as text: SleepStage, SleepState (Default, sleep_pressure, is_asleep, recovery_multiplier,
+# consolidation_rate, tick_adenosine, fall_asleep, wake_up, tick_stage_transitions) and the private next_transition,
+# nrem3_duration and rem_duration, their serde and Debug. In binary64 (D1), `exp` correctly rounded (MPFR), in the
+# source's operation order; the transition loop transcribed with its 64-transition cap.
+
+SL_FIELDS = ["stage", "adenosine", "sleep_debt", "time_in_stage", "total_sleep", "cycles_completed", "post_nrem3"]
+SL_TYPES = ["SleepStage", "f32", "f32", "f32", "f32", "u32", "bool"]
+SL_WAKE, SL_NREM1, SL_NREM2, SL_NREM3, SL_REM = range(5)
+U32_MAX = 2 ** 32 - 1
+
+
+def sl_src():
+    return rs.module_src("sleep")
+
+
+@functools.lru_cache(maxsize=None)
+def sl_stages():
+    """SleepStage's variants in declaration order (their values, ADR 002 row 9)."""
+    body = rs.block(sl_src(), r"pub enum SleepStage\b[^{]*\{")
+    names = re.findall(r"^\s*([A-Z]\w*),", body, re.M)
+    if names != ["Wake", "Nrem1", "Nrem2", "Nrem3", "Rem"]:
+        raise SystemExit(f"gen: SleepStage's variants changed: {names}")
+    return names
+
+
+@functools.lru_cache(maxsize=None)
+def sl_check():
+    """SleepState's fields, their types and serde attributes as the model and src/sleep.cyr are written: post_nrem3
+    `#[serde(default)]`, the rest none."""
+    names = rs.struct_names(sl_src(), "SleepState")
+    body = rs.block(sl_src(), r"pub struct SleepState\b[^{;]*\{")
+    types = re.findall(r"^\s*pub \w+: (\w+),", body, re.M)
+    if names != SL_FIELDS or types != SL_TYPES:
+        raise SystemExit(f"gen: SleepState's fields changed: {names} {types}")
+    cont, fields = struct_serde("sleep", "SleepState")
+    if cont or [a for _, a in fields] != [""] * 6 + ["default,"]:
+        raise SystemExit(f"gen: SleepState's serde attributes changed: {cont} {fields}")
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def sl_literal():
+    """SleepState::default()'s literal: (stage, the four f64s, cycles_completed, post_nrem3 as 0 / 1)."""
+    sl_check()
+    out = []
+    for fld, text in rs.default_fields(sl_src(), "SleepState", SL_FIELDS):
+        if fld == "stage":
+            m = re.fullmatch(r"SleepStage::(\w+)", text)
+            out.append(sl_stages().index(m.group(1)))
+        elif fld == "cycles_completed":
+            out.append(int(text))
+        elif fld == "post_nrem3":
+            out.append({"false": 0, "true": 1}[text])
+        else:
+            out.append(float(rs.eval_const(text, {})))
+    return tuple(out)
+
+
+@functools.lru_cache(maxsize=None)
+def sl_rate(fn):
+    """The arms of `fn recovery_multiplier` / `fn consolidation_rate`: each stage's value, in stage order."""
+    arms = dict(re.findall(r"SleepStage::(\w+) => ([\d.]+),", rs.fn_body(sl_src(), fn)))
+    if sorted(arms) != sorted(sl_stages()):
+        raise SystemExit(f"gen: {fn}'s arms changed: {arms}")
+    return [float(rs.eval_const(arms[n], {})) for n in sl_stages()]
+
+
+def sl_k(name):
+    return module_consts("sleep")[name]
+
+
+def sl_pressure(aden, debt):
+    return rclamp(aden * 0.7 + (debt / 24.0) * 0.3, 0.0, 1.0)
+
+
+def sl_nrem3(aden):
+    return rclamp(sl_k("NREM3_HOURS_PER_PRESSURE") * (aden - sl_k("NREM3_PRESSURE_FLOOR")), 0.0,
+                  sl_k("MAX_NREM3_HOURS"))
+
+
+def sl_rem(cycles):
+    return rmin(sl_k("FIRST_REM_HOURS") + sl_k("REM_GROWTH_HOURS") * float(cycles), sl_k("MAX_REM_HOURS"))
+
+
+def sl_opening_nrem2(aden, cycles):
+    """The opening NREM2's length and whether NREM3 follows (next_transition's NREM2 arm)."""
+    onset = sl_k("NREM1_HOURS") if cycles == 0 else 0.0
+    has = sl_nrem3(aden) > sl_k("MIN_NREM3_HOURS")
+    ret = sl_k("RETURN_NREM2_HOURS") if has else 0.0
+    return rmax(sl_k("CYCLE_HOURS") - sl_nrem3(aden) - ret - sl_rem(cycles) - onset, sl_k("MIN_NREM2_HOURS")), has
+
+
+def sl_next(s):
+    """next_transition: (next stage, the current stage's duration), or None."""
+    stage, aden, _, tis, _, cyc, post = s
+    nrem3, rem = sl_nrem3(aden), sl_rem(cyc)
+    n1, ret = sl_k("NREM1_HOURS"), sl_k("RETURN_NREM2_HOURS")
+    if stage == SL_NREM1 and tis > n1:
+        return SL_NREM2, n1
+    if stage == SL_NREM2 and post:
+        return (SL_REM, ret) if tis > ret else None
+    if stage == SL_NREM2:
+        nrem2, has = sl_opening_nrem2(aden, cyc)
+        if tis > nrem2:
+            return (SL_NREM3 if has else SL_REM), nrem2
+        return None
+    if stage == SL_NREM3 and tis > nrem3:
+        return SL_NREM2, nrem3
+    if stage == SL_REM and tis > rem:
+        return SL_NREM2, rem
+    return None
+
+
+def sl_transitions(s, dt):
+    """tick_stage_transitions: (the state after, the number of transitions made)."""
+    s = list(s)
+    if s[0] == SL_WAKE or not (math.isfinite(dt) and dt > 0.0):
+        return s, 0
+    s[3] = s[3] + dt
+    n = 0
+    for _ in range(int(sl_k("MAX_TRANSITIONS_PER_TICK"))):
+        nt = sl_next(s)
+        if nt is None:
+            break
+        nxt, dur = nt
+        if s[0] == SL_REM:
+            s[5] = (s[5] + 1) & U32_MAX
+        s[6] = 1 if s[0] == SL_NREM3 and nxt == SL_NREM2 else 0
+        s[0] = nxt
+        s[3] = s[3] - dur
+        n += 1
+    return s, n
+
+
+def sl_tick_adenosine(s, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    s = list(s)
+    if s[0] == SL_WAKE:
+        alpha = 1.0 - hpa_exp(-dt / 18.2)
+        s[1] = s[1] + (1.0 - s[1]) * alpha
+        s[2] = s[2] + rmax(dt, 0.0) * 0.125
+    else:
+        s[1] = s[1] * hpa_exp(-dt / 4.2)
+        s[2] = rmax(s[2] - dt * 0.25, 0.0)
+        s[4] = s[4] + dt
+    s[1] = rclamp(s[1], 0.0, 1.0)
+    return s
+
+
+def sl_fall_asleep(s):
+    s = list(s)
+    if s[0] == SL_WAKE:
+        s[0], s[3], s[4], s[5], s[6] = SL_NREM1, 0.0, 0.0, 0, 0
+    return s
+
+
+def sl_wake_up(s):
+    s = list(s)
+    if s[0] != SL_WAKE:
+        s[0], s[3], s[6] = SL_WAKE, 0.0, 0
+    return s
+
+
+def sl_with(**changes):
+    s = list(sl_literal())
+    for name, x in changes.items():
+        s[SL_FIELDS.index(name)] = x
+    return s
+
+
+def sl_toks(s):
+    return [i(s[0])] + [f(x) for x in s[1:5]] + [i(s[5]), g.b(s[6])]
+
+
+SL_OPS = {"aden": 1, "stages": 2, "night": 3, "night_sa": 4, "sleep": 5, "wake": 6, "stage": 7}
+
+
+def sl_run(start, ops):
+    """A scenario from `start`: ("aden", dt, n) n tick_adenosine; ("stages", dt, n) n tick_stage_transitions;
+    ("night", dt, n) n steps of tick_adenosine then tick_stage_transitions, as the Rust tests' night() steps, and
+    ("night_sa", dt, n) the other order (test_full_night_completes_cycles), each tallying what night() tallies;
+    ("sleep",) fall_asleep; ("wake",) wake_up; ("stage", k) the stage set as a field. Returns (input tokens, output
+    tokens): the final state, the transitions made in all, and per night: its transitions, the hours in NREM1, NREM2,
+    NREM3 and REM after each step, NREM3's and REM's hours by cycle (min(cycles_completed, 7)), and the stage sequence
+    (its length, the first 8 stages, -1 after its end). The first refusal ends the row."""
+    ins = sl_toks(start)
+    s = list(start)
+    total = 0
+    nights = []
+    for op in ops:
+        ins.append(i(SL_OPS[op[0]]))
+        if op[0] in ("sleep", "wake"):
+            s = sl_fall_asleep(s) if op[0] == "sleep" else sl_wake_up(s)
+            continue
+        if op[0] == "stage":
+            ins.append(i(op[1]))
+            s[0] = op[1]
+            continue
+        dt, n = op[1], op[2]
+        ins += [f(dt), i(n)]
+        made = 0
+        hours, n3c, remc, seq = [0.0] * 4, [0.0] * 8, [0.0] * 8, [s[0]]
+        for _ in range(n):
+            if op[0] in ("aden", "night"):
+                s = sl_tick_adenosine(s, dt)
+                if isinstance(s, str):
+                    return ins, [g.err(s)]
+            if op[0] in ("stages", "night", "night_sa"):
+                s, c = sl_transitions(s, dt)
+                made += c
+            if op[0] == "night_sa":
+                s = sl_tick_adenosine(s, dt)
+                if isinstance(s, str):
+                    return ins, [g.err(s)]
+            if op[0] in ("night", "night_sa"):
+                cyc = min(s[5], 7)
+                if SL_NREM1 <= s[0] <= SL_REM:
+                    hours[s[0] - 1] += dt
+                if s[0] == SL_NREM3:
+                    n3c[cyc] += dt
+                if s[0] == SL_REM:
+                    remc[cyc] += dt
+                if s[0] != seq[-1]:
+                    seq.append(s[0])
+        total += made
+        if op[0] in ("night", "night_sa"):
+            nights += ([i(made)] + [f(x) for x in hours + n3c + remc] + [i(len(seq))]
+                       + [i(x) for x in (seq + [-1] * 8)[:8]])
+    return ins, sl_toks(s) + [i(total)] + nights
+
+
+def sl_json(s):
+    parts = [f'"stage":"{sl_stages()[s[0]]}"'] + [f'"{n}":{rs.json_f64(x)}' for n, x in zip(SL_FIELDS[1:5], s[1:5])]
+    parts += [f'"cycles_completed":{s[5]}', f'"post_nrem3":{"true" if s[6] else "false"}']
+    return "{" + ",".join(parts) + "}"
+
+
+def sl_value(s):
+    return ("struct", "SleepState", [("stage", ("unit", sl_stages()[s[0]]))]
+            + [(n, ("f64", x)) for n, x in zip(SL_FIELDS[1:5], s[1:5])]
+            + [("cycles_completed", ("int", s[5])), ("post_nrem3", ("bool", s[6]))])
+
+
+def serde_bool(v):
+    if not isinstance(v, bool):
+        raise ValueError("not a bool")
+    return 1 if v else 0
+
+
+def serde_sl(v):
+    """SleepState by serde: every field required but post_nrem3, which `#[serde(default)]` makes false when absent; a
+    sequence of 6 or 7. The stage by name, cycles_completed a u32."""
+    specs = [("stage", lambda x: serde_unit(x, sl_stages()), MISSING)]
+    specs += [(n, serde_f64, MISSING) for n in SL_FIELDS[1:5]]
+    specs += [("cycles_completed", lambda x: serde_int(x, 0, U32_MAX), MISSING), ("post_nrem3", serde_bool, 0)]
+    return serde_defaulted(v, specs, "SleepState")
+
+
+def sl_bisect(pred, lo, hi):
+    """The smallest f64 in (lo, hi] where the monotone predicate holds (it fails at lo, holds at hi), by bits; both
+    positive."""
+    a, b = bits(lo), bits(hi)
+    while b - a > 1:
+        mid = (a + b) // 2
+        if pred(from_bits(mid)):
+            b = mid
+        else:
+            a = mid
+    return from_bits(b)
+
+
+def sleep_rows():
+    """sleep.rs (M3 part 3): SleepStage's Debug and serde; every public method of SleepState and its Default; the
+    private next_transition, nrem3_duration and rem_duration at each threshold and one ulp either side; the transition
+    loop at its 64-transition cap; full nights at several dt with transition counts (class T); serde documents and
+    Debug text. Class C where `exp` runs, B for the other arithmetic, A for stages, counts, flags and text."""
+    m = g.Module("sleep")
+    rng = Rng(0x736C7031)  # "slp1"
+    st = sl_stages()
+    D = list(sl_literal())
+    m.row("sleep::SleepState::default", "A", [], sl_toks(D))
+    # SleepStage: a variant's input is its name (e:) and its value (i:); a read variant is its value.
+    for k, v in enumerate(st):
+        m.row("sleep::SleepStage::debug", "A", [g.e("SleepStage", v), i(k)], [g.s(v), g.s(v)])
+        m.row("sleep::SleepStage::to_json", "A", [g.e("SleepStage", v), i(k)], [g.s(f'"{v}"')])
+    for doc in rc_unit_docs(st):
+        k = rc_try(lambda x: serde_unit(x, st), doc)
+        m.row("sleep::SleepStage::from_json", "A", [g.sb(doc)], [g.err("Deserialize") if k is None else i(k)])
+    # The per-stage maps.
+    for k, v in enumerate(st):
+        m.row("sleep::SleepState::is_asleep", "A", [g.e("SleepStage", v), i(k)], [g.b(k != SL_WAKE)])
+        m.row("sleep::SleepState::recovery_multiplier", "A", [g.e("SleepStage", v), i(k)],
+              [f(sl_rate("recovery_multiplier")[k])])
+        m.row("sleep::SleepState::consolidation_rate", "A", [g.e("SleepStage", v), i(k)],
+              [f(sl_rate("consolidation_rate")[k])])
+    # sleep_pressure.
+    adens = [0.0, -0.0, 0.3, 0.62, 1.0, 0.09, -1.0, 2.0, 1.5, SUB, 1e300, MAX, INF, -INF, NAN]
+    debts = [0.0, -0.0, 1.0, 8.0, 24.0, 48.0, 16.0 / 3.0, -5.0, 1e308, MAX, INF, NAN]
+    pairs = [(a, d) for a in adens for d in debts] + [(rng.unit(), rng.uniform(0.0, 30.0)) for _ in range(40)]
+    for a, d in pairs:
+        m.row("sleep::SleepState::sleep_pressure", "B", [f(a), f(d)], [f(sl_pressure(a, d))])
+    # nrem3_duration and rem_duration, with their branch points: the 1-min NREM3 threshold, the floor and the cap.
+    floor, n3max = sl_k("NREM3_PRESSURE_FLOOR"), sl_k("MAX_NREM3_HOURS")
+    a_min = sl_bisect(lambda a: sl_nrem3(a) > sl_k("MIN_NREM3_HOURS"), floor, 1.0)
+    a_cap = sl_bisect(lambda a: sl_nrem3(a) >= n3max, floor, 1.0)
+    edge_adens = [floor, next_up(floor), next_down(floor), a_min, next_down(a_min), a_cap, next_down(a_cap), 0.62,
+                  0.85, 0.4]
+    for a in adens + edge_adens + [rng.unit() for _ in range(40)]:
+        m.row("sleep::SleepState::nrem3_duration", "B", [f(a)], [f(sl_nrem3(a))])
+    cycs = list(range(12)) + [100, 2 ** 31, U32_MAX]
+    for c in cycs:
+        m.row("sleep::SleepState::rem_duration", "B", [i(c)], [f(sl_rem(c))])
+    # next_transition at each threshold and one ulp either side.
+    probes = []
+
+    def around(x):
+        return [x, next_up(x), next_down(x)]
+
+    for t in around(sl_k("NREM1_HOURS")) + [0.0, -0.0, -1.0, NAN, INF, 1e30]:
+        probes.append(sl_with(stage=SL_NREM1, adenosine=0.62, time_in_stage=t))
+    for t in around(sl_k("RETURN_NREM2_HOURS")) + [0.0, NAN, 1e30]:
+        for c in (0, 3):
+            probes.append(sl_with(stage=SL_NREM2, adenosine=0.62, time_in_stage=t, cycles_completed=c, post_nrem3=1))
+    for a in edge_adens + [0.3, 0.2, 0.0, 1.0, NAN, INF, -INF]:
+        for c in (0, 1, 2, 3, 4, 7, U32_MAX):
+            thr, _ = sl_opening_nrem2(a, c)
+            for t in around(thr):
+                probes.append(sl_with(stage=SL_NREM2, adenosine=a, time_in_stage=t, cycles_completed=c))
+    for a in edge_adens + [1.0, NAN]:
+        for t in around(sl_nrem3(a)) + [NAN]:
+            probes.append(sl_with(stage=SL_NREM3, adenosine=a, time_in_stage=t, cycles_completed=1))
+    for c in cycs:
+        for t in around(sl_rem(c)):
+            probes.append(sl_with(stage=SL_REM, adenosine=0.3, time_in_stage=t, cycles_completed=c))
+    probes.append(sl_with(stage=SL_WAKE, time_in_stage=100.0))
+    for s in probes:
+        nt = sl_next(s)
+        m.row("sleep::SleepState::next_transition", "B", sl_toks(s),
+              [i(-1)] if nt is None else [i(nt[0]), f(nt[1])])
+    # tick_adenosine.
+    states = [D, sl_with(stage=SL_NREM3, adenosine=0.8), sl_with(stage=SL_NREM2), sl_with(stage=SL_REM),
+              sl_with(adenosine=0.0), sl_with(adenosine=1.0), sl_with(adenosine=NAN), sl_with(adenosine=INF),
+              sl_with(adenosine=-0.5), sl_with(stage=SL_NREM1, adenosine=2.0), sl_with(sleep_debt=NAN),
+              sl_with(stage=SL_NREM2, sleep_debt=1.0), sl_with(stage=SL_NREM2, sleep_debt=-0.0),
+              sl_with(sleep_debt=-0.0, adenosine=-0.0), sl_with(stage=SL_REM, total_sleep=NAN, adenosine=-0.0)]
+    for _ in range(16):
+        states.append([rng.int(0, 4), rng.unit(), rng.uniform(0.0, 20.0), rng.uniform(0.0, 1.5), rng.uniform(0.0, 9.0),
+                       rng.int(0, 7), rng.int(0, 1)])
+    dts = [0.0, -0.0, 1.0 / 60.0, 1.0 / 3600.0, 0.016 / 3600.0, 0.25, 1.0, 4.0, 8.0, 16.0, 18.2, 100.0, 1e3, 1e30,
+           MAX, SUB, -1.0, -SUB, NAN, INF, -INF]
+    for s in states:
+        for dt in dts:
+            out = sl_tick_adenosine(s, dt)
+            m.row("sleep::SleepState::tick_adenosine", "C", sl_toks(s) + [f(dt)],
+                  [g.err(out)] if isinstance(out, str) else sl_toks(out))
+        m.row("sleep::SleepState::fall_asleep", "A", sl_toks(s), sl_toks(sl_fall_asleep(s)))
+        m.row("sleep::SleepState::wake_up", "A", sl_toks(s), sl_toks(sl_wake_up(s)))
+    # tick_stage_transitions (with the transitions it made), from a night's states and from random ones.
+    night = sl_fall_asleep(sl_with(adenosine=0.62))
+    snaps = []
+    for k in range(480):
+        night = sl_tick_adenosine(night, 1.0 / 60.0)
+        night, _ = sl_transitions(night, 1.0 / 60.0)
+        if k % 37 == 0:
+            snaps.append(list(night))
+    for _ in range(16):
+        snaps.append([1 + rng.int(0, 3), rng.unit(), rng.uniform(0.0, 3.0), rng.uniform(0.0, 0.8),
+                      rng.uniform(0.0, 9.0), rng.int(0, 7), rng.int(0, 1)])
+    snaps += [sl_with(time_in_stage=5.0), sl_with(stage=SL_NREM2, time_in_stage=NAN),
+              sl_with(stage=SL_REM, adenosine=NAN, cycles_completed=U32_MAX)]
+    sdts = [0.0, -0.0, 1.0 / 60.0, 1.0 / 3600.0, 0.016 / 3600.0, 0.1, 0.25, 1.5, 7.5, 8.0, 24.0, 1000.0, 1e30, MAX,
+            SUB, -1.0, NAN, INF, -INF]
+    for s in snaps:
+        for dt in sdts:
+            out, n = sl_transitions(s, dt)
+            m.row("sleep::SleepState::tick_stage_transitions", "B", sl_toks(s) + [f(dt)], sl_toks(out) + [i(n)])
+    # The 64-transition cap: the step that makes the 64th transition and the one that would make the 65th, ±1 ulp.
+    cap = int(sl_k("MAX_TRANSITIONS_PER_TICK"))
+    for s in (sl_fall_asleep(sl_with(adenosine=0.62)), sl_with(stage=SL_REM, adenosine=0.1, cycles_completed=9)):
+        d64 = sl_bisect(lambda dt: sl_transitions(s, dt)[1] >= cap, 1.0, 1000.0)
+        d65 = sl_bisect(lambda dt: sl_next(sl_transitions(s, dt)[0]) is not None and
+                        sl_transitions(s, dt)[1] >= cap, d64, 1000.0)
+        for dt in around(d64) + around(d65):
+            out, n = sl_transitions(s, dt)
+            m.row("sleep::SleepState::tick_stage_transitions", "B", sl_toks(s) + [f(dt)], sl_toks(out) + [i(n)])
+            out2, n2 = sl_transitions(out, SUB)
+            m.row("sleep::SleepState::tick_stage_transitions", "B", sl_toks(out) + [f(SUB)], sl_toks(out2) + [i(n2)])
+    # Scenarios (class T): the Rust tests' runs, and full nights at several dt.
+    minute = 1.0 / 60.0
+    onset = sl_with(adenosine=0.62)
+    scenarios = [
+        (D, [("sleep",), ("night", 7.5, 1)]),
+        (D, [("sleep",), ("night", minute, 450)]),
+        (D, [("sleep",), ("night_sa", minute, 120)]),
+        (D, [("sleep",), ("night_sa", minute, 480)]),
+        (onset, [("sleep",), ("night", minute, 480)]),
+        (sl_with(adenosine=0.85), [("sleep",), ("night", minute, 480)]),
+        (sl_with(adenosine=0.4), [("sleep",), ("night", minute, 480)]),
+        (onset, [("sleep",), ("night", minute, 240)]),
+        (onset, [("sleep",), ("night", 1.0 / 3600.0, 28800)]),
+        (onset, [("sleep",), ("night", 5.0 / 60.0, 96)]),
+        (onset, [("sleep",), ("night", 0.25, 32)]),
+        (onset, [("sleep",), ("night", 0.5, 16)]),
+        (onset, [("sleep",), ("night", 1.5, 6)]),
+        (onset, [("sleep",), ("night", 8.0, 1)]),
+        (onset, [("sleep",), ("night_sa", 0.1, 80)]),
+        (sl_with(adenosine=0.2), [("sleep",), ("night", minute, 480)]),
+        (sl_with(adenosine=0.0), [("sleep",), ("night", minute, 480)]),
+        (sl_with(adenosine=1.0), [("sleep",), ("night", minute, 600)]),
+        (D, [("aden", minute, 960), ("sleep",), ("night", minute, 480), ("wake",), ("aden", minute, 960), ("sleep",),
+             ("night", minute, 480), ("wake",)]),
+        (D, [("aden", 0.25, 64), ("sleep",), ("night", 0.25, 32), ("wake",)] * 5),
+        (D, [("aden", 1.0, 40), ("sleep",), ("night", minute, 600), ("wake",)]),
+        (D, [("aden", 16.0, 1)]),
+        (D, [("aden", 8.0, 1)]),
+        (D, [("stage", SL_NREM3), ("aden", 4.0, 1)]),
+        (D, [("stage", SL_NREM2), ("aden", 4.0, 1)]),
+        (D, [("stages", 1.0, 1)]),
+        (D, [("sleep",), ("stages", INF, 1), ("stages", NAN, 1)]),
+        (D, [("sleep",), ("night", minute, 200), ("wake",), ("aden", minute, 60), ("sleep",), ("night", minute, 100)]),
+        (D, [("sleep",), ("stages", 1000.0, 1), ("stages", SUB, 3)]),
+        (D, [("aden", 1.0, 2), ("aden", -1.0, 1), ("aden", 1.0, 2)]),
+        (D, [("sleep",), ("night", 0.1, 3), ("night", NAN, 1)]),
+    ]
+    for start, ops in scenarios:
+        ins, outs = sl_run(start, ops)
+        m.row("sleep::SleepState::run", "T", ins, outs)
+    # serde and Debug.
+    shown = [D, sl_fall_asleep(D), snaps[3], snaps[5], sl_with(stage=SL_NREM2, post_nrem3=1, cycles_completed=3),
+             sl_with(stage=SL_REM, cycles_completed=U32_MAX, adenosine=-0.0, sleep_debt=1e-7), sl_with(adenosine=NAN),
+             sl_with(time_in_stage=INF, total_sleep=-INF)] + states[15:19]
+    for s in shown:
+        m.row("sleep::SleepState::to_json", "A", sl_toks(s), [g.s(sl_json(s))])
+        v = sl_value(s)
+        m.row("sleep::SleepState::debug", "A", sl_toks(s), [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in sl_docs(shown):
+        try:
+            outs = sl_toks(serde_sl(py_json(doc)))
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("sleep::SleepState::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def sl_docs(shown):
+    """SleepState documents: 2.0's own (non-finite values excepted: serde_json writes them as null), 1.x saves without
+    post_nrem3 (in f32 text), sequences of 5 to 8, the stage's two forms, serde's refusals. No integer `-0`: bayan's
+    reading of it is a filed gap that the json module's reader rows map (ADR 004), and serde_json never writes one."""
+    docs = [sl_json(s).encode() for s in shown[:6]]
+    obj = json.loads(sl_json(shown[4]))
+    docs.append(json.dumps({k: v for k, v in obj.items() if k != "post_nrem3"}, separators=(",", ":")).encode())
+    docs.append(b'{"stage":"Nrem2","adenosine":0.6189823,"sleep_debt":0.0,"time_in_stage":0.016666668,'
+                b'"total_sleep":0.15000002,"cycles_completed":0}')
+    docs.append(b'{"stage":"Wake","adenosine":0.3,"sleep_debt":0.0,"time_in_stage":0.0,"total_sleep":0.0,'
+                b'"cycles_completed":0,"post_nrem3":false,"rem_debt":1.5}')
+    seq = list(obj.values())
+    for n in (5, 6, 7, 8):
+        docs.append(json.dumps((seq + [0.0])[:n], separators=(",", ":")).encode())
+    full = sl_json(shown[4])
+    for old, new in [('"stage":"Nrem2"', '"stage":{"Nrem2":null}'), ('"stage":"Nrem2"', '"stage":"nrem2"'),
+                     ('"stage":"Nrem2"', '"stage":"Awake"'), ('"stage":"Nrem2"', '"stage":2'),
+                     ('"stage":"Nrem2"', '"stage":null'), ('"stage":"Nrem2"', '"stage":{"Nrem2":1}'),
+                     ('"cycles_completed":3', '"cycles_completed":4294967295'),
+                     ('"cycles_completed":3', '"cycles_completed":4294967296'),
+                     ('"cycles_completed":3', '"cycles_completed":-1'),
+                     ('"cycles_completed":3', '"cycles_completed":3.0'), ('"cycles_completed":3', '"cycles_completed":3e0'),
+                     ('"cycles_completed":3', '"cycles_completed":"3"'), ('"cycles_completed":3', '"cycles_completed":null'),
+                     ('"post_nrem3":true', '"post_nrem3":1'), ('"post_nrem3":true', '"post_nrem3":null'),
+                     ('"post_nrem3":true', '"post_nrem3":"true"'), ('"adenosine":0.3', '"adenosine":1e400'),
+                     ('"adenosine":0.3', '"adenosine":null'),
+                     ('"stage":"Nrem2",', ''), ('"cycles_completed":3,', ''),
+                     ('"stage":"Nrem2"', '"stage":"Nrem2","stage":"Rem"'),
+                     ('"stage":"Nrem2"', '"stage":"Nrem2","dream":{"x":[1,2]}')]:
+        if old not in full:
+            raise SystemExit(f"gen: sl_docs: {old} not in {full}")
+        docs.append(full.replace(old, new, 1).encode())
+    docs += [b"{}", b"[]", b"null", b'"Wake"', b'["Wake",0.3,0.0,0.0,0.0,0]', b'["Wake",0.3,0.0,0.0,0.0,0,true]']
+    return docs
+
+
+def sleep_data():
+    """src/sleep_data.cyr: SleepStage's variant names, SleepState's field names, its Default's literal and the two
+    per-stage maps (recovery_multiplier, consolidation_rate), from the source."""
+    lit = sl_literal()
+    st = sl_stages()
+    out = ["# mastishk — sleep data: SleepStage's names, SleepState's field names, default literal and stage maps", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Name lists are NUL-separated in declaration order, as Debug and serde write them, packed as little-endian",
+           "# words. The values are SleepState::default()'s struct literal (the stage as its SleepStage member, the",
+           "# bool as 0 / 1) and the arms of recovery_multiplier and consolidation_rate, one const per stage. D1: every",
+           "# f32 literal is the nearest f64 of its decimal text. tests/golden/sleep.tsv pins every name and value.", ""]
+    out += cyr_names("_MSK_SLEEP_STAGE_NAMES", st, "Rust: SleepStage's variants")
+    out += cyr_names("_MSK_SLEEP_STATE_FIELDS", SL_FIELDS, "Rust: sleep::SleepState's fields")
+    out.append("# Rust: SleepState::default()'s literal")
+    for n, x in zip(SL_FIELDS, lit):
+        if n == "stage":
+            val = f"MSK_SLEEP_STAGE_{st[x].upper()}"
+        elif n in ("cycles_completed", "post_nrem3"):
+            val = str(x)
+        else:
+            val = cyr_value(x)
+        out.append(f"const MSK_SLEEP_STATE_DEFAULT_{n.upper()} = {val};")
+    for fn in ("recovery_multiplier", "consolidation_rate"):
+        out += ["", f"# Rust: SleepState::{fn}'s arms, by stage"]
+        for name, x in zip(st, sl_rate(fn)):
+            out.append(f"const _MSK_SLEEP_{fn.upper()}_{name.upper()} = {cyr_value(x)};")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
-           ("chronobiology", chronobiology_rows)]
+           ("chronobiology", chronobiology_rows), ("sleep", sleep_rows)]
 
 
 def outputs():
@@ -4201,6 +4715,7 @@ def outputs():
     out["src/pharmacology_data.cyr"] = pharmacology_data()
     out["src/hpa_data.cyr"] = hpa_data()
     out["src/chronobiology_data.cyr"] = chronobiology_data()
+    out["src/sleep_data.cyr"] = sleep_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

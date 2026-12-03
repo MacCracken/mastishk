@@ -74,4 +74,6 @@ modules = [
     "src/hpa.cyr",
     "src/chronobiology_data.cyr",
     "src/chronobiology.cyr",
+    "src/sleep_data.cyr",
+    "src/sleep.cyr",
 ]

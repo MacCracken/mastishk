@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 108 ported; 36 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 131 ported; 13 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -27,10 +27,10 @@
 | `src/pharmacology.rs` | 31 | 31 | 0 | — |
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
-| `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
+| `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
-| `tests/integration.rs` | 36 | 10 | 0 | 2 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **108** | **0** | |
+| `tests/integration.rs` | 36 | 12 | 0 | 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
+| **Total** | **325** | **131** | **0** | |
 
 ## Where each is ported
 
@@ -134,6 +134,27 @@
 | `src/receptor.rs` `test_upregulation_does_not_apply_when_above_baseline` | `tests/receptor.tcyr` `upregulation_not_above_baseline` |
 | `src/receptor.rs` `test_upregulation_on_withdrawal` | `tests/receptor.tcyr` `upregulation_on_withdrawal` |
 | `src/receptor.rs` `test_zero_occupancy_maintains_baseline` | `tests/receptor.tcyr` `zero_occupancy_maintains_baseline` |
+| `src/sleep.rs` `test_adenosine_clears_during_sleep` | `tests/sleep.tcyr` `adenosine_clears_during_sleep` |
+| `src/sleep.rs` `test_consolidation_rate` | `tests/sleep.tcyr` `consolidation_rate` |
+| `src/sleep.rs` `test_default_is_awake` | `tests/sleep.tcyr` `default_is_awake` |
+| `src/sleep.rs` `test_deprivation_rebounds_slow_wave_sleep` | `tests/sleep.tcyr` `deprivation_rebounds_slow_wave_sleep` |
+| `src/sleep.rs` `test_fall_asleep_transitions_to_nrem1` | `tests/sleep.tcyr` `fall_asleep_transitions_to_nrem1` |
+| `src/sleep.rs` `test_full_night_completes_cycles` | `tests/sleep.tcyr` `full_night_completes_cycles` |
+| `src/sleep.rs` `test_is_asleep_stages` | `tests/sleep.tcyr` `is_asleep_stages` |
+| `src/sleep.rs` `test_negative_dt_rejected` | `tests/sleep.tcyr` `negative_dt_rejected` |
+| `src/sleep.rs` `test_night_architecture_matches_norms` | `tests/sleep.tcyr` `night_architecture_matches_norms` |
+| `src/sleep.rs` `test_no_transitions_during_wake` | `tests/sleep.tcyr` `no_transitions_during_wake` |
+| `src/sleep.rs` `test_nrem3_returns_to_nrem2_before_rem` | `tests/sleep.tcyr` `nrem3_returns_to_nrem2_before_rem` |
+| `src/sleep.rs` `test_one_long_step_matches_many_short_steps` | `tests/sleep.tcyr` `one_long_step_matches_many_short_steps` |
+| `src/sleep.rs` `test_post_nrem3_flag_resets` | `tests/sleep.tcyr` `post_nrem3_flag_resets` |
+| `src/sleep.rs` `test_recovery_multiplier` | `tests/sleep.tcyr` `recovery_multiplier` |
+| `src/sleep.rs` `test_serde_roundtrip` | `tests/sleep.tcyr` `serde_roundtrip` |
+| `src/sleep.rs` `test_sleep_debt_accumulates_during_wake` | `tests/sleep.tcyr` `sleep_debt_accumulates_during_wake` |
+| `src/sleep.rs` `test_sleep_pressure_rises` | `tests/sleep.tcyr` `sleep_pressure_rises` |
+| `src/sleep.rs` `test_stage_transitions_ignore_non_finite_dt` | `tests/sleep.tcyr` `stage_transitions_ignore_non_finite_dt` |
+| `src/sleep.rs` `test_total_sleep_accumulates` | `tests/sleep.tcyr` `total_sleep_accumulates` |
+| `src/sleep.rs` `test_ultradian_cycle_progresses` | `tests/sleep.tcyr` `ultradian_cycle_progresses` |
+| `src/sleep.rs` `test_wake_up_transitions_to_wake` | `tests/sleep.tcyr` `wake_up_transitions_to_wake` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_error_display_invalid_circuit` | `tests/error.tcyr` `display_invalid_circuit` |
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |
@@ -143,4 +164,6 @@
 | `tests/integration.rs` `test_hpa_stress_cascade_propagates` | `tests/hpa.tcyr` `hpa_stress_cascade_propagates` |
 | `tests/integration.rs` `test_neurotransmitter_profile_serde_roundtrip` | `tests/neurotransmitter.tcyr` `profile_serde_roundtrip` |
 | `tests/integration.rs` `test_serde_drug_profile` | `tests/pharmacology.tcyr` `serde_drug_profile` |
+| `tests/integration.rs` `test_sleep_pressure_rises_during_wake` | `tests/sleep.tcyr` `sleep_pressure_rises` |
+| `tests/integration.rs` `test_sleep_state_serde_roundtrip` | `tests/sleep.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_stress_raises_arousal` | `tests/neurotransmitter.tcyr` `stress_raises_arousal` |

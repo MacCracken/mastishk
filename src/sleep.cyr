@@ -1,0 +1,520 @@
+# sleep.cyr — sleep architecture: NREM/REM cycling, adenosine and sleep debt (Rust 1.3.0's `sleep.rs`, M3 part 3).
+#
+# The two-process model of sleep regulation (Borbély): Process S, the homeostatic sleep pressure adenosine carries,
+# and Process C, the circadian alertness from the SCN (src/chronobiology.cyr). Sleep stages cycle in ~90-min ultradian
+# periods: Wake → NREM1 → NREM2 → NREM3 → NREM2 → REM → NREM2 → …
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003).
+# `cycles_completed` is Rust's u32 in an i64 word: its increment wraps at 2^32 as Rust's release build does (ADR 002
+# row 17), and the reader takes 0 to 2^32 − 1. The adenosine tick and the stage transitions are transcribed in the
+# source's operation order, the transition loop with its 64-transition cap. The thresholds are src/constants.cyr's;
+# the names, the Default's literal and the two per-stage maps come from src/sleep_data.cyr, generated from the source.
+
+# ── the stage ──
+
+# Sleep stage (Rust's `#[non_exhaustive]` SleepStage; ADR 002 row 9): Wake, then the non-REM stages from light
+# (NREM1) to deep slow-wave sleep (NREM3), and REM. A value that is no variant is no stage Rust can hold; the
+# state's functions read it as asleep (it is not Wake) in no stage: no transition, recovery and consolidation 0.0, and
+# Debug and serde write `Unknown`, which no reader takes.
+enum MskSleepStage {
+    MSK_SLEEP_STAGE_WAKE = 0;
+    MSK_SLEEP_STAGE_NREM1 = 1;
+    MSK_SLEEP_STAGE_NREM2 = 2;
+    MSK_SLEEP_STAGE_NREM3 = 3;
+    MSK_SLEEP_STAGE_REM = 4;
+}
+
+# The number of SleepStage variants: every value is in 0 .. MSK_SLEEP_STAGE_COUNT - 1.
+const MSK_SLEEP_STAGE_COUNT = 5;
+
+# A stage's Rust variant name (`"Nrem3"`), its Debug and serde text, or "Unknown" for a value that is no variant.
+#must_use
+fn msk_sleep_stage_name(k): cstring {
+    return _msk_name_at(&_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, k);
+}
+
+# Appends stage `k` as serde_json writes a SleepStage (`"Wake"`), on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). A value that is no variant writes `"Unknown"`, which no reader takes.
+#must_use
+fn msk_sleep_stage_to_json_a(a, sb, k): Result {
+    if (_msk_jw_unit(a, sb, msk_sleep_stage_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_sleep_stage_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_sleep_stage_to_json(sb, k): Result {
+    return msk_sleep_stage_to_json_a(default_alloc(), sb, k);
+}
+
+# Reads a SleepStage from the `n`-byte document at `buf` (`"Rem"` or `{"Rem":null}`), its tree on allocator `a`:
+# Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+#must_use
+fn msk_sleep_stage_from_json_a(a, buf, n, out): Result {
+    var kw[8];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_unit(v, &_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, &kw) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SleepStage", 10));
+    }
+    store64(out, load64(&kw));
+    return Ok(0);
+}
+
+# msk_sleep_stage_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_sleep_stage_from_json(buf, n, out): Result {
+    return msk_sleep_stage_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends stage `k` as the derive writes it, its variant name in both forms: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY). A
+# value that is no variant writes `Unknown`.
+#must_use
+fn msk_sleep_stage_debug(a, sb, alt, k): Result {
+    if (_msk_dbg_text(a, sb, msk_sleep_stage_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# ── the state ──
+
+# Sleep state tracking: the current stage (a SleepStage value), adenosine (Process S: 0.0 fully rested, 1.0 extreme
+# pressure), the hours of accumulated sleep debt, the hours in the current stage, the total sleep in the current
+# night (hours), the completed ultradian cycles (a u32), and whether the current NREM2 period is the brief return to
+# NREM2 that follows NREM3 (REM comes next) rather than the cycle's opening NREM2 (a bool, 0 or 1).
+struct MskSleepState {
+    stage: i64;
+    adenosine: f64;
+    sleep_debt: f64;
+    time_in_stage: f64;
+    total_sleep: f64;
+    cycles_completed: i64;
+    post_nrem3: i64;
+}
+
+#assert sizeof(MskSleepState) == 56, "MskSleepState: stage, four f64s, cycles_completed, post_nrem3";
+
+# Fills *out with Rust's SleepState::default() (src/sleep_data.cyr): awake, adenosine 0.3, no debt, no sleep.
+fn msk_sleep_state_default(out: *MskSleepState) {
+    out.stage = MSK_SLEEP_STATE_DEFAULT_STAGE;
+    out.adenosine = MSK_SLEEP_STATE_DEFAULT_ADENOSINE;
+    out.sleep_debt = MSK_SLEEP_STATE_DEFAULT_SLEEP_DEBT;
+    out.time_in_stage = MSK_SLEEP_STATE_DEFAULT_TIME_IN_STAGE;
+    out.total_sleep = MSK_SLEEP_STATE_DEFAULT_TOTAL_SLEEP;
+    out.cycles_completed = MSK_SLEEP_STATE_DEFAULT_CYCLES_COMPLETED;
+    out.post_nrem3 = MSK_SLEEP_STATE_DEFAULT_POST_NREM3;
+    return 0;
+}
+
+# Sleep pressure (0.0–1.0) combining adenosine and debt: clamp(adenosine · 0.7 + (sleep_debt / 24) · 0.3, 0, 1) (NaN
+# stays NaN, as Rust's clamp). Mirrors `SleepState::sleep_pressure`.
+#must_use
+#pure
+fn msk_sleep_state_sleep_pressure(p: *MskSleepState): f64 {
+    var a: f64 = p.adenosine * 0.7;
+    var d: f64 = p.sleep_debt / 24.0;
+    var b: f64 = d * 0.3;
+    var s: f64 = a + b;
+    var r: f64 = _msk_clamp(s, 0.0, 1.0);
+    return r;
+}
+
+# 1 when the entity is asleep (any stage but Wake), else 0. Mirrors `SleepState::is_asleep`.
+#must_use
+#pure
+fn msk_sleep_state_is_asleep(p: *MskSleepState): i64 {
+    if (p.stage != MSK_SLEEP_STAGE_WAKE) { return 1; }
+    return 0;
+}
+
+# The energy recovery multiplier of the current stage: deep sleep (NREM3) recovers most, REM moderately, the lighter
+# stages less, Wake not at all (src/sleep_data.cyr's arms). Mirrors `SleepState::recovery_multiplier`.
+#must_use
+#pure
+fn msk_sleep_state_recovery_multiplier(p: *MskSleepState): f64 {
+    var r: f64 = 0.0;
+    match p.stage {
+        MSK_SLEEP_STAGE_WAKE => { r = _MSK_SLEEP_RECOVERY_MULTIPLIER_WAKE; }
+        MSK_SLEEP_STAGE_NREM1 => { r = _MSK_SLEEP_RECOVERY_MULTIPLIER_NREM1; }
+        MSK_SLEEP_STAGE_NREM2 => { r = _MSK_SLEEP_RECOVERY_MULTIPLIER_NREM2; }
+        MSK_SLEEP_STAGE_NREM3 => { r = _MSK_SLEEP_RECOVERY_MULTIPLIER_NREM3; }
+        MSK_SLEEP_STAGE_REM => { r = _MSK_SLEEP_RECOVERY_MULTIPLIER_REM; }
+        _ => { r = 0.0; }
+    }
+    return r;
+}
+
+# The memory consolidation rate of the current stage: highest in REM and NREM3, none awake (src/sleep_data.cyr's
+# arms). Mirrors `SleepState::consolidation_rate`.
+#must_use
+#pure
+fn msk_sleep_state_consolidation_rate(p: *MskSleepState): f64 {
+    var r: f64 = 0.0;
+    match p.stage {
+        MSK_SLEEP_STAGE_WAKE => { r = _MSK_SLEEP_CONSOLIDATION_RATE_WAKE; }
+        MSK_SLEEP_STAGE_NREM1 => { r = _MSK_SLEEP_CONSOLIDATION_RATE_NREM1; }
+        MSK_SLEEP_STAGE_NREM2 => { r = _MSK_SLEEP_CONSOLIDATION_RATE_NREM2; }
+        MSK_SLEEP_STAGE_NREM3 => { r = _MSK_SLEEP_CONSOLIDATION_RATE_NREM3; }
+        MSK_SLEEP_STAGE_REM => { r = _MSK_SLEEP_CONSOLIDATION_RATE_REM; }
+        _ => { r = 0.0; }
+    }
+    return r;
+}
+
+# tick_adenosine's TRACE event, built in its own frame.
+fn _msk_sleep_trace_adenosine(dt: f64, stage, aden: f64) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::sleep", "ticking adenosine");
+    _msk_ev_f(e, "dt_hours", dt);
+    var nm = msk_sleep_stage_name(stage);
+    _msk_ev_s(e, "stage", nm, strlen(nm));
+    _msk_ev_f(e, "adenosine", aden);
+    _msk_trace(e);
+    return 0;
+}
+
+# Ticks adenosine (Process S) by dt_hours with the Borbély two-process model (the Daan, Beersma & Borbély 1984 time
+# constants): awake, an exponential rise toward 1.0 with τw = 18.2 h, and an hour of debt per 8 h awake; asleep, an
+# exponential decay toward 0.0 with τs = 4.2 h, an hour of debt repaid per 4 h, and the night's total sleep counted.
+# On a steady 16 h wake / 8 h sleep schedule Process S cycles between ~0.62 at bedtime and ~0.09 on waking. Ok(0), or
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `SleepState::tick_adenosine`, and its TRACE event.
+#must_use
+fn msk_sleep_state_tick_adenosine(p: *MskSleepState, dt_hours: f64): Result {
+    var t, v = _msk_validate_dt(dt_hours);
+    if (is_err_result(t) == 1) { return Err(v); }
+    if (_msk_trace_on() == 1) {
+        var a0: f64 = p.adenosine;
+        _msk_sleep_trace_adenosine(dt_hours, p.stage, a0);
+    }
+    if (p.stage == MSK_SLEEP_STAGE_WAKE) {
+        var nw: f64 = -dt_hours;
+        var qw: f64 = nw / 18.2;
+        var ew: f64 = _msk_km_cr_exp(qw);
+        var alpha: f64 = 1.0 - ew;
+        var gap: f64 = 1.0 - p.adenosine;
+        var rise: f64 = gap * alpha;
+        var aw: f64 = p.adenosine + rise;
+        p.adenosine = aw;
+        var dpos: f64 = _msk_max(dt_hours, 0.0);
+        var owed: f64 = dpos * 0.125;
+        var dw: f64 = p.sleep_debt + owed;
+        p.sleep_debt = dw;
+    } else {
+        var ns: f64 = -dt_hours;
+        var qs: f64 = ns / 4.2;
+        var es: f64 = _msk_km_cr_exp(qs);
+        var asl: f64 = p.adenosine * es;
+        p.adenosine = asl;
+        var repaid: f64 = dt_hours * 0.25;
+        var ds: f64 = p.sleep_debt - repaid;
+        var dm: f64 = _msk_max(ds, 0.0);
+        p.sleep_debt = dm;
+        var tot: f64 = p.total_sleep + dt_hours;
+        p.total_sleep = tot;
+    }
+    var ac: f64 = _msk_clamp(p.adenosine, 0.0, 1.0);
+    p.adenosine = ac;
+    return Ok(0);
+}
+
+# Sleep onset: from Wake to NREM1, with the stage time, the night's total sleep, the cycle count and the post-NREM3
+# flag reset. Does nothing unless awake. Mirrors `SleepState::fall_asleep`, and its DEBUG event.
+fn msk_sleep_state_fall_asleep(p: *MskSleepState) {
+    if (p.stage != MSK_SLEEP_STAGE_WAKE) { return 0; }
+    p.stage = MSK_SLEEP_STAGE_NREM1;
+    p.time_in_stage = 0.0;
+    p.total_sleep = 0.0;
+    p.cycles_completed = 0;
+    p.post_nrem3 = 0;
+    if (_msk_debug_on() == 1) {
+        var hd[24];
+        var b[_MSK_EV_CAP];
+        var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::sleep", "sleep onset");
+        _msk_debug(e);
+    }
+    return 0;
+}
+
+# Wakes from any sleep stage, with the stage time and the post-NREM3 flag reset (the cycle count and the night's
+# total sleep are kept). Does nothing when awake. Mirrors `SleepState::wake_up`, and its DEBUG event.
+fn msk_sleep_state_wake_up(p: *MskSleepState) {
+    if (p.stage == MSK_SLEEP_STAGE_WAKE) { return 0; }
+    p.stage = MSK_SLEEP_STAGE_WAKE;
+    p.time_in_stage = 0.0;
+    p.post_nrem3 = 0;
+    if (_msk_debug_on() == 1) {
+        var hd[24];
+        var b[_MSK_EV_CAP];
+        var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::sleep", "woke up");
+        _msk_ev_i(e, "cycles", p.cycles_completed);
+        var ts: f64 = p.total_sleep;
+        _msk_ev_f(e, "total_sleep", ts);
+        _msk_debug(e);
+    }
+    return 0;
+}
+
+# NREM3's duration (hours) at the current pressure: clamp(3.5 · (adenosine − 0.2), 0, 0.75). Slow-wave sleep tracks
+# Process S (Borbély 1982): long early in the night and after deprivation, absent once pressure has dissipated.
+# Mirrors the private `nrem3_duration`.
+#must_use
+#pure
+fn _msk_sleep_state_nrem3_duration(p: *MskSleepState): f64 {
+    var above: f64 = p.adenosine - _MSK_SLEEP_NREM3_PRESSURE_FLOOR;
+    var h: f64 = _MSK_SLEEP_NREM3_HOURS_PER_PRESSURE * above;
+    var r: f64 = _msk_clamp(h, 0.0, _MSK_SLEEP_MAX_NREM3_HOURS);
+    return r;
+}
+
+# REM's duration (hours) in the current cycle: min(0.17 + 0.12 · cycles_completed, 0.6), ~10 min in the first cycle,
+# ~7 min longer each cycle, up to 36 min. Mirrors the private `rem_duration`.
+#must_use
+#pure
+fn _msk_sleep_state_rem_duration(p: *MskSleepState): f64 {
+    var c: f64 = f64_from(p.cycles_completed);
+    var grown: f64 = _MSK_SLEEP_REM_GROWTH_HOURS * c;
+    var h: f64 = _MSK_SLEEP_FIRST_REM_HOURS + grown;
+    var r: f64 = _msk_min(h, _MSK_SLEEP_MAX_REM_HOURS);
+    return r;
+}
+
+# The stage to move to, with the current stage's duration in the word at `dur`, when the current stage has run its
+# course; -1 (and `dur` untouched) when it has not, and for Wake or a value that is no stage. NREM1 lasts 0.1 h; the
+# post-NREM3 return to NREM2 0.15 h, then REM; the cycle's opening NREM2 fills what the other stages leave of 1.5 h
+# (the first cycle's NREM1 included), at least 0.33 h, then NREM3, or REM when NREM3 would last 1 min or less; NREM3
+# and REM their durations, then NREM2. Each threshold is a strict `>`. Mirrors the private `next_transition`.
+#must_use
+fn _msk_sleep_state_next_transition(p: *MskSleepState, dur): i64 {
+    var nrem3: f64 = _msk_sleep_state_nrem3_duration(p);
+    var rem: f64 = _msk_sleep_state_rem_duration(p);
+    var s = p.stage;
+    var tis: f64 = p.time_in_stage;
+    if (s == MSK_SLEEP_STAGE_NREM1) {
+        var n1: f64 = _MSK_SLEEP_NREM1_HOURS;
+        if (tis > n1) {
+            store64(dur, n1);
+            return MSK_SLEEP_STAGE_NREM2;
+        }
+        return 0 - 1;
+    }
+    if (s == MSK_SLEEP_STAGE_NREM2 && p.post_nrem3 != 0) {
+        var back: f64 = _MSK_SLEEP_RETURN_NREM2_HOURS;
+        if (tis > back) {
+            store64(dur, back);
+            return MSK_SLEEP_STAGE_REM;
+        }
+        return 0 - 1;
+    }
+    if (s == MSK_SLEEP_STAGE_NREM2) {
+        var onset: f64 = 0.0;
+        if (p.cycles_completed == 0) { onset = _MSK_SLEEP_NREM1_HOURS; }
+        var has = 0;
+        if (nrem3 > _MSK_SLEEP_MIN_NREM3_HOURS) { has = 1; }
+        var ret: f64 = 0.0;
+        if (has == 1) { ret = _MSK_SLEEP_RETURN_NREM2_HOURS; }
+        var cycle: f64 = _MSK_SLEEP_CYCLE_HOURS;
+        var x1: f64 = cycle - nrem3;
+        var x2: f64 = x1 - ret;
+        var x3: f64 = x2 - rem;
+        var x4: f64 = x3 - onset;
+        var nrem2: f64 = _msk_max(x4, _MSK_SLEEP_MIN_NREM2_HOURS);
+        if (tis > nrem2) {
+            store64(dur, nrem2);
+            if (has == 1) { return MSK_SLEEP_STAGE_NREM3; }
+            return MSK_SLEEP_STAGE_REM;
+        }
+        return 0 - 1;
+    }
+    if (s == MSK_SLEEP_STAGE_NREM3) {
+        if (tis > nrem3) {
+            store64(dur, nrem3);
+            return MSK_SLEEP_STAGE_NREM2;
+        }
+        return 0 - 1;
+    }
+    if (s == MSK_SLEEP_STAGE_REM) {
+        if (tis > rem) {
+            store64(dur, rem);
+            return MSK_SLEEP_STAGE_NREM2;
+        }
+    }
+    return 0 - 1;
+}
+
+# A stage transition's TRACE event, built in its own frame.
+fn _msk_sleep_trace_transition(from, to, cycle) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::sleep", "sleep stage transition");
+    var fnm = msk_sleep_stage_name(from);
+    _msk_ev_s(e, "from", fnm, strlen(fnm));
+    var tn = msk_sleep_stage_name(to);
+    _msk_ev_s(e, "to", tn, strlen(tn));
+    _msk_ev_i(e, "cycle", cycle);
+    _msk_trace(e);
+    return 0;
+}
+
+# tick_stage_transitions, returning the number of transitions made (0 to 64), which the rows and tests check.
+fn _msk_sleep_state_transitions(p: *MskSleepState, dt_hours: f64): i64 {
+    if (p.stage == MSK_SLEEP_STAGE_WAKE) { return 0; }
+    if (_msk_is_finite(dt_hours) == 0 || dt_hours <= 0.0) { return 0; }
+    var t0: f64 = p.time_in_stage + dt_hours;
+    p.time_in_stage = t0;
+    var dw[8];
+    var n = 0;
+    while (n < _MSK_SLEEP_MAX_TRANSITIONS_PER_TICK) {
+        var next = _msk_sleep_state_next_transition(p, &dw);
+        if (next < 0) { break; }
+        var from = p.stage;
+        if (from == MSK_SLEEP_STAGE_REM) {
+            p.cycles_completed = (p.cycles_completed + 1) & 0xFFFFFFFF;
+        }
+        var post = 0;
+        if (from == MSK_SLEEP_STAGE_NREM3 && next == MSK_SLEEP_STAGE_NREM2) { post = 1; }
+        p.post_nrem3 = post;
+        if (_msk_trace_on() == 1) { _msk_sleep_trace_transition(from, next, p.cycles_completed); }
+        p.stage = next;
+        var d: f64 = load64(&dw);
+        var t1: f64 = p.time_in_stage - d;
+        p.time_in_stage = t1;
+        n = n + 1;
+    }
+    return n;
+}
+
+# Advances the stage transitions by dt_hours of time in stage, through the ~90-minute ultradian cycle
+# NREM1 → NREM2 → NREM3 → NREM2 → REM → (cycle complete) → NREM2 → …: NREM3's length tracks adenosine
+# (front-loaded, fading after the third cycle, rebounding after deprivation, skipped once pressure is low); REM
+# lengthens each cycle (~10 → ~36 min); NREM2 opens each cycle and fills the rest of its 90 minutes, and a brief
+# (~9 min) return to it follows NREM3 before REM. A long step can span several stages: the time left after each
+# transition carries into the next stage, up to 64 transitions (8 h of sleep is ~25). A normal night (adenosine ~0.62
+# at onset) gives ~17% NREM3, ~25% REM and ~56% NREM2. Does nothing awake, or for a dt that is not finite and above 0.
+# Mirrors `SleepState::tick_stage_transitions`, and its TRACE event per transition.
+fn msk_sleep_state_tick_stage_transitions(p: *MskSleepState, dt_hours: f64) {
+    _msk_sleep_state_transitions(p, dt_hours);
+    return 0;
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends the state at `p` as serde_json writes a SleepState: 0, or -1.
+fn _msk_sleep_state_write(a, sb, p): i64 {
+    var w = p;
+    var name = &_MSK_SLEEP_STATE_FIELDS;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, name, 1);
+    e = e | _msk_jw_unit(a, sb, msk_sleep_stage_name(load64(w)));
+    var k = 1;
+    while (k < 5) {
+        name = name + strlen(name) + 1;
+        e = e | _msk_jw_key(a, sb, name, 0);
+        var x: f64 = load64(w + 8 * k);
+        e = e | _msk_jw_f64(a, sb, x);
+        k = k + 1;
+    }
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_u64(a, sb, load64(w + 40));
+    name = name + strlen(name) + 1;
+    e = e | _msk_jw_key(a, sb, name, 0);
+    e = e | _msk_jw_bool(a, sb, load64(w + 48));
+    return e | _msk_jw_byte(a, sb, 125);
+}
+
+# Appends SleepState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_sleep_state_to_json_a(a, sb, p: *MskSleepState): Result {
+    if (_msk_sleep_state_write(a, sb, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_sleep_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_sleep_state_to_json(sb, p: *MskSleepState): Result {
+    return msk_sleep_state_to_json_a(default_alloc(), sb, p);
+}
+
+# The SleepState at node `v` by serde's derive rules into the 56 bytes at `w`: 1, or 0 for a refusal. Every field is
+# required but post_nrem3, which `#[serde(default)]` makes false when absent, so a 1.x save without it reads. An
+# object reads by name; an array is serde's sequence form, 6 or 7 entries. The stage by its variant name, the cycle
+# count as a u32 (an integer 0 to 2^32 − 1), the flag as a JSON bool.
+#must_use
+fn _msk_sleep_state_from_node(v, w): i64 {
+    if (v == 0) { return 0; }
+    store64(w + 48, 0);
+    var form = 0;
+    var len = 7;
+    if (bayan_json_v_tag(v) == JTAG_ARR) {
+        len = bayan_json_v_arr_len(v);
+        if (len < 6 || len > 7) { return 0; }
+        form = 2;
+    } else {
+        form = _msk_jr_form(v, 7);
+        if (form != 1) { return 0; }
+    }
+    var name = &_MSK_SLEEP_STATE_FIELDS;
+    var sv = _msk_jr_at(v, form, 0, name);
+    if (_msk_jr_unit(sv, &_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, w) == 0) { return 0; }
+    var k = 1;
+    while (k < 5) {
+        name = name + strlen(name) + 1;
+        if (_msk_jr_f64(_msk_jr_at(v, form, k, name), w + 8 * k) == 0) { return 0; }
+        k = k + 1;
+    }
+    name = name + strlen(name) + 1;
+    if (_msk_jr_int(_msk_jr_at(v, form, 5, name), 0, 0xFFFFFFFF, w + 40) == 0) { return 0; }
+    if (len == 6) { return 1; }
+    name = name + strlen(name) + 1;
+    var pv = _msk_jr_at(v, form, 6, name);
+    if (pv == 0) { return 1; }
+    return _msk_jr_bool(pv, w + 48);
+}
+
+# Reads a SleepState from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with *out
+# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_sleep_state_from_json_a(a, buf, n, out: *MskSleepState): Result {
+    var w[56];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_sleep_state_from_node(v, &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SleepState", 10));
+    }
+    memcpy(out, &w, 56);
+    return Ok(0);
+}
+
+# msk_sleep_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_sleep_state_from_json(buf, n, out: *MskSleepState): Result {
+    return msk_sleep_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends SleepState `p` at `depth` as the derive writes it: 0, or -1.
+fn _msk_sleep_state_dbg(a, sb, alt, depth, p): i64 {
+    var w = p;
+    var nw[8];
+    var name = &_MSK_SLEEP_STATE_FIELDS;
+    var e = _msk_dbg_text(a, sb, "SleepState");
+    e = e | _msk_dbg_unit_field(a, sb, alt, depth, name, 1, msk_sleep_stage_name(load64(w)));
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, w, 1, 5, name + strlen(name) + 1, &nw);
+    name = load64(&nw);
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_jw_u64(a, sb, load64(w + 40));
+    e = e | _msk_dbg_next(a, sb, alt);
+    name = name + strlen(name) + 1;
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
+    e = e | _msk_jw_bool(a, sb, load64(w + 48));
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 7);
+}
+
+# Appends SleepState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_sleep_state_debug(a, sb, alt, p: *MskSleepState): Result {
+    if (_msk_sleep_state_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
