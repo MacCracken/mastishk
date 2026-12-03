@@ -474,3 +474,39 @@ every row).
   The 13 correctly rounded `exp` calls account for about 660 ns of it, at P11's ~51 ns each.
 - **The reference checks:** `mpfr_ref.py --check` re-derives the 2,680 primitive rows from MPFR as before. It now counts the module rows built on those primitives (1,450 class C and T), which `gen.py --check` re-derives with the module's model. An `f64::` primitive with no model there still refuses.
 - **Gates:** `scripts/gates.sh` exits 0 in 216 s; the four targets print one parity summary line (38,783 ok, 16 accepted), warning-free.
+
+### 4.6 receptor, part 2 (M2a part 2, 2026-12-02)
+
+- **Rows:** 7,050, all ok:
+  - the two enums: each variant's Debug (both forms) and serde text, and 78 documents read (each name, the
+    `{"Name":null}` form, whitespace and escapes, and serde_json's refusals: another case, an index, `null`, a second
+    entry, a non-null value, a trailing byte, an escaped NUL, a lone surrogate). A variant input is its value, and a
+    read variant is its value, so no row decodes through the port's own name list;
+  - ReceptorState: `new`, and `tick` over 34 edge states (each branch: a turnover time of 0, −5, +inf, NaN, a
+    subnormal or f64::MAX; a non-positive or infinite rate; NaN fields; availability one ulp either side of baseline
+    and outside 0..=1.5; both crossings) × 7 occupancies × 16 time steps, and 60 seeded states, class C;
+  - the tick's pieces alone: `relax` (1,740 rows: every λ branch, +inf, ±0, negative, NaN, f64::MAX), `time_to_reach`
+    (480: the `ln` branch, the linear drift, neither) and the EMA factor (58), class C;
+  - seven trajectories (class T) from receptor.rs's test scenarios: a day of agonist at 1 min steps, two days of
+    withdrawal, three days of antagonism at 10 min, a week at 1 h, 5,000 one-second steps from 1.4 across the
+    baseline, 10,000 at 1 s, 1,000 with the clamp at 1.5;
+  - ReceptorOccupancies: the Default, `get` per subtype, `add` (every start × delta on GabaA and D2, three on each
+    other subtype), `net_of`; the documents (sequence forms of 18 to 20, missing and null fields) and Debug text.
+- **The tick is 0 ulp,** pieces and trajectories included: `exp` and `ln` correctly rounded and the operation order
+  transcribed give the MPFR model's bits.
+- **The index transcription is checked.** ReceptorOccupancies' fields, and ReceptorMap's, are ReceptorSubtype's
+  variants in order, and `get` / `field_mut` map each variant to its own field, so the port indexes by the variant's
+  value instead of a 19-arm match. `gen.rc_subtypes` reads all of it from the source and refuses to generate if any of
+  it differs.
+- **Unit enums against serde_json:** `json_xcheck.py` runs `gen.serde_unit` over pravash 2.0.0's 20 recordings of
+  serde_json reading its FlowRegime and BoundaryCondition: 0 differences.
+- **Tests:** `tests/receptor.tcyr` has 82 assertions:
+  - 14 of receptor.rs's 19 tests as written. The 1-second-step tests run in full, 1.2 million ticks; the suite takes
+    0.7 s with its compile;
+  - each enum member's name, and values outside the enums: `get` reads 0.0, `add` changes nothing, a name is
+    `Unknown`, which no reader takes;
+  - bit-exact round trips, refused allocations and no events. Surface parity, run with receptor counted: 42 of 51, the 9 missing all ReceptorMap's (part 3).
+- **Fuzz:** 1,411 of 50,000 inputs read as a receptor type: every variant in range, every f64 finite.
+- **Benches:** one receptor's tick under agonist, 162 ns (one `exp` for the EMA, one for its regime); across its
+  baseline, 185 ns. No Rust twin: Rust benches the map, part 3's `receptor_map_tick_occupied`.
+- **Gates:** `scripts/gates.sh` exits 0 in 233 s: 45,833 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64, one parity summary across them, warning-free. The first run caught `dist/mastishk.cyr` stale (receptor joined `[lib]`); `cyrius distlib --all` regenerated it.

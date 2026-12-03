@@ -161,6 +161,20 @@ fn _msk_jw_unit(a, sb, name): i64 {
     return 0;
 }
 
+# The name at index `k` of the NUL-separated list `names` of `count` names (an enum's variants in value order, as
+# src/<module>_data.cyr lists them), or "Unknown" for an index outside the list.
+#must_use
+fn _msk_name_at(names, count, k): cstring {
+    if (k < 0 || k >= count) { return "Unknown"; }
+    var p = names;
+    var j = 0;
+    while (j < k) {
+        p = p + strlen(p) + 1;
+        j = j + 1;
+    }
+    return p;
+}
+
 # ── readers ──
 # Readers parse with bayan's value tree on the caller's allocator (`bayan_json_v_parse_buf_a`; an arena reset per
 # document keeps nothing past what the caller resets) and apply serde's derive rules, as serde_json 1.0.154 applies
@@ -344,6 +358,39 @@ fn _msk_jr_f64_array(v, w, n): i64 {
         k = k + 1;
     }
     return 1;
+}
+
+# A unit-only enum's variant into *out, its index in the NUL-separated list `names` of `count` variant names, as
+# serde_json reads one: the variant's name as a string (`"Sert"`), or as the only entry of an object whose value is
+# `null` (`{"Sert":null}`). Nothing else: no index, no other case, no other value. 1, or 0.
+#must_use
+fn _msk_jr_unit(v, names, count, out): i64 {
+    if (v == 0) { return 0; }
+    var tag = bayan_json_v_tag(v);
+    var s = 0;
+    if (tag == JTAG_STR) {
+        s = bayan_json_v_str(v);
+    } elif (tag == JTAG_OBJ && bayan_json_v_obj_len(v) == 1) {
+        var u = bayan_json_v_obj_val(v, 0);
+        if (u == 0 || bayan_json_v_tag(u) != JTAG_NULL) { return 0; }
+        s = bayan_json_v_obj_key(v, 0);
+    } else {
+        return 0;
+    }
+    var p = str_data(s);
+    var n = str_len(s);
+    var name = names;
+    var k = 0;
+    while (k < count) {
+        var m = strlen(name);
+        if (m == n && memeq(p, name, n) == 1) {
+            store64(out, k);
+            return 1;
+        }
+        name = name + m + 1;
+        k = k + 1;
+    }
+    return 0;
 }
 
 # A struct of `n` f64 fields, none with a serde default, named by the NUL-separated list `names`

@@ -1,0 +1,489 @@
+# receptor.cyr — receptor dynamics: subtypes, availability, desensitization, upregulation (Rust 1.3.0's
+# `receptor.rs`, M2a parts 2 and 3).
+#
+# Models receptor availability over time in response to agonist and antagonist occupancy. Chronic agonist exposure
+# desensitizes receptors (availability falls); chronic antagonist exposure or agonist withdrawal upregulates them
+# (availability rises, possibly above baseline: rebound).
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` and `ln` are the correctly rounded `_msk_km_cr_exp` and
+# `_msk_km_cr_ln` (ADR 003). The tick is transcribed in the source's operation order, its baseline-crossing split
+# included. The name lists come from src/receptor_data.cyr, generated from the source.
+
+# ── the enums (ADR 002 row 9: append-only values, a variant's value its declaration index) ──
+
+# Neurotransmitter reuptake transporters, the targets of reuptake inhibitors (SSRIs, SNRIs, stimulants). Blocking one
+# raises the synaptic concentration of its transmitter. Mirrors `TransporterType`.
+enum MskTransporterType {
+    MSK_TRANSPORTER_TYPE_SERT = 0;
+    MSK_TRANSPORTER_TYPE_DAT = 1;
+    MSK_TRANSPORTER_TYPE_NET = 2;
+}
+
+# The number of TransporterType variants: every value is in 0 .. MSK_TRANSPORTER_TYPE_COUNT - 1.
+const MSK_TRANSPORTER_TYPE_COUNT = 3;
+
+# Receptor subtypes. Mirrors `ReceptorSubtype`. ReceptorOccupancies' fields and ReceptorMap's are the variants in
+# this order, so a subtype's value indexes both (scripts/oracle/gen.py checks it against the source).
+enum MskReceptorSubtype {
+    MSK_RECEPTOR_SUBTYPE_HT1A = 0;
+    MSK_RECEPTOR_SUBTYPE_HT2A = 1;
+    MSK_RECEPTOR_SUBTYPE_D1 = 2;
+    MSK_RECEPTOR_SUBTYPE_D2 = 3;
+    MSK_RECEPTOR_SUBTYPE_ALPHA1 = 4;
+    MSK_RECEPTOR_SUBTYPE_ALPHA2 = 5;
+    MSK_RECEPTOR_SUBTYPE_BETA = 6;
+    MSK_RECEPTOR_SUBTYPE_GABA_A = 7;
+    MSK_RECEPTOR_SUBTYPE_GABA_B = 8;
+    MSK_RECEPTOR_SUBTYPE_CB1 = 9;
+    MSK_RECEPTOR_SUBTYPE_MU_OPIOID = 10;
+    MSK_RECEPTOR_SUBTYPE_NMDA = 11;
+    MSK_RECEPTOR_SUBTYPE_AMPA = 12;
+    MSK_RECEPTOR_SUBTYPE_OX1 = 13;
+    MSK_RECEPTOR_SUBTYPE_OX2 = 14;
+    MSK_RECEPTOR_SUBTYPE_HT2C = 15;
+    MSK_RECEPTOR_SUBTYPE_NICOTINIC_A4B2 = 16;
+    MSK_RECEPTOR_SUBTYPE_NICOTINIC_A7 = 17;
+    MSK_RECEPTOR_SUBTYPE_H1 = 18;
+}
+
+# The number of ReceptorSubtype variants: every value is in 0 .. MSK_RECEPTOR_SUBTYPE_COUNT - 1.
+const MSK_RECEPTOR_SUBTYPE_COUNT = 19;
+
+# A transporter's Rust variant name (`"Sert"`), its Debug and serde text, or "Unknown" for a value that is no variant.
+#must_use
+fn msk_transporter_type_name(k): cstring {
+    return _msk_name_at(&_MSK_TRANSPORTER_TYPE_NAMES, MSK_TRANSPORTER_TYPE_COUNT, k);
+}
+
+# A receptor subtype's Rust variant name (`"GabaA"`), its Debug and serde text, or "Unknown" for a value that is no
+# variant.
+#must_use
+fn msk_receptor_subtype_name(k): cstring {
+    return _msk_name_at(&_MSK_RECEPTOR_SUBTYPE_NAMES, MSK_RECEPTOR_SUBTYPE_COUNT, k);
+}
+
+# ── ReceptorState ──
+
+# A single receptor's dynamic state: its availability (0.0 fully desensitized, 1.0 normal, above 1.0 upregulated),
+# the baseline it trends toward, an exponential moving average of recent occupancy (chronic exposure), its turnover
+# time constant in seconds (the speed of return to baseline), and its desensitization (agonist-driven
+# internalization) and upregulation (antagonism- or withdrawal-driven synthesis) rate constants.
+struct MskReceptorState {
+    availability: f64;
+    baseline: f64;
+    occupancy_ema: f64;
+    tau_turnover: f64;
+    k_des: f64;
+    k_up: f64;
+}
+
+#assert sizeof(MskReceptorState) == 48, "MskReceptorState: six f64s";
+
+# Fills *out with a receptor at its baseline availability and no occupancy history. Mirrors `ReceptorState::new`.
+fn msk_receptor_state_new(out: *MskReceptorState, baseline: f64, tau_turnover: f64, k_des: f64, k_up: f64) {
+    out.availability = baseline;
+    out.baseline = baseline;
+    out.occupancy_ema = 0.0;
+    out.tau_turnover = tau_turnover;
+    out.k_des = k_des;
+    out.k_up = k_up;
+    return 0;
+}
+
+# The exact solution after `t` of dA/dt = λ·(b − A) + drive from `a0`: b at λ = +inf, the relaxation toward the fixed
+# point b + drive/λ at a positive λ, the linear drift a0 + drive·t otherwise (λ ≤ 0 or NaN). Mirrors the private
+# `relax`.
+#must_use
+#pure
+fn _msk_relax(a0: f64, b: f64, lambda: f64, drive: f64, t: f64): f64 {
+    if (lambda == _MSK_INF) { return b; }
+    if (lambda > 0.0) {
+        var q: f64 = drive / lambda;
+        var fixed: f64 = b + q;
+        var nl: f64 = -lambda;
+        var x: f64 = nl * t;
+        var e: f64 = _msk_km_cr_exp(x);
+        var d: f64 = a0 - fixed;
+        var m: f64 = d * e;
+        var r: f64 = fixed + m;
+        return r;
+    }
+    var s: f64 = drive * t;
+    var r2: f64 = a0 + s;
+    return r2;
+}
+
+# The time _msk_relax takes from `a0` to `b`: ln((a0 − fixed) / (b − fixed)) / λ at a finite positive λ, (b − a0) /
+# drive for a linear drift, 0 with neither. Called only once a crossing within the step is known, so the logarithm's
+# argument is above 1. Mirrors the private `time_to_reach`.
+#must_use
+#pure
+fn _msk_time_to_reach(a0: f64, b: f64, lambda: f64, drive: f64): f64 {
+    if (lambda > 0.0 && _msk_is_finite(lambda) == 1) {
+        var q: f64 = drive / lambda;
+        var fixed: f64 = b + q;
+        var num: f64 = a0 - fixed;
+        var den: f64 = b - fixed;
+        var ratio: f64 = num / den;
+        var l: f64 = _msk_km_cr_ln(ratio);
+        var r: f64 = l / lambda;
+        return r;
+    }
+    if (drive != 0.0) {
+        var d: f64 = b - a0;
+        var r2: f64 = d / drive;
+        return r2;
+    }
+    return 0.0;
+}
+
+# The occupancy EMA's smoothing factor over dt seconds (time constant 300 s, about 5 min): 1 − exp(−dt / 300).
+# Mirrors the private `occupancy_ema_alpha`.
+#must_use
+#pure
+fn _msk_occupancy_ema_alpha(dt: f64): f64 {
+    var nd: f64 = -dt;
+    var x: f64 = nd / 300.0;
+    var e: f64 = _msk_km_cr_exp(x);
+    var r: f64 = 1.0 - e;
+    return r;
+}
+
+# 1 when the receptor is at rest: no occupancy history and availability exactly at baseline, so a tick with zero
+# occupancy would change nothing; else 0. Mirrors the private `is_quiescent`.
+#must_use
+#pure
+fn _msk_receptor_state_is_quiescent(p: *MskReceptorState): i64 {
+    if (p.occupancy_ema == 0.0 && p.availability == p.baseline) { return 1; }
+    return 0;
+}
+
+# The tick with a precomputed EMA factor (ReceptorMap::tick_all shares one across its 19 receptors). The occupancy,
+# clamped to −1..=1, moves the EMA; then, for dt > 0, with E the EMA, E+ = max(E, 0) and E− = max(−E, 0):
+#
+#     dA/dt = (b − A) / tau_turnover
+#           − k_des · E+                          (agonist desensitization)
+#           + k_up · (1 − E+) · max(0, b − A)     (recovery after withdrawal)
+#           + k_up · E−                           (antagonist upregulation)
+#
+# The ODE is linear in A on each side of the baseline, so each regime is solved exactly (_msk_relax), and a step that
+# crosses b finishes in the other regime from b; availability is then clamped to 0..=1.5. A turnover time that is not
+# positive (NaN included) is an infinite rate: availability snaps to baseline. Mirrors the private
+# `tick_with_ema_alpha`. Rust's `clamp(0.0, dt)` of the remaining time panics at a NaN dt, which no caller passes (both
+# public ticks refuse it first).
+fn _msk_receptor_state_tick_with_ema_alpha(p: *MskReceptorState, occupancy: f64, dt: f64, ema_alpha: f64) {
+    var occ: f64 = _msk_clamp(occupancy, -1.0, 1.0);
+    var dlt: f64 = occ - p.occupancy_ema;
+    var inc: f64 = dlt * ema_alpha;
+    var ema: f64 = p.occupancy_ema + inc;
+    p.occupancy_ema = ema;
+    if (dt <= 0.0) { return 0; }
+    var e_ag: f64 = _msk_max(ema, 0.0);
+    var nema: f64 = -ema;
+    var e_ant: f64 = _msk_max(nema, 0.0);
+    var inv_tau: f64 = _MSK_INF;
+    if (p.tau_turnover > 0.0) { inv_tau = 1.0 / p.tau_turnover; }
+    var up: f64 = p.k_up * e_ant;
+    var des: f64 = p.k_des * e_ag;
+    var drive: f64 = up - des;
+    var b: f64 = p.baseline;
+    var rest_ag: f64 = 1.0 - e_ag;
+    var rec: f64 = p.k_up * rest_ag;
+    var lam_below: f64 = inv_tau + rec;
+    var lam_above: f64 = inv_tau;
+    var a0: f64 = p.availability;
+    var below = 0;
+    if (a0 < b) { below = 1; }
+    var lam: f64 = lam_above;
+    if (below == 1) { lam = lam_below; }
+    var a: f64 = _msk_relax(a0, b, lam, drive, dt);
+    var crossed = 0;
+    if (below == 1) {
+        if (a > b) { crossed = 1; }
+    } elif (a < b) {
+        crossed = 1;
+    }
+    if (crossed == 1) {
+        var reach: f64 = _msk_time_to_reach(a0, b, lam, drive);
+        var left: f64 = dt - reach;
+        var rest: f64 = _msk_clamp(left, 0.0, dt);
+        var other: f64 = lam_below;
+        if (below == 1) { other = lam_above; }
+        var a2: f64 = _msk_relax(b, b, other, drive, rest);
+        a = a2;
+    }
+    var c: f64 = _msk_clamp(a, 0.0, 1.5);
+    p.availability = c;
+    return 0;
+}
+
+# The tick without validating dt: _msk_receptor_state_tick_with_ema_alpha at dt's own EMA factor. Mirrors the
+# crate-private `tick_unchecked`.
+fn _msk_receptor_state_tick_unchecked(p: *MskReceptorState, occupancy: f64, dt: f64) {
+    var alpha: f64 = _msk_occupancy_ema_alpha(dt);
+    _msk_receptor_state_tick_with_ema_alpha(p, occupancy, dt, alpha);
+    return 0;
+}
+
+# Ticks the receptor over dt seconds at the net occupancy `occupancy` in −1.0..=1.0: positive is agonist-like
+# (agonist, partial agonist, PAM) and drives desensitization; negative is net antagonism and drives upregulation,
+# which can raise availability above baseline (rebound supersensitivity once the antagonist is withdrawn). Ok(0), or
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the state unchanged. Mirrors
+# `ReceptorState::tick`.
+#must_use
+fn msk_receptor_state_tick(p: *MskReceptorState, occupancy: f64, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    _msk_receptor_state_tick_unchecked(p, occupancy, dt);
+    return Ok(0);
+}
+
+# ── ReceptorOccupancies ──
+
+# Occupancy values for every receptor subtype, the output of the drug interaction computation: one f64 per subtype,
+# in ReceptorSubtype's order.
+struct MskReceptorOccupancies {
+    ht1a: f64;
+    ht2a: f64;
+    d1: f64;
+    d2: f64;
+    alpha1: f64;
+    alpha2: f64;
+    beta: f64;
+    gaba_a: f64;
+    gaba_b: f64;
+    cb1: f64;
+    mu_opioid: f64;
+    nmda: f64;
+    ampa: f64;
+    ox1: f64;
+    ox2: f64;
+    ht2c: f64;
+    nicotinic_a4b2: f64;
+    nicotinic_a7: f64;
+    h1: f64;
+}
+
+#assert sizeof(MskReceptorOccupancies) == 8 * MSK_RECEPTOR_SUBTYPE_COUNT, "MskReceptorOccupancies: an f64 a subtype";
+
+# Fills *out with every occupancy 0.0. Mirrors the derived `ReceptorOccupancies::default`.
+fn msk_receptor_occupancies_default(out: *MskReceptorOccupancies) {
+    memset(out, 0, 8 * MSK_RECEPTOR_SUBTYPE_COUNT);
+    return 0;
+}
+
+# The occupancy for `subtype`, or 0.0 for a value that is no ReceptorSubtype. Mirrors `ReceptorOccupancies::get`.
+#must_use
+#pure
+fn msk_receptor_occupancies_get(p: *MskReceptorOccupancies, subtype): f64 {
+    if (subtype < 0 || subtype >= MSK_RECEPTOR_SUBTYPE_COUNT) { return 0.0; }
+    var w = p;
+    var x: f64 = load64(w + 8 * subtype);
+    return x;
+}
+
+# Adds `value` to the occupancy for `subtype`, clamping the total to 0.0..=1.0 (Rust's NaN semantics); a value that
+# is no ReceptorSubtype changes nothing. Mirrors `ReceptorOccupancies::add`.
+fn msk_receptor_occupancies_add(p: *MskReceptorOccupancies, subtype, value: f64) {
+    if (subtype < 0 || subtype >= MSK_RECEPTOR_SUBTYPE_COUNT) { return 0; }
+    var w = p;
+    var at = w + 8 * subtype;
+    var cur: f64 = load64(at);
+    var s: f64 = cur + value;
+    var c: f64 = _msk_clamp(s, 0.0, 1.0);
+    store64(at, c);
+    return 0;
+}
+
+# Fills *out with the per-subtype net occupancy agonist − antagonist (each 0.0..=1.0, so the result is in −1.0..=1.0),
+# which drives receptor adaptation. *out may be either input. Mirrors the crate-private `ReceptorOccupancies::net_of`.
+fn _msk_receptor_occupancies_net_of(out: *MskReceptorOccupancies, agonist: *MskReceptorOccupancies,
+    antagonist: *MskReceptorOccupancies) {
+    var o = out;
+    var g = agonist;
+    var n = antagonist;
+    var k = 0;
+    while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+        var x: f64 = load64(g + 8 * k);
+        var y: f64 = load64(n + 8 * k);
+        var d: f64 = x - y;
+        store64(o + 8 * k, d);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# ── serde (D6, ADR 004) ──
+
+# Appends transporter `k` as serde_json writes a TransporterType (`"Sert"`), on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). A value that is no variant writes `"Unknown"`, which no reader takes.
+#must_use
+fn msk_transporter_type_to_json_a(a, sb, k): Result {
+    if (_msk_jw_unit(a, sb, msk_transporter_type_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_transporter_type_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_transporter_type_to_json(sb, k): Result {
+    return msk_transporter_type_to_json_a(default_alloc(), sb, k);
+}
+
+# Reads a TransporterType from the `n`-byte document at `buf` (`"Sert"` or `{"Sert":null}`), its tree on allocator
+# `a`: Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+#must_use
+fn msk_transporter_type_from_json_a(a, buf, n, out): Result {
+    var kw[8];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_unit(v, &_MSK_TRANSPORTER_TYPE_NAMES, MSK_TRANSPORTER_TYPE_COUNT, &kw) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "TransporterType", 15));
+    }
+    store64(out, load64(&kw));
+    return Ok(0);
+}
+
+# msk_transporter_type_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_transporter_type_from_json(buf, n, out): Result {
+    return msk_transporter_type_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends receptor subtype `k` as serde_json writes a ReceptorSubtype (`"GabaA"`), on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). A value that is no variant writes `"Unknown"`, which no reader takes.
+#must_use
+fn msk_receptor_subtype_to_json_a(a, sb, k): Result {
+    if (_msk_jw_unit(a, sb, msk_receptor_subtype_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_receptor_subtype_to_json_a on the default allocator.
+#must_use
+fn msk_receptor_subtype_to_json(sb, k): Result {
+    return msk_receptor_subtype_to_json_a(default_alloc(), sb, k);
+}
+
+# Reads a ReceptorSubtype from the `n`-byte document at `buf` (`"GabaA"` or `{"GabaA":null}`), its tree on allocator
+# `a`: Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+#must_use
+fn msk_receptor_subtype_from_json_a(a, buf, n, out): Result {
+    var kw[8];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_unit(v, &_MSK_RECEPTOR_SUBTYPE_NAMES, MSK_RECEPTOR_SUBTYPE_COUNT, &kw) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorSubtype", 15));
+    }
+    store64(out, load64(&kw));
+    return Ok(0);
+}
+
+# msk_receptor_subtype_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_receptor_subtype_from_json(buf, n, out): Result {
+    return msk_receptor_subtype_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends ReceptorState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_state_to_json_a(a, sb, p: *MskReceptorState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 6, &_MSK_RECEPTOR_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_receptor_state_to_json_a on the default allocator.
+#must_use
+fn msk_receptor_state_to_json(sb, p: *MskReceptorState): Result {
+    return msk_receptor_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a ReceptorState from the `n`-byte document at `buf` by serde's rules (every field required), its tree on
+# allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_receptor_state_from_json_a(a, buf, n, out: *MskReceptorState): Result {
+    var w[48];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 6, &_MSK_RECEPTOR_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorState", 13));
+    }
+    memcpy(out, &w, 48);
+    return Ok(0);
+}
+
+# msk_receptor_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_receptor_state_from_json(buf, n, out: *MskReceptorState): Result {
+    return msk_receptor_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends ReceptorOccupancies `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_occupancies_to_json_a(a, sb, p: *MskReceptorOccupancies): Result {
+    var e = _msk_jw_f64_fields(a, sb, p, MSK_RECEPTOR_SUBTYPE_COUNT, &_MSK_RECEPTOR_OCCUPANCIES_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_receptor_occupancies_to_json_a on the default allocator.
+#must_use
+fn msk_receptor_occupancies_to_json(sb, p: *MskReceptorOccupancies): Result {
+    return msk_receptor_occupancies_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads ReceptorOccupancies from the `n`-byte document at `buf` by serde's rules (every field required: the struct
+# has no serde default), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_receptor_occupancies_from_json_a(a, buf, n, out: *MskReceptorOccupancies): Result {
+    var w[152];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, MSK_RECEPTOR_SUBTYPE_COUNT, &_MSK_RECEPTOR_OCCUPANCIES_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorOccupancies", 19));
+    }
+    memcpy(out, &w, 8 * MSK_RECEPTOR_SUBTYPE_COUNT);
+    return Ok(0);
+}
+
+# msk_receptor_occupancies_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_receptor_occupancies_from_json(buf, n, out: *MskReceptorOccupancies): Result {
+    return msk_receptor_occupancies_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+
+# Appends transporter `k` as the derive writes it, its variant name in both forms (`Sert`), on allocator `a`: Ok(0),
+# or Err(MSK_ERR_OUT_OF_MEMORY). A value that is no variant writes `Unknown`.
+#must_use
+fn msk_transporter_type_debug(a, sb, alt, k): Result {
+    if (_msk_dbg_text(a, sb, msk_transporter_type_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends receptor subtype `k` as the derive writes it, its variant name in both forms (`GabaA`): Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). A value that is no variant writes `Unknown`.
+#must_use
+fn msk_receptor_subtype_debug(a, sb, alt, k): Result {
+    if (_msk_dbg_text(a, sb, msk_receptor_subtype_name(k)) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends ReceptorState `p` at `depth` as the derive writes it, `{:?}` or (alt 1) `{:#?}`: 0, or -1.
+fn _msk_receptor_state_dbg(a, sb, alt, depth, p): i64 {
+    return _msk_dbg_f64_fields(a, sb, alt, depth, "ReceptorState", p, 6, &_MSK_RECEPTOR_STATE_FIELDS);
+}
+
+# Appends ReceptorState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_state_debug(a, sb, alt, p: *MskReceptorState): Result {
+    if (_msk_receptor_state_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends ReceptorOccupancies `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_receptor_occupancies_debug(a, sb, alt, p: *MskReceptorOccupancies): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "ReceptorOccupancies", p, MSK_RECEPTOR_SUBTYPE_COUNT,
+        &_MSK_RECEPTOR_OCCUPANCIES_FIELDS);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}

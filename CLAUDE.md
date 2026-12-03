@@ -49,7 +49,7 @@ python3 -I -B scripts/oracle/gen.py --check .     # regenerate in memory: digest
 python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against MPFR
 python3 -I -B scripts/vendor_crmath.py . --check  # src/crmath*.cyr against kimiya's tag 2.0.1
 python3 -I -B scripts/oracle/logging_xcheck.py .  # MASTISHK_LOG's forms against Rust's filter (rasayan's rows)
-python3 -I -B scripts/oracle/json_xcheck.py .     # the JSON model against serde_json (rasayan's rows)
+python3 -I -B scripts/oracle/json_xcheck.py .     # the JSON model against serde_json (rasayan's and pravash's rows)
 python3 -I -B scripts/oracle/debug_xcheck.py .    # the Debug models against rustc (pravash's recordings)
 python3 -I -B scripts/vendor_str_debug.py . --check  # src/str_debug_data.cyr against pravash's tag 2.0.1
 ```

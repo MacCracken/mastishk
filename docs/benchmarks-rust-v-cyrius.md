@@ -12,7 +12,7 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 | Benchmark | Rust 1.3.0 | Cyrius | Ratio | Twin since | Notes |
 |---|---:|---:|---:|---|---|
 | `neurotransmitter_tick_all` | 67.07 ns | 938 ns | 14.0× | M2a part 1 | 13 correctly rounded `exp` calls per tick, at ~51 ns each (probe P11), are about 660 ns of it; the clone is a 392-byte struct assignment. Over the plan's revised 3–12× (§3.4) |
-| `receptor_map_tick_occupied` | 64.00 ns | — | | M2a part 3 | |
+| `receptor_map_tick_occupied` | 64.00 ns | — | | M2a part 3 | One ReceptorState's tick, measured at part 2: 162 ns under agonist (two `exp` calls), 185 ns across its baseline |
 | `hpa_tick` | 29.17 ns | — | | M3 | P11's transcription measured ~340 ns |
 | `circuit_tick_4pop_5syn` | 95.22 ns | — | | M4 | |
 | `circuit_tick_32pop_64syn_inplace` | 166.16 ns | — | | M4 | |

@@ -101,6 +101,21 @@ the JSON writers do, so it can reserve first and never abort. Point 4's `(sb, al
   `scripts/oracle/debug_xcheck.py` runs those models over pravash's recordings of rustc: 6,871 doubles and 44 struct
   rows in both forms. It finds 0 differences.
 
+## As built (M2a part 2, 2026-12-02)
+
+A unit-only enum (`TransporterType`, `ReceptorSubtype`; from M2b `DrugMechanism`, then `SleepStage`, `EegBand`) has
+one NUL-separated list of its variant names in value order, generated from the source into
+`src/<module>_data.cyr`. `_msk_name_at` gives a value's name (`Unknown` outside the enum). serde writes it in quotes
+(`_msk_jw_unit`) and Debug writes it bare in both forms (`_msk_dbg_text`). `_msk_jr_unit` reads it as serde_json does:
+the name as a string, or as the only entry of an object whose value is `null` (`{"Sert":null}`), and nothing else (no
+index, no other case). `json_xcheck.py` runs that rule over pravash's 20 recordings of serde_json reading unit enums
+and finds 0 differences. Each enum's codec is `msk_<enum>_to_json(_a)(sb, k)` and `msk_<enum>_from_json(_a)(buf, n,
+out)`, with the variant's value in the word at `out`.
+
+A struct whose field-name list would pass lint's 120 columns as a literal gets its list from the generated data file
+too (`_MSK_RECEPTOR_OCCUPANCIES_FIELDS`, 19 names), as a table of the literal's bytes, which the name-list helpers read
+at its address. Cyrius has no literal concatenation and no string in an array initializer.
+
 ## Consequences
 
 - **Positive**

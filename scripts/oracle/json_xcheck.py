@@ -15,8 +15,15 @@ kinds mastishk holds and requires the same tokens:
   `MembranePermeability`, through mastishk's struct model with its three field names). A read value is the correctly
   rounded one on both sides, where serde_json misreads it (rasayan's rows record that and say so).
 
-`char` and `i32` rows are skipped: no mastishk serde type holds one. Reads no Rust and runs none; exits 1 on any
-difference.
+`char` and `i32` rows are skipped: no mastishk serde type holds one.
+
+Unit enums (receptor's TransporterType and ReceptorSubtype, and from M2b on every unit-only enum) are read by
+gen.serde_unit. rasayan has no such rows; pravash 2.0.0's Rust generator recorded serde_json reading two of its unit
+enums, FlowRegime and BoundaryCondition, from 23 documents (the name, `{"Name":null}`, and the refusals), frozen in
+its tests/golden/*.tsv. With a pravash checkout (the third argument, default ../pravash) they run through
+gen.serde_unit too; without one that part is skipped and says so.
+
+Reads no Rust and runs none; exits 1 on any difference.
 """
 import json
 import pathlib
@@ -127,4 +134,36 @@ for fn in sorted(per):
     print(f"  {fn:<48} {per[fn]:>6} rows")
 print(f"json_xcheck: {sum(per.values())} of rasayan's serde_json rows against mastishk's model ({skipped} char and i32 "
       f"rows skipped): {bad} difference(s)")
+
+# Unit enums, through pravash's recordings: its enums' variants (pravash 1.3.0's FlowRegime and BoundaryCondition,
+# in declaration order), and each row's document and serde_json's verdict.
+UNIT_ENUMS = {"FlowRegime": ["Laminar", "Transitional", "Turbulent"],
+              "BoundaryCondition": ["NoSlip", "FreeSlip", "Periodic"]}
+pravash = pathlib.Path(args[2] if len(args) > 2 else root.parent / "pravash").resolve()
+if (pravash / "tests/golden").is_dir():
+    n_unit = unit_bad = 0
+    for path in sorted((pravash / "tests/golden").glob("*.tsv")):
+        for line in path.read_text().splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            fn, cls, ins, outs, *_ = line.split("\t")
+            ty = fn.split("::")[0]
+            if ty not in UNIT_ENUMS or fn != f"{ty}::from_json":
+                continue
+            names = UNIT_ENUMS[ty]
+            doc = g.unpct(ins[2:])
+            try:
+                want = f"e:{ty}.{names[gen.serde_unit(gen.py_json(doc), names)]}"
+            except (ValueError, RecursionError):
+                want = "E:Deserialize"
+            n_unit += 1
+            if want != outs:
+                unit_bad += 1
+                print(f"DIFFERS  {fn}({doc[:60]!r}): serde_json {outs}, mastishk's model {want}")
+    bad += unit_bad
+    print(f"json_xcheck: {n_unit} of pravash's unit-enum rows (serde_json reading FlowRegime and BoundaryCondition) "
+          f"against gen.serde_unit: {unit_bad} difference(s)")
+else:
+    print(f"json_xcheck: {pravash}/tests/golden not found: the unit-enum rows are skipped (pass pravash's checkout "
+          f"as the third argument)")
 sys.exit(1 if bad else 0)

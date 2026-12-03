@@ -50,6 +50,11 @@ TYPES = {
     "MastishkError": ("MskError", "error"),
     "TransmitterState": ("MskTransmitterState", "transmitter_state"),
     "NeurotransmitterProfile": ("MskNeurotransmitterProfile", "neurotransmitter_profile"),
+    "TransporterType": ("MskTransporterType", "transporter_type"),
+    "ReceptorSubtype": ("MskReceptorSubtype", "receptor_subtype"),
+    "ReceptorState": ("MskReceptorState", "receptor_state"),
+    "ReceptorOccupancies": ("MskReceptorOccupancies", "receptor_occupancies"),
+    "ReceptorMap": ("MskReceptorMap", "receptor_map"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {

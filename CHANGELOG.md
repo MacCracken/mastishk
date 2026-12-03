@@ -89,6 +89,31 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **receptor** (M2a part 2) — `src/receptor.cyr`, the first part of `receptor.rs`:
+  - `MskTransporterType` and `MskReceptorSubtype`, with append-only `MSK_` members, a name, serde and Debug for each;
+  - `MskReceptorState` with `new` and `tick`. The tick is transcribed exactly: the occupancy EMA, then each side of
+    the baseline solved exactly (`relax`), with a step that crosses the baseline split at the crossing time
+    (`time_to_reach`, the module's `ln`);
+  - `MskReceptorOccupancies` with its Default, `get`, `add` and the crate-private `net_of`. Its fields are
+    ReceptorSubtype's variants in order, so a subtype's value indexes it; gen.py checks that against the source;
+  - serde codecs and Debug writers for all four types. Unit variants read from `"Name"` or `{"Name":null}`, as
+    serde_json reads them.
+
+  ReceptorMap follows in part 3.
+- **`src/receptor_data.cyr`** — generated: receptor.rs's variant and field name lists. The longer lists would pass
+  lint's 120 columns as string literals, and Cyrius has no literal concatenation, so each is a table of the literal's
+  bytes.
+- **The receptor rows** — 7,050 golden rows, all ok:
+  - the tick over every branch's edges and seeded states, and `relax`, `time_to_reach` and the EMA factor alone, all
+    class C at 0 ulp;
+  - seven trajectories of 168 to 10,000 ticks (class T) from receptor.rs's test scenarios;
+  - the enums, the occupancies, and each type's documents and Debug text (class A).
+- **`tests/receptor.tcyr`** (82 assertions) — the 14 of receptor.rs's 19 tests that need no ReceptorMap. Also each
+  enum member's name, values outside the enums, bit-exact round trips, refused allocations and no events. The
+  receptor readers join the fuzz harness, and two one-receptor ticks join the benches.
+- **`_msk_jr_unit` and `_msk_name_at`** (`src/json.cyr`) — a unit enum's reader and a name list's lookup, for every
+  enum from here on. `json_xcheck.py` runs the reading rule over pravash's 20 recordings of serde_json reading unit
+  enums and finds 0 differences.
 - **neurotransmitter** (M2a part 1) — `src/neurotransmitter.cyr`, the port of `neurotransmitter.rs`, the first spec
   module:
   - `MskTransmitterState` and `MskNeurotransmitterProfile` (twelve transmitters and the phasic dopamine burst), with

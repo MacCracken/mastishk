@@ -10,7 +10,8 @@
 # the M1 benches measure what every tick will pay: the dt check, an event's gate with the event filtered out, and the
 # event built and emitted (to a hook that drops it), plus MASTISHK_LOG's reader and the text writers. M1 part 3a: one
 # f64's serde_json text, and a TransmitterState document written and read (every M2a codec's floor). Part 3b: an
-# f64's `{:?}`, and a TransmitterState's `{:#?}`. M2a part 1: Rust's `neurotransmitter_tick_all` twin.
+# f64's `{:?}`, and a TransmitterState's `{:#?}`. M2a part 1: Rust's `neurotransmitter_tick_all` twin. Part 2: one
+# receptor's tick, steady and across its baseline (no Rust twin: Rust benches the whole map, part 3's twin).
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -24,6 +25,8 @@ include "src/json.cyr"
 include "src/debug.cyr"
 include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -223,6 +226,42 @@ fn main(): i64 {
     while (i < n) {
         q = prof;
         var tq, vq = msk_neurotransmitter_profile_tick_all(&q, dtb);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # One receptor under chronic agonist at dt = 1 s, ticked in place: the EMA's exp and one relax (the regime it is
+    # in), the common case inside ReceptorMap::tick_all.
+    var rs: MskReceptorState;
+    msk_receptor_state_new(&rs, 1.0, 518400.0, 0.000003, 0.0000015);
+    rs.availability = 0.8;
+    rs.occupancy_ema = 0.6;
+    var one: f64 = 1.0;
+    b = bench_new("receptor: ReceptorState tick, agonist, dt 1 s");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        var tr, vr = msk_receptor_state_tick(&rs, 0.6, one);
+        i = i + 1;
+    }
+    bench_batch_stop(b, n);
+    bench_report(b);
+
+    # A step that crosses the baseline (receptor.rs's test_crossing_baseline_within_one_step): the EMA's exp, relax,
+    # time_to_reach's ln, then relax again from the baseline. The state is copied back each iteration.
+    var rc: MskReceptorState;
+    msk_receptor_state_new(&rc, 1.0, 100.0, 0.001, 0.001);
+    rc.availability = 1.4;
+    rc.occupancy_ema = 0.5;
+    var rq: MskReceptorState;
+    var big: f64 = 1000000.0;
+    b = bench_new("receptor: ReceptorState tick across its baseline");
+    bench_batch_start(b);
+    i = 0;
+    while (i < n) {
+        rq = rc;
+        var tc, vc = msk_receptor_state_tick(&rq, 0.5, big);
         i = i + 1;
     }
     bench_batch_stop(b, n);

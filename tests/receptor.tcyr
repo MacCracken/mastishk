@@ -1,0 +1,487 @@
+# mastishk — src/receptor.cyr: Rust 1.3.0's receptor tests, ported (M2a part 2)
+# Stdlib auto-included via cyrius.cyml
+#
+# The 14 of receptor.rs's 19 tests that need no ReceptorMap (part 3 ports the other 5), as they are written (D1: on
+# f64; Rust's `f32::EPSILON` tolerance kept as 2^-23). tests/golden/receptor.tsv holds every function's exact values;
+# here also what no row reaches: each enum member's name, a value outside an enum, bit-exact round trips, a refused
+# allocation, and that receptor.rs emits no event.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# Ticks `r` `n` times at `occupancy` and `dt` without validating dt (Rust's tests call tick_unchecked).
+fn run(r: *MskReceptorState, occupancy: f64, dt: f64, n) {
+    var k = 0;
+    while (k < n) {
+        _msk_receptor_state_tick_unchecked(r, occupancy, dt);
+        k = k + 1;
+    }
+    return 0;
+}
+
+# rust src/receptor.rs: test_receptor_state_at_baseline
+fn receptor_state_at_baseline() {
+    test_group("receptor: test_receptor_state_at_baseline");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 604800.0, 0.000002, 0.000001);
+    assert_eq(near(r.availability, 1.0), 1, "availability at baseline");
+    assert_eq(near(r.occupancy_ema, 0.0), 1, "no occupancy history");
+    return 0;
+}
+
+# rust src/receptor.rs: test_desensitization_under_chronic_agonist
+fn desensitization_under_chronic_agonist() {
+    test_group("receptor: test_desensitization_under_chronic_agonist");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 259200.0, 0.00001, 0.000001);
+    run(&r, 0.8, 1.0, 86400);
+    assert(r.availability < 1.0, "a day of agonist lowers availability");
+    return 0;
+}
+
+# rust src/receptor.rs: test_upregulation_on_withdrawal
+fn upregulation_on_withdrawal() {
+    test_group("receptor: test_upregulation_on_withdrawal");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 259200.0, 0.00001, 0.000005);
+    run(&r, 0.9, 1.0, 86400);
+    var desensitized: f64 = r.availability;
+    assert(desensitized < 1.0, "desensitized first");
+    run(&r, 0.0, 1.0, 172800);
+    assert(r.availability > desensitized, "two days of withdrawal recover toward baseline");
+    return 0;
+}
+
+# rust src/receptor.rs: test_availability_clamped
+fn availability_clamped() {
+    test_group("receptor: test_availability_clamped");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 100.0, 0.0, 0.1);
+    run(&r, 0.0, 1.0, 1000);
+    assert(r.availability <= 1.5, "at most 1.5");
+    return 0;
+}
+
+# rust src/receptor.rs: test_negative_dt_rejected
+fn negative_dt_rejected() {
+    test_group("receptor: test_negative_dt_rejected");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 604800.0, 0.000002, 0.000001);
+    var m: f64 = -1.0;
+    var t, v = msk_receptor_state_tick(&r, 0.5, m);
+    assert_eq(is_err_result(t), 1, "tick(0.5, -1) is Err");
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    assert_eq(near(r.occupancy_ema, 0.0), 1, "and the state is unchanged");
+    return 0;
+}
+
+# rust src/receptor.rs: test_occupancies_add_clamps
+fn occupancies_add_clamps() {
+    test_group("receptor: test_occupancies_add_clamps");
+    var occ: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&occ);
+    msk_receptor_occupancies_add(&occ, MSK_RECEPTOR_SUBTYPE_GABA_A, 0.6);
+    msk_receptor_occupancies_add(&occ, MSK_RECEPTOR_SUBTYPE_GABA_A, 0.6);
+    assert_eq(near(occ.gaba_a, 1.0), 1, "clamped to 1.0");
+    return 0;
+}
+
+# rust src/receptor.rs: test_upregulation_does_not_apply_when_above_baseline
+fn upregulation_not_above_baseline() {
+    test_group("receptor: test_upregulation_does_not_apply_when_above_baseline");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 259200.0, 0.0, 0.01);
+    r.availability = 1.3;
+    _msk_receptor_state_tick_unchecked(&r, 0.0, 86400.0);
+    assert(r.availability < 1.3, "trends back toward baseline");
+    assert(r.availability >= 1.0, "without undershooting it");
+    return 0;
+}
+
+# rust src/receptor.rs: test_zero_occupancy_maintains_baseline
+fn zero_occupancy_maintains_baseline() {
+    test_group("receptor: test_zero_occupancy_maintains_baseline");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 604800.0, 0.000002, 0.000001);
+    run(&r, 0.0, 1.0, 1000);
+    var d: f64 = f64_abs(r.availability - 1.0);
+    assert(d < 0.01, "near baseline");
+    return 0;
+}
+
+# rust src/receptor.rs: test_antagonist_upregulates_above_baseline
+fn antagonist_upregulates_above_baseline() {
+    test_group("receptor: test_antagonist_upregulates_above_baseline");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 259200.0, 0.00001, 0.000005);
+    var occ: f64 = -0.8;
+    run(&r, occ, 1.0, 3 * 86400);
+    assert(r.availability > 1.0, "three days of antagonism upregulate");
+    assert(r.availability <= 1.5, "at most 1.5");
+    return 0;
+}
+
+# rust src/receptor.rs: test_large_dt_matches_fine_steps
+fn large_dt_matches_fine_steps() {
+    test_group("receptor: test_large_dt_matches_fine_steps");
+    var coarse: MskReceptorState;
+    msk_receptor_state_new(&coarse, 1.0, 172800.0, 0.000003, 0.000002);
+    coarse.occupancy_ema = 0.6;
+    var fine: MskReceptorState;
+    memcpy(&fine, &coarse, 48);
+    _msk_receptor_state_tick_unchecked(&coarse, 0.6, 604800.0);
+    run(&fine, 0.6, 1.0, 7 * 86400);
+    var d: f64 = f64_abs(coarse.availability - fine.availability);
+    assert(d < 0.001, "one 7-day step agrees with 604,800 one-second steps");
+    return 0;
+}
+
+# rust src/receptor.rs: test_crossing_baseline_within_one_step
+fn crossing_baseline_within_one_step() {
+    test_group("receptor: test_crossing_baseline_within_one_step");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 100.0, 0.001, 0.001);
+    r.availability = 1.4;
+    r.occupancy_ema = 0.5;
+    _msk_receptor_state_tick_unchecked(&r, 0.5, 1000000.0);
+    var lambda: f64 = 1.0 / 100.0 + 0.001 * 0.5;
+    var shift: f64 = 0.001 * 0.5 / lambda;
+    var expected: f64 = 1.0 - shift;
+    var d: f64 = f64_abs(r.availability - expected);
+    assert(d < 0.0001, "lands on the agonist fixed point");
+    return 0;
+}
+
+# rust src/receptor.rs: test_degenerate_time_constants_are_finite
+fn degenerate_time_constants_are_finite() {
+    test_group("receptor: test_degenerate_time_constants_are_finite");
+    var taus[24];
+    var m5: f64 = -5.0;
+    store64(&taus, 0);
+    store64(&taus + 8, m5);
+    store64(&taus + 16, _MSK_INF);
+    var k = 0;
+    while (k < 3) {
+        var tau: f64 = load64(&taus + 8 * k);
+        var r: MskReceptorState;
+        msk_receptor_state_new(&r, 1.0, tau, 0.00001, 0.000005);
+        _msk_receptor_state_tick_unchecked(&r, 0.5, 0.0);
+        _msk_receptor_state_tick_unchecked(&r, 0.5, 10.0);
+        var h: f64 = -0.5;
+        _msk_receptor_state_tick_unchecked(&r, h, 10.0);
+        assert_eq(_msk_is_finite(r.availability), 1, "availability finite at tau 0, -5 and inf");
+        k = k + 1;
+    }
+    return 0;
+}
+
+# rust src/receptor.rs: test_occupancies_add_floor_at_zero
+fn occupancies_add_floor_at_zero() {
+    test_group("receptor: test_occupancies_add_floor_at_zero");
+    var occ: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&occ);
+    var h: f64 = -0.5;
+    msk_receptor_occupancies_add(&occ, MSK_RECEPTOR_SUBTYPE_D2, h);
+    var d: f64 = f64_abs(occ.d2);
+    assert(d < _MSK_GUARD_EPSILON, "floored at 0");
+    return 0;
+}
+
+# rust src/receptor.rs: test_net_occupancy
+fn net_occupancy() {
+    test_group("receptor: test_net_occupancy");
+    var ag: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&ag);
+    ag.d2 = 0.3;
+    var ant: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&ant);
+    ant.d2 = 0.8;
+    ant.gaba_a = 0.1;
+    var net: MskReceptorOccupancies;
+    _msk_receptor_occupancies_net_of(&net, &ag, &ant);
+    var d1: f64 = f64_abs(net.d2 + 0.5);
+    assert(d1 < 0.000001, "d2: 0.3 - 0.8");
+    var d2: f64 = f64_abs(net.gaba_a + 0.1);
+    assert(d2 < 0.000001, "gaba_a: 0 - 0.1");
+    # In place, as pharmacology calls it at M2b: the result may be either input.
+    _msk_receptor_occupancies_net_of(&ag, &ag, &ant);
+    var d3: f64 = f64_abs(ag.d2 + 0.5);
+    assert(d3 < 0.000001, "into the agonist itself");
+    return 0;
+}
+
+# 1 if C string `got` is the C string `want`.
+fn is(got, want) {
+    var n = strlen(want);
+    if (strlen(got) != n) { return 0; }
+    return memeq(got, want, n);
+}
+
+# Each enum member names its Rust variant: the generated name lists and the hand-written members agree.
+fn enum_names() {
+    test_group("receptor: each enum member's name");
+    assert_eq(is(msk_transporter_type_name(MSK_TRANSPORTER_TYPE_SERT), "Sert"), 1, "Sert");
+    assert_eq(is(msk_transporter_type_name(MSK_TRANSPORTER_TYPE_DAT), "Dat"), 1, "Dat");
+    assert_eq(is(msk_transporter_type_name(MSK_TRANSPORTER_TYPE_NET), "Net"), 1, "Net");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_HT1A), "Ht1a"), 1, "Ht1a");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_HT2A), "Ht2a"), 1, "Ht2a");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_D1), "D1"), 1, "D1");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_D2), "D2"), 1, "D2");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_ALPHA1), "Alpha1"), 1, "Alpha1");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_ALPHA2), "Alpha2"), 1, "Alpha2");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_BETA), "Beta"), 1, "Beta");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_GABA_A), "GabaA"), 1, "GabaA");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_GABA_B), "GabaB"), 1, "GabaB");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_CB1), "Cb1"), 1, "Cb1");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_MU_OPIOID), "MuOpioid"), 1, "MuOpioid");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_NMDA), "Nmda"), 1, "Nmda");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_AMPA), "Ampa"), 1, "Ampa");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_OX1), "Ox1"), 1, "Ox1");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_OX2), "Ox2"), 1, "Ox2");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_HT2C), "Ht2c"), 1, "Ht2c");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_NICOTINIC_A4B2), "NicotinicA4b2"), 1, "A4b2");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_NICOTINIC_A7), "NicotinicA7"), 1, "A7");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_H1), "H1"), 1, "H1");
+    assert_eq(MSK_RECEPTOR_SUBTYPE_H1 + 1, MSK_RECEPTOR_SUBTYPE_COUNT, "the count follows the last member");
+    return 0;
+}
+
+# A value outside an enum: no name, no occupancy, no change.
+fn outside_the_enums() {
+    test_group("receptor: a value outside an enum");
+    assert_eq(is(msk_transporter_type_name(0 - 1), "Unknown"), 1, "transporter -1");
+    assert_eq(is(msk_transporter_type_name(MSK_TRANSPORTER_TYPE_COUNT), "Unknown"), 1, "transporter 3");
+    assert_eq(is(msk_receptor_subtype_name(0 - 1), "Unknown"), 1, "subtype -1");
+    assert_eq(is(msk_receptor_subtype_name(MSK_RECEPTOR_SUBTYPE_COUNT), "Unknown"), 1, "subtype 19");
+    var occ: MskReceptorOccupancies;
+    var w = &occ;
+    var k = 0;
+    while (k < 19) {
+        store64(w + 8 * k, 0x3FE0000000000000);
+        k = k + 1;
+    }
+    var g0: f64 = msk_receptor_occupancies_get(&occ, MSK_RECEPTOR_SUBTYPE_COUNT);
+    assert_eq(g0 == 0.0, 1, "get(19) reads 0.0");
+    var g1: f64 = msk_receptor_occupancies_get(&occ, 0 - 1);
+    assert_eq(g1 == 0.0, 1, "get(-1) reads 0.0");
+    msk_receptor_occupancies_add(&occ, MSK_RECEPTOR_SUBTYPE_COUNT, 0.25);
+    msk_receptor_occupancies_add(&occ, 0 - 1, 0.25);
+    var same = 1;
+    k = 0;
+    while (k < 19) {
+        if (load64(w + 8 * k) != 0x3FE0000000000000) { same = 0; }
+        k = k + 1;
+    }
+    assert_eq(same, 1, "add(19) and add(-1) change nothing");
+    var sb = str_builder_new();
+    var t, v = msk_receptor_subtype_to_json(sb, 99);
+    assert_eq(memeq(load64(sb), "\"Unknown\"", 9), 1, "writes \"Unknown\"");
+    var kw[8];
+    store64(&kw, 7);
+    var t2, v2 = msk_receptor_subtype_from_json(load64(sb), load64(sb + 8), &kw);
+    assert_eq(is_err_result(t2), 1, "which no reader takes");
+    assert_eq(load64(&kw), 7, "and the out word is untouched");
+    return 0;
+}
+
+# The quiescent test the map's fast path takes (part 3): no history and availability exactly at baseline.
+fn quiescent() {
+    test_group("receptor: is_quiescent");
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 604800.0, 0.000002, 0.000001);
+    assert_eq(_msk_receptor_state_is_quiescent(&r), 1, "new: at rest");
+    var nz: f64 = -0.0;
+    r.occupancy_ema = nz;
+    assert_eq(_msk_receptor_state_is_quiescent(&r), 1, "an EMA of -0.0 is no history");
+    r.occupancy_ema = 0.000001;
+    assert_eq(_msk_receptor_state_is_quiescent(&r), 0, "any history is not");
+    r.occupancy_ema = 0.0;
+    r.availability = 0.9999999999999999;
+    assert_eq(_msk_receptor_state_is_quiescent(&r), 0, "one ulp off baseline is not");
+    var t, v = msk_receptor_state_tick(&r, 0.0, 60.0);
+    assert_eq(_msk_receptor_state_is_quiescent(&r), 0, "and a tick toward it keeps the difference");
+    return 0;
+}
+
+# 1 when the `n` words at `a` and `b` hold the same bits.
+fn same_words(a, b, n) {
+    var k = 0;
+    while (k < n) {
+        if (load64(a + 8 * k) != load64(b + 8 * k)) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Every type's document reads back bit for bit: −0.0, a subnormal, the extremes, every enum value.
+fn round_trips() {
+    test_group("receptor: serde round trips");
+    var sb = str_builder_new();
+    var r: MskReceptorState;
+    var w = &r;
+    store64(w, 0x8000000000000000);
+    store64(w + 8, 0x0000000000000001);
+    store64(w + 16, 0x7FEFFFFFFFFFFFFF);
+    store64(w + 24, 0x3FB999999999999A);
+    store64(w + 32, 0xBE7AD7F29ABCAF48);
+    store64(w + 40, 0x0010000000000000);
+    var t, v = msk_receptor_state_to_json(sb, &r);
+    var q: MskReceptorState;
+    var t2, v2 = msk_receptor_state_from_json(load64(sb), load64(sb + 8), &q);
+    assert_eq(is_err_result(t2), 0, "a ReceptorState reads");
+    assert_eq(same_words(&r, &q, 6), 1, "bit for bit");
+    var o: MskReceptorOccupancies;
+    var ow = &o;
+    var x: f64 = 0.0;
+    var k = 0;
+    while (k < 19) {
+        store64(ow + 8 * k, x);
+        x = x + 0.05;
+        k = k + 1;
+    }
+    store64(ow + 8 * 4, 0x8000000000000000);
+    store64(sb + 8, 0);
+    var t3, v3 = msk_receptor_occupancies_to_json(sb, &o);
+    var p: MskReceptorOccupancies;
+    var t4, v4 = msk_receptor_occupancies_from_json(load64(sb), load64(sb + 8), &p);
+    assert_eq(is_err_result(t4), 0, "ReceptorOccupancies read");
+    assert_eq(same_words(&o, &p, 19), 1, "bit for bit");
+    var kw[8];
+    var ok = 1;
+    k = 0;
+    while (k < MSK_RECEPTOR_SUBTYPE_COUNT) {
+        store64(sb + 8, 0);
+        var t5, v5 = msk_receptor_subtype_to_json(sb, k);
+        var t6, v6 = msk_receptor_subtype_from_json(load64(sb), load64(sb + 8), &kw);
+        if (is_err_result(t6) == 1 || load64(&kw) != k) { ok = 0; }
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "every ReceptorSubtype");
+    ok = 1;
+    k = 0;
+    while (k < MSK_TRANSPORTER_TYPE_COUNT) {
+        store64(sb + 8, 0);
+        var t7, v7 = msk_transporter_type_to_json(sb, k);
+        var t8, v8 = msk_transporter_type_from_json(load64(sb), load64(sb + 8), &kw);
+        if (is_err_result(t8) == 1 || load64(&kw) != k) { ok = 0; }
+        k = k + 1;
+    }
+    assert_eq(ok, 1, "every TransporterType");
+    var bad = "{\"availability\":1.0}";
+    var t9, v9 = msk_receptor_state_from_json(bad, strlen(bad), &q);
+    assert_eq(is_err_result(t9), 1, "a document missing fields is refused");
+    assert_eq(v9, MSK_ERR_DESERIALIZE, "Deserialize");
+    assert_eq(same_words(&r, &q, 6), 1, "and *out is untouched");
+    return 0;
+}
+
+# A builder over an 8-byte stack buffer on an allocator that refuses its first allocation: every writer that needs
+# more room returns Err(MSK_ERR_OUT_OF_MEMORY), never exits, and never writes past the buffer.
+fn refused_growth() {
+    test_group("receptor: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 604800.0, 0.000002, 0.000001);
+    var o: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&o);
+    var t, v = msk_receptor_state_to_json_a(a, sb, &r);
+    assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "ReceptorState to_json");
+    var t2, v2 = msk_receptor_occupancies_to_json_a(a, sb, &o);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "ReceptorOccupancies to_json");
+    var t3, v3 = msk_receptor_state_debug(a, sb, 1, &r);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "ReceptorState debug");
+    var t4, v4 = msk_receptor_occupancies_debug(a, sb, 0, &o);
+    assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "ReceptorOccupancies debug");
+    # A composite writer writes the pieces that fit before it refuses (src/json.cyr): start the unit writes empty.
+    store64(sb + 8, 0);
+    var t5, v5 = msk_receptor_subtype_debug(a, sb, 0, MSK_RECEPTOR_SUBTYPE_NICOTINIC_A4B2);
+    assert_eq(v5, MSK_ERR_OUT_OF_MEMORY, "a 13-byte variant name");
+    assert_eq(load64(sb + 8), 0, "a name is all or nothing");
+    var t6, v6 = msk_transporter_type_to_json_a(a, sb, MSK_TRANSPORTER_TYPE_SERT);
+    assert_eq(is_err_result(t6), 0, "\"Sert\" fits in 8");
+    assert_eq(memeq(&buf, "\"Sert\"", 6), 1, "written whole");
+    var t7, v7 = msk_receptor_subtype_to_json_a(a, sb, MSK_RECEPTOR_SUBTYPE_D1);
+    assert_eq(v7, MSK_ERR_OUT_OF_MEMORY, "\"D1\" after it needs 10");
+    assert_eq(load64(sb + 8), 6, "never past the buffer");
+    return 0;
+}
+
+# ── the events ──
+var _ev_count = 0;
+
+# sakshi's emit hook: counts events.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# receptor.rs has no `tracing` site: nothing is emitted, even at TRACE.
+fn no_events() {
+    test_group("receptor: no events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var r: MskReceptorState;
+    msk_receptor_state_new(&r, 1.0, 100.0, 0.001, 0.001);
+    var t, v = msk_receptor_state_tick(&r, 0.5, 60.0);
+    var o: MskReceptorOccupancies;
+    msk_receptor_occupancies_default(&o);
+    msk_receptor_occupancies_add(&o, MSK_RECEPTOR_SUBTYPE_D2, 0.5);
+    assert_eq(_ev_count, 0, "none at TRACE");
+    _msk_log_apply(LOG_INFO);
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# Runs the receptor suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    receptor_state_at_baseline();
+    desensitization_under_chronic_agonist();
+    upregulation_on_withdrawal();
+    availability_clamped();
+    negative_dt_rejected();
+    occupancies_add_clamps();
+    upregulation_not_above_baseline();
+    zero_occupancy_maintains_baseline();
+    antagonist_upregulates_above_baseline();
+    large_dt_matches_fine_steps();
+    crossing_baseline_within_one_step();
+    degenerate_time_constants_are_finite();
+    occupancies_add_floor_at_zero();
+    net_occupancy();
+    enum_names();
+    outside_the_enums();
+    quiescent();
+    round_trips();
+    refused_growth();
+    no_events();
+    return assert_summary();
+}
+
+var exit_code = main();
+# assert_summary() returns the failure count; a wait status is 8 bits, so any failure exits 1.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

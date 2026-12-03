@@ -27,6 +27,9 @@
 #   `{:#?}`, class A;
 # - `neurotransmitter` rows (M2a part 1): every public method of TransmitterState and NeurotransmitterProfile, the
 #   profile's Default, serde documents and Debug text; ticks class C (0 ulp), trajectories class T, the rest A;
+# - `receptor` rows (M2a part 2): TransporterType and ReceptorSubtype (Debug, serde), ReceptorState (new, tick, and
+#   the private relax, time_to_reach and occupancy_ema_alpha), ReceptorOccupancies (Default, get, add, net_of), their
+#   serde documents and Debug text; the tick and its pieces class C (0 ulp), trajectories class T, the rest A;
 # - `math` rows: classes A and B on the builtins (abs, ceil), unary minus and src/mathx.cyr's Rust-semantics helpers;
 #   class C (exp, ln, cos, powf) on src/crmath.cyr's correctly rounded primitives (vendored from kimiya 2.0.1), at
 #   0 ulp (ADR 003). The stdlib's counterparts run as ungated shadow lines (port-parity.md §0, §2).
@@ -44,6 +47,8 @@ include "src/json.cyr"
 include "src/debug.cyr"
 include "src/neurotransmitter_data.cyr"
 include "src/neurotransmitter.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -745,6 +750,219 @@ fn _par_neurotransmitter_text(fp, fl): i64 {
     return 0;
 }
 
+# ── receptor rows ───────────────────────────────────────────────────────────────────
+# src/receptor.cyr (M2a part 2). A ReceptorState is its 6 f64 words and ReceptorOccupancies its 19. A variant input
+# is two tokens, its name (e:) and its value (i:, the one passed); a read variant is its value.
+
+var _par_rcs[48];
+var _par_rco[152];
+var _par_rco2[152];
+
+# The receptor rows.
+fn _par_receptor(fp, fl): i64 {
+    var rs = &_par_rcs;
+    var ro = &_par_rco;
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "receptor::ReceptorState::new") == 1 && n == 4) {
+        var b: f64 = _par_in(0);
+        var tau: f64 = _par_in(1);
+        var kd: f64 = _par_in(2);
+        var ku: f64 = _par_in(3);
+        msk_receptor_state_new(rs, b, tau, kd, ku);
+        _par_got_words(rs, 6);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::relax") == 1 && n == 5) {
+        var a0: f64 = _par_in(0);
+        var b1: f64 = _par_in(1);
+        var lam: f64 = _par_in(2);
+        var dr: f64 = _par_in(3);
+        var t0: f64 = _par_in(4);
+        var r1: f64 = _msk_relax(a0, b1, lam, dr, t0);
+        _par_got_f(r1);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::time_to_reach") == 1 && n == 4) {
+        var a1: f64 = _par_in(0);
+        var b2: f64 = _par_in(1);
+        var lam2: f64 = _par_in(2);
+        var dr2: f64 = _par_in(3);
+        var r2: f64 = _msk_time_to_reach(a1, b2, lam2, dr2);
+        _par_got_f(r2);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::occupancy_ema_alpha") == 1 && n == 1) {
+        var dt0: f64 = _par_in(0);
+        var r3: f64 = _msk_occupancy_ema_alpha(dt0);
+        _par_got_f(r3);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorState::tick") == 1 && n == 8) {
+        _par_load_words(rs, 0, 6);
+        var occ: f64 = _par_in(6);
+        var dt: f64 = _par_in(7);
+        var t, v = msk_receptor_state_tick(rs, occ, dt);
+        _par_got_result_words(t, v, rs, 6);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorState::tick_n") == 1 && n == 9) {
+        _par_load_words(rs, 0, 6);
+        var occ2: f64 = _par_in(6);
+        var dt2: f64 = _par_in(7);
+        var steps = _par_in(8);
+        var k = 0;
+        while (k < steps) {
+            var t2, v2 = msk_receptor_state_tick(rs, occ2, dt2);
+            if (is_err_result(t2) == 1) { return 0 - 1; }
+            k = k + 1;
+        }
+        _par_got_words(rs, 6);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorOccupancies::default") == 1 && n == 0) {
+        memset(ro, 255, 152);
+        msk_receptor_occupancies_default(ro);
+        _par_got_words(ro, 19);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorOccupancies::get") == 1 && n == 21) {
+        _par_load_words(ro, 0, 19);
+        var r4: f64 = msk_receptor_occupancies_get(ro, _par_in(20));
+        _par_got_f(r4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorOccupancies::add") == 1 && n == 22) {
+        _par_load_words(ro, 0, 19);
+        var val: f64 = _par_in(21);
+        msk_receptor_occupancies_add(ro, _par_in(20), val);
+        _par_got_words(ro, 19);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorOccupancies::net_of") == 1 && n == 38) {
+        var ro2 = &_par_rco2;
+        _par_load_words(ro, 0, 19);
+        _par_load_words(ro2, 19, 19);
+        var net: MskReceptorOccupancies;
+        _msk_receptor_occupancies_net_of(&net, ro, ro2);
+        _par_got_words(&net, 19);
+        return 1;
+    }
+    return _par_receptor_text(fp, fl);
+}
+
+# The receptor serde and Debug rows.
+fn _par_receptor_text(fp, fl): i64 {
+    var rs = &_par_rcs;
+    var ro = &_par_rco;
+    var n = _par_in_n;
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var a = default_alloc();
+    var is_tt = _par_eq(fp, fl, "receptor::TransporterType::debug");
+    var is_rs = _par_eq(fp, fl, "receptor::ReceptorSubtype::debug");
+    if ((is_tt == 1 || is_rs == 1) && n == 2) {
+        var alt = 0;
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var e0 = 0;
+            if (is_rs == 1) {
+                var t, v = msk_receptor_subtype_debug(a, sb, alt, _par_in(1));
+                e0 = is_err_result(t);
+            } else {
+                var t1, v1 = msk_transporter_type_debug(a, sb, alt, _par_in(1));
+                e0 = is_err_result(t1);
+            }
+            if (e0 == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::TransporterType::to_json") == 1 && n == 2) {
+        var t2, v2 = msk_transporter_type_to_json(sb, _par_in(1));
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorSubtype::to_json") == 1 && n == 2) {
+        var t3, v3 = msk_receptor_subtype_to_json(sb, _par_in(1));
+        if (is_err_result(t3) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorState::to_json") == 1 && n == 6) {
+        _par_load_words(rs, 0, 6);
+        var t4, v4 = msk_receptor_state_to_json(sb, rs);
+        if (is_err_result(t4) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "receptor::ReceptorOccupancies::to_json") == 1 && n == 19) {
+        _par_load_words(ro, 0, 19);
+        var t5, v5 = msk_receptor_occupancies_to_json(sb, ro);
+        if (is_err_result(t5) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    var is_sd = _par_eq(fp, fl, "receptor::ReceptorState::debug");
+    var is_od = _par_eq(fp, fl, "receptor::ReceptorOccupancies::debug");
+    if ((is_sd == 1 && n == 6) || (is_od == 1 && n == 19)) {
+        _par_load_words(rs, 0, 6);
+        _par_load_words(ro, 0, 19);
+        var alt2 = 0;
+        while (alt2 < 2) {
+            store64(sb + 8, 0);
+            var e = 0;
+            if (is_sd == 1) {
+                var t6, v6 = msk_receptor_state_debug(a, sb, alt2, rs);
+                e = is_err_result(t6);
+            } else {
+                var t7, v7 = msk_receptor_occupancies_debug(a, sb, alt2, ro);
+                e = is_err_result(t7);
+            }
+            if (e == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt2 = alt2 + 1;
+        }
+        return 1;
+    }
+    return _par_receptor_read(fp, fl);
+}
+
+# The receptor reader rows: a document in, the value or E:Deserialize out.
+fn _par_receptor_read(fp, fl): i64 {
+    var kind = 0;
+    if (_par_eq(fp, fl, "receptor::TransporterType::from_json") == 1) { kind = 1; }
+    if (_par_eq(fp, fl, "receptor::ReceptorSubtype::from_json") == 1) { kind = 2; }
+    if (_par_eq(fp, fl, "receptor::ReceptorState::from_json") == 1) { kind = 3; }
+    if (_par_eq(fp, fl, "receptor::ReceptorOccupancies::from_json") == 1) { kind = 4; }
+    if (kind == 0 || _par_in_n != 1) { return 0; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var lw[8];
+    var dp = _par_in_bytes(0, &lw);
+    if (dp == 0) { return 0 - 1; }
+    var len = load64(&lw);
+    var kw[8];
+    if (kind == 1) {
+        var t, v = msk_transporter_type_from_json_a(_par_jarena, dp, len, &kw);
+        _par_got_result_words(t, v, &kw, 0);
+        if (is_err_result(t) == 0) { _par_got_i(load64(&kw)); }
+    } elif (kind == 2) {
+        var t2, v2 = msk_receptor_subtype_from_json_a(_par_jarena, dp, len, &kw);
+        _par_got_result_words(t2, v2, &kw, 0);
+        if (is_err_result(t2) == 0) { _par_got_i(load64(&kw)); }
+    } elif (kind == 3) {
+        var t3, v3 = msk_receptor_state_from_json_a(_par_jarena, dp, len, &_par_rcs);
+        _par_got_result_words(t3, v3, &_par_rcs, 6);
+    } else {
+        var t4, v4 = msk_receptor_occupancies_from_json_a(_par_jarena, dp, len, &_par_rco);
+        _par_got_result_words(t4, v4, &_par_rco, 19);
+    }
+    return 1;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -757,6 +975,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "json") == 1) { return _par_json(fp, fl); }
     if (_par_eq(mp, ml, "debug") == 1) { return _par_debug(fp, fl); }
     if (_par_eq(mp, ml, "neurotransmitter") == 1) { return _par_neurotransmitter(fp, fl); }
+    if (_par_eq(mp, ml, "receptor") == 1) { return _par_receptor(fp, fl); }
     return 0;
 }
 

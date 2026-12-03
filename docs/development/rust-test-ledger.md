@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 21 ported; 19 at M2a, 32 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 35 ported; 5 at M2a, 32 at M2b, 72 at M3, 61 at M4, 35 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -25,12 +25,12 @@
 | `src/inflammation.rs` | 7 | 0 | 0 | 7 (M3) |
 | `src/neurotransmitter.rs` | 12 | 12 | 0 | — |
 | `src/pharmacology.rs` | 31 | 0 | 0 | 31 (M2b) |
-| `src/receptor.rs` | 19 | 0 | 0 | 19 (M2a) |
+| `src/receptor.rs` | 19 | 14 | 0 | 5 (M2a) |
 | `src/regions.rs` | 30 | 0 | 0 | 30 (M4) |
 | `src/sleep.rs` | 21 | 0 | 0 | 21 (M3) |
 | `src/spiking.rs` | 32 | 0 | 0 | 32 (M5) |
 | `tests/integration.rs` | 36 | 6 | 0 | 1 (M2b), 5 (M3), 2 (M4), 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **21** | **0** | |
+| **Total** | **325** | **35** | **0** | |
 
 ## Where each is ported
 
@@ -51,6 +51,20 @@
 | `src/neurotransmitter.rs` `test_tick_toward_baseline` | `tests/neurotransmitter.tcyr` `tick_toward_baseline` |
 | `src/neurotransmitter.rs` `test_transmitter_at_baseline` | `tests/neurotransmitter.tcyr` `transmitter_at_baseline` |
 | `src/neurotransmitter.rs` `test_zero_dt_is_noop` | `tests/neurotransmitter.tcyr` `zero_dt_is_noop` |
+| `src/receptor.rs` `test_antagonist_upregulates_above_baseline` | `tests/receptor.tcyr` `antagonist_upregulates_above_baseline` |
+| `src/receptor.rs` `test_availability_clamped` | `tests/receptor.tcyr` `availability_clamped` |
+| `src/receptor.rs` `test_crossing_baseline_within_one_step` | `tests/receptor.tcyr` `crossing_baseline_within_one_step` |
+| `src/receptor.rs` `test_degenerate_time_constants_are_finite` | `tests/receptor.tcyr` `degenerate_time_constants_are_finite` |
+| `src/receptor.rs` `test_desensitization_under_chronic_agonist` | `tests/receptor.tcyr` `desensitization_under_chronic_agonist` |
+| `src/receptor.rs` `test_large_dt_matches_fine_steps` | `tests/receptor.tcyr` `large_dt_matches_fine_steps` |
+| `src/receptor.rs` `test_negative_dt_rejected` | `tests/receptor.tcyr` `negative_dt_rejected` |
+| `src/receptor.rs` `test_net_occupancy` | `tests/receptor.tcyr` `net_occupancy` |
+| `src/receptor.rs` `test_occupancies_add_clamps` | `tests/receptor.tcyr` `occupancies_add_clamps` |
+| `src/receptor.rs` `test_occupancies_add_floor_at_zero` | `tests/receptor.tcyr` `occupancies_add_floor_at_zero` |
+| `src/receptor.rs` `test_receptor_state_at_baseline` | `tests/receptor.tcyr` `receptor_state_at_baseline` |
+| `src/receptor.rs` `test_upregulation_does_not_apply_when_above_baseline` | `tests/receptor.tcyr` `upregulation_not_above_baseline` |
+| `src/receptor.rs` `test_upregulation_on_withdrawal` | `tests/receptor.tcyr` `upregulation_on_withdrawal` |
+| `src/receptor.rs` `test_zero_occupancy_maintains_baseline` | `tests/receptor.tcyr` `zero_occupancy_maintains_baseline` |
 | `tests/integration.rs` `test_error_display_invalid_circuit` | `tests/error.tcyr` `display_invalid_circuit` |
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |
 | `tests/integration.rs` `test_error_display_level_out_of_range` | `tests/error.tcyr` `display_level_out_of_range` |
