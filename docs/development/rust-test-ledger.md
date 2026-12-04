@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 240 ported; 62 at M6, 23 at M7.
+**325 Rust tests:** 260 ported; 42 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -16,7 +16,7 @@
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
 | `src/circuit.rs` | 16 | 16 | 0 | — |
-| `src/coupling.rs` | 20 | 0 | 0 | 20 (M6) |
+| `src/coupling.rs` | 20 | 20 | 0 | — |
 | `src/dmn.rs` | 9 | 9 | 0 | — |
 | `src/eeg.rs` | 4 | 4 | 0 | — |
 | `src/error.rs` | 3 | 3 | 0 | — |
@@ -30,7 +30,7 @@
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 32 | 0 | — |
 | `tests/integration.rs` | 36 | 17 | 0 | 18 (M6), 1 (M7) |
-| **Total** | **325** | **240** | **0** | |
+| **Total** | **325** | **260** | **0** | |
 
 ## Where each is ported
 
@@ -71,6 +71,26 @@
 | `src/circuit.rs` `test_tick_with_gain_negative_dt_rejected` | `tests/circuit.tcyr` `tick_with_gain_negative_dt_rejected` |
 | `src/circuit.rs` `test_tick_with_gain_one_equals_tick` | `tests/circuit.tcyr` `tick_with_gain_one_equals_tick` |
 | `src/circuit.rs` `test_zero_tau_is_finite` | `tests/circuit.tcyr` `zero_tau_is_finite` |
+| `src/coupling.rs` `test_apply_arousal_circuit_coupling` | `tests/coupling.tcyr` `apply_arousal_circuit_coupling` |
+| `src/coupling.rs` `test_apply_sleep_nt_coupling_converges` | `tests/coupling.tcyr` `apply_sleep_nt_coupling_converges` |
+| `src/coupling.rs` `test_circadian_hpa_tracks_morning` | `tests/coupling.tcyr` `circadian_hpa_tracks_morning` |
+| `src/coupling.rs` `test_circadian_hpa_tracks_night` | `tests/coupling.tcyr` `circadian_hpa_tracks_night` |
+| `src/coupling.rs` `test_circuit_gain_clamped_high` | `tests/coupling.tcyr` `circuit_gain_clamped_high` |
+| `src/coupling.rs` `test_circuit_gain_clamped_low` | `tests/coupling.tcyr` `circuit_gain_clamped_low` |
+| `src/coupling.rs` `test_circuit_gain_default_params` | `tests/coupling.tcyr` `circuit_gain_default_params` |
+| `src/coupling.rs` `test_composite_arousal_asleep_nrem` | `tests/coupling.tcyr` `composite_arousal_asleep_nrem` |
+| `src/coupling.rs` `test_composite_arousal_asleep_rem` | `tests/coupling.tcyr` `composite_arousal_asleep_rem` |
+| `src/coupling.rs` `test_composite_arousal_awake` | `tests/coupling.tcyr` `composite_arousal_awake` |
+| `src/coupling.rs` `test_composite_stress` | `tests/coupling.tcyr` `composite_stress` |
+| `src/coupling.rs` `test_composite_stress_high_components` | `tests/coupling.tcyr` `composite_stress_high_components` |
+| `src/coupling.rs` `test_dmn_hpa_above_threshold_stresses` | `tests/coupling.tcyr` `dmn_hpa_above_threshold_stresses` |
+| `src/coupling.rs` `test_dmn_hpa_below_threshold_no_stress` | `tests/coupling.tcyr` `dmn_hpa_below_threshold_no_stress` |
+| `src/coupling.rs` `test_dmn_hpa_reduces_feedback_gain` | `tests/coupling.tcyr` `dmn_hpa_reduces_feedback_gain` |
+| `src/coupling.rs` `test_dmn_hpa_restores_feedback` | `tests/coupling.tcyr` `dmn_hpa_restores_feedback` |
+| `src/coupling.rs` `test_sleep_nt_coupling_negative_dt` | `tests/coupling.tcyr` `sleep_nt_coupling_negative_dt` |
+| `src/coupling.rs` `test_sleep_nt_targets_nrem3` | `tests/coupling.tcyr` `sleep_nt_targets_nrem3` |
+| `src/coupling.rs` `test_sleep_nt_targets_rem` | `tests/coupling.tcyr` `sleep_nt_targets_rem` |
+| `src/coupling.rs` `test_sleep_nt_targets_wake` | `tests/coupling.tcyr` `sleep_nt_targets_wake` |
 | `src/dmn.rs` `test_meditation_depth_fades` | `tests/dmn.tcyr` `meditation_depth_fades` |
 | `src/dmn.rs` `test_meditation_suppresses_dmn` | `tests/dmn.tcyr` `meditation_suppresses_dmn` |
 | `src/dmn.rs` `test_negative_dt_rejected` | `tests/dmn.tcyr` `negative_dt_rejected` |

@@ -953,3 +953,39 @@ every row).
   PE and aarch64, one parity summary across them, warning-free; function coverage 99% (441 of 443); P5 on ELF with 0
   allocations attempted; surface parity 0 missing (spiking 53 of 53), the ledger 240 of 325 with every due test
   ported.
+
+### 4.23 coupling (M6 part 1, 2026-12-03)
+
+- **Rows:** 15,555, all ok (C 12,899, B 2,532, A 106, T 18). Each row carries only the fields its function reads, and
+  reports the fields it moves.
+  - **One step** (class C where an `exp` is taken: the sleep, circadian, DMN and region couplings; class B for
+    `compute_circuit_gain`, the composites and the amygdala → HPA coupling): every function over its inputs' edges.
+    These are NaN, ±inf, −0, subnormal and huge values; `dt` of 0, −0, −1, NaN, ±inf, a subnormal and 10³⁰; rumination
+    at the threshold and one ulp past it; maturation outside 0–1; default, extreme and random states.
+  - **Sampled grids.** The full product of each function's edge values would have been 53,731 rows. `cp_grid`
+    keeps the first combination and draws the rest with a fixed seed, at most 2,000 per function. Every factor's edge
+    values still appear, in fewer pairings.
+  - **Repeated steps** (class T): the Rust tests' loops (100 REM steps, 50 morning and 100 midnight circadian steps,
+    10 and 100 DMN steps), and longer runs: 3,750 steps at 16 ms, 600 rumination steps, the PFC at 1 s and 16 ms.
+  - **The arousal coupling** through circuit op streams: Rust's test circuit, NaN and refused `dt`, and Rust's
+    four-population bench circuit for 300 steps at 16 ms.
+  - **The three structs:** Defaults, JSON, Debug, and 77 documents. Among them are a save without
+    `max_step_seconds` (1.0), nested structs in sequence form, and the sequence forms of 9 to 11 entries.
+- **The model** reads every statement it transcribes from coupling.rs's text (`CP_TEXTS`: 41 statements, the operators
+  in the source's order), and checks the 20 tests' assertions at f64.
+- **A stage outside SleepStage** gets five 0.0 targets (the `_` arm, ADR 002 row 9), so the sleep coupling draws the
+  baselines toward 0; composite arousal reads it as asleep and not REM (0.05).
+- **Tests:** coupling.rs's 20, and 31 more assertions: refused `dt` leaves every state's bits unchanged (the arousal
+  coupling's gain and TRACE event come first, then the circuit's tick refuses), the sleep coupling changes exactly
+  five words of the profile, bit-exact round trips, refused writers, the events' text.
+- **Fuzz:** the three parameter readers, 1,028 of 50,000 inputs read, every word finite.
+- **Surface parity:** coupling 30 of 30; the ledger 260 of 325.
+- **Benches** (medians of three at a load of 2.5–3.2, the `hpa_tick` control at 336–340 ns): the twins
+  `composite_arousal` 46 ns against Rust's 2.98 ns (15.4×) and `composite_stress` 17 ns against 1.13 ns (15.0×).
+  Both are a few flops that Rust inlines, while here the awake branch of `composite_arousal` makes eight calls and
+  `composite_stress` two, at ~3 ns each (the empty call is 3 ns). The five region couplings at dt 1 s (no twin)
+  take 655 ns, ~300 ns of it six correctly rounded `exp` calls.
+- **Gates:** `scripts/gates.sh` exits 0 in 369 s on its first run: 106,570 rows ok and 16 accepted on ELF, `--bounds`,
+  PE and aarch64, one parity summary across them, warning-free; function coverage 99% (473 of 476); P5 on ELF with 0
+  allocations attempted; surface parity 0 missing (coupling 30 of 30), the ledger 260 of 325 with every due test
+  ported.

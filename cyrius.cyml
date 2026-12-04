@@ -93,4 +93,6 @@ modules = [
     "src/spiking_data.cyr",
     "src/spike_heap.cyr",
     "src/spiking.cyr",
+    "src/coupling_data.cyr",
+    "src/coupling.cyr",
 ]

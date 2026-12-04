@@ -48,7 +48,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M5b part 1: the spike heap and the network's tick | done 2026-12-03 |
 | M5b part 2: the network's serde and Debug, P5's soak | done 2026-12-03 |
 | **M5** | **done 2026-12-03** |
-| M6–M8 | — |
+| M6 part 1: coupling | done 2026-12-03 |
+| M6 part 2 onward: brain | next |
+| M7–M8 | — |
 
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
@@ -528,6 +530,26 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **Gates:** `scripts/gates.sh` exits 0 in 368 s on its first run: 91,015 rows ok and 16 accepted on four targets, one
   parity summary, warning-free; function coverage 99% (441 of 443); P5 zero growth; surface parity 0 missing.
 
+**M6 part 1, 2026-12-03 (coupling):**
+- **`src/coupling.cyr`:** the three parameter structs (CouplingParams nesting the other two; `max_step_seconds` read
+  as 1.0 when absent) with Defaults, codecs and Debug; the sleep stage's targets through an out-pointer (ADR 002 row
+  20; a stage outside the enum gets five 0.0, row 9); the fifteen couplings in the source's operation order, each
+  with its TRACE event. Data generated: `src/coupling_data.cyr`.
+- **Rows:** 15,555 (C 12,899, B 2,532, A 106, T 18), all ok: each function over its inputs' edges, sampled
+  deterministically from its product of edge values (at most 2,000 per function), the Rust tests' loops and longer
+  runs, the arousal coupling through circuit op streams, and the structs' codecs. The model checks the 20 tests'
+  assertions at f64.
+- **Tests:** `tests/coupling.tcyr`, 51 assertions: the 20 Rust tests, plus a stage outside the enum, refusals leaving
+  every state unchanged, the sleep coupling moving five words only, round trips, refused writers, events. The ledger
+  reads 260 of 325.
+- **Fuzz:** the three parameter readers, 1,028 of 50,000 inputs read.
+- **Surface parity:** coupling 30 of 30; 0 missing.
+- **Benches** (medians of three, `hpa_tick` at 336–340 ns): `composite_arousal` 46 ns against Rust's 2.98 ns (15.4×),
+  `composite_stress` 17 ns against 1.13 ns (15.0×), both call overhead on a few flops; the five region couplings at
+  dt 1 s 655 ns (no twin).
+- **Gates:** `scripts/gates.sh` exits 0 in 369 s on its first run: 106,570 rows ok and 16 accepted on four targets,
+  one parity summary, warning-free; function coverage 99% (473 of 476); P5 zero growth; surface parity 0 missing.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -543,28 +565,29 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
     `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
-    `src/eeg.cyr`, `src/circuit.cyr` and `src/spiking.cyr` (their data generated),
+    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr` and `src/coupling.cyr` (their data generated),
     with `src/spike_heap.cyr` (std's BinaryHeap, ledger L5);
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 91,031 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 106,586 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
   inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
-  5,210): 91,015 ok and 16 accepted (ADR 004) on three targets.
+  5,210, coupling 15,555): 106,570 ok and 16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142; the smoke suite 2.
-- **Rust test ledger:** 240 of 325 (289 unit, 36 integration). None is due unported.
+  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 51; the smoke suite 2.
+- **Rust test ledger:** 260 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
   part 4 states', the region states', DmnState's, the EEG types', the circuit types' and the spiking types'
-  codecs, SpikingNetwork's reader, each accepted network then ticked, and its set_inputs and set_input).
-  **Benches:** 51 in `tests/mastishk.bcyr`, nine Rust twins. **Probes:** P5's network soak joins the gated probes.
+  codecs, SpikingNetwork's reader, each accepted network then ticked, its set_inputs and set_input, and the three
+  coupling parameter structs' readers). **Benches:** 54 in `tests/mastishk.bcyr`, eleven Rust twins. **Probes:** P5's
+  network soak is gated.
 
 ## Dependencies
 
@@ -580,16 +603,21 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M6, the whole brain: `coupling.rs` (869 lines: the coupling functions and maturation) and `brain.rs` (1,167:
-`BrainState` composing every module, its sub-stepping by `max_step_seconds` with the cap, `AppliedModulation`,
-`wake_up` / `fall_asleep`, drugs inside the brain). Rows: `dt`-independence from 0.016 to 600 s (class T), day,
-night, stress and drug-course sessions, the 60 s sub-stepped tick. 44 Rust tests (coupling's 20, brain's 24), seven
-benchmark twins, and P5's BrainState half (10⁶ ticks with three drugs).
-M6 splits into parts as M5 did: coupling first, then BrainState in pieces.
+M6 part 2 onward, `brain.rs` (1,167 lines), in pieces:
+- its six leaf types first: AppliedModulation (the removable modulation ledger), SexHormoneState,
+  InteroceptiveState, AgeProfile (pfc_maturation, dopamine_capacity, deep_sleep_capacity), TdLearner and
+  OpponentProcess, with their Defaults, methods, codecs and Debug;
+- then `BrainState`: 28 fields composing every module (it owns buffers through its Circuit and PharmacologyState, so
+  it gets a deep clone and a drop), its tick with sub-stepping by `max_step_seconds` and the 1,209,600 cap,
+  `wake_up` / `fall_asleep`, `administer_drug`, `arousal` / `stress`, codecs and Debug.
+
+Rows: `dt`-independence from 0.016 to 600 s (class T), day, night, stress and drug-course sessions, the 60 s
+sub-stepped tick. brain.rs's 24 tests and tests/integration.rs's brain tests, five more benchmark twins, and P5's
+BrainState half (10⁶ ticks with three drugs).
 
 Open: the `exp` cache. On the quiet figures, four twins are past 12×: `circuit_tick_4pop_5syn` 12.2×,
 `pharmacology_tick_3drugs` 14.4×, `spiking_network_100n_300syn_tick_0_5ms` 15.4× and
 `circuit_tick_32pop_64syn_inplace` 18.0×. The circuit's tick makes 32 correctly rounded `exp` calls, of which 31 share
 one argument; the spiking network's 40 LIF neurons share one argument a tick (~1.7 µs of their 40 calls).
 
-**P5**: the network half runs in the gates (M5b part 2); BrainState's half comes at M6.
+**P5**: the network half runs in the gates (M5b part 2); BrainState's half comes with BrainState.

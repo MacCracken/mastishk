@@ -81,6 +81,8 @@ include "src/circuit.cyr"
 include "src/spiking_data.cyr"
 include "src/spike_heap.cyr"
 include "src/spiking.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -3196,6 +3198,9 @@ fn _par_ci_run(n): i64 {
                 h = h + 1;
             }
             k = k + 3;
+        } elif (op == 7) {
+            r = _par_ci_arousal(&c, k + 1);
+            k = k + 11;
         } else {
             r = 0 - 1;
         }
@@ -3204,6 +3209,32 @@ fn _par_ci_run(n): i64 {
     msk_circuit_drop(&c);
     if (r == 2) { return 1; }
     return r;
+}
+
+# The circuit op stream's op 7 (gen.py's "arousal", M6 part 1), its words from input k: coupling's
+# apply_arousal_circuit_coupling n times on a default profile with the NE, glutamate and GABA levels given. 1, or 2
+# after a refusal (the row ends there).
+fn _par_ci_arousal(c: *MskCircuit, k): i64 {
+    var prof[392];
+    msk_neurotransmitter_profile_default(&prof);
+    store64(&prof + _MSK_NTP_NOREPINEPHRINE, _par_in(k));
+    store64(&prof + _MSK_NTP_GLUTAMATE, _par_in(k + 1));
+    store64(&prof + _MSK_NTP_GABA, _par_in(k + 2));
+    var pam: f64 = _par_in(k + 3);
+    var cg[32];
+    _par_load_words(&cg, k + 4, 4);
+    var dt: f64 = _par_in(k + 8);
+    var reps = _par_in(k + 9);
+    var j = 0;
+    while (j < reps) {
+        var t, v = msk_apply_arousal_circuit_coupling(&prof, c, &cg, pam, dt);
+        if (is_err_result(t) == 1) {
+            _par_got_err(v);
+            return 2;
+        }
+        j = j + 1;
+    }
+    return 1;
 }
 
 # The circuit rows.
@@ -3987,6 +4018,348 @@ fn _par_spiking_text(fp, fl): i64 {
     return 1;
 }
 
+# ── coupling (M6 part 1) ──
+
+# 1 when the row's function is `base`, 2 when it is `base::run` (repeated steps, the count last), else 0.
+fn _par_cp_is(fp, fl, base): i64 {
+    var bl = strlen(base);
+    if (fl == bl && memeq(fp, base, bl) == 1) { return 1; }
+    if (fl == bl + 5 && memeq(fp, base, bl) == 1 && memeq(fp + bl, "::run", 5) == 1) { return 2; }
+    return 0;
+}
+
+# The byte offset of the k-th transmitter sleep_neurotransmitter_targets sets (ACh, 5-HT, NE, histamine, orexin).
+fn _par_cp_target_off(k): i64 {
+    if (k == 0) { return _MSK_NTP_ACETYLCHOLINE; }
+    if (k == 1) { return _MSK_NTP_SEROTONIN; }
+    if (k == 2) { return _MSK_NTP_NOREPINEPHRINE; }
+    if (k == 3) { return _MSK_NTP_HISTAMINE; }
+    return _MSK_NTP_OREXIN;
+}
+
+# The repeat count of a row of `nin` inputs (`kind` 2: the last input; else 1).
+fn _par_cp_reps(kind, nin): i64 {
+    if (kind == 2) { return _par_in(nin); }
+    return 1;
+}
+
+# The coupling functions' rows (gen.py's coupling_rows): each builds the states it takes from their Defaults and the
+# fields the row gives, applies the function (`::run`: n times), and reports the fields it moves, or the refusal.
+# 0 for another row.
+fn _par_cp_apply(fp, fl): i64 {
+    var n = _par_in_n;
+    var prof[392];
+    msk_neurotransmitter_profile_default(&prof);
+    var pw = &prof;
+    var hpa: MskHpaState;
+    msk_hpa_state_default(&hpa);
+    var hw = &hpa;
+    var sl: MskSleepState;
+    msk_sleep_state_default(&sl);
+    var rp: MskRegionCouplingParams;
+    var cp: MskCouplingParams;
+    msk_coupling_params_default(&cp);
+    var cpw = &cp;
+    var x[40];
+    var y[40];
+    var z[40];
+    var j = 0;
+    var tk = _par_cp_is(fp, fl, "coupling::apply_sleep_neurotransmitter_coupling");
+    if (tk > 0 && n == 7 + tk) {
+        j = 0;
+        while (j < 5) {
+            store64(pw + _par_cp_target_off(j) + 8, _par_in(1 + j));
+            j = j + 1;
+        }
+        var r1: f64 = _par_in(6);
+        var d1: f64 = _par_in(7);
+        j = 0;
+        while (j < _par_cp_reps(tk, 8)) {
+            var t1, v1 = msk_apply_sleep_neurotransmitter_coupling(_par_in(0), &prof, r1, d1);
+            if (is_err_result(t1) == 1) {
+                _par_got_err(v1);
+                return 1;
+            }
+            j = j + 1;
+        }
+        j = 0;
+        while (j < 5) {
+            _par_got_f(load64(pw + _par_cp_target_off(j) + 8));
+            j = j + 1;
+        }
+        return 1;
+    }
+    tk = _par_cp_is(fp, fl, "coupling::apply_circadian_hpa_coupling");
+    if (tk > 0 && n == 3 + tk) {
+        var cs: MskCircadianState;
+        msk_circadian_state_default(&cs);
+        var cc: f64 = _par_in(0);
+        cs.cortisol_circadian = cc;
+        var b2: f64 = _par_in(1);
+        hpa.cortisol_baseline = b2;
+        var r2: f64 = _par_in(2);
+        var d2: f64 = _par_in(3);
+        j = 0;
+        while (j < _par_cp_reps(tk, 4)) {
+            var t2, v2 = msk_apply_circadian_hpa_coupling(&cs, &hpa, r2, d2);
+            if (is_err_result(t2) == 1) {
+                _par_got_err(v2);
+                return 1;
+            }
+            j = j + 1;
+        }
+        _par_got_f(load64(hw + 24));
+        return 1;
+    }
+    tk = _par_cp_is(fp, fl, "coupling::apply_dmn_hpa_coupling");
+    if (tk > 0 && n == 13 + tk) {
+        var dm: MskDmnState;
+        msk_dmn_state_default(&dm);
+        var rum: f64 = _par_in(0);
+        dm.rumination = rum;
+        _par_load_words(hw, 1, 7);
+        _par_load_words(cpw + 16, 8, 5);
+        var d3: f64 = _par_in(13);
+        j = 0;
+        while (j < _par_cp_reps(tk, 14)) {
+            var t3, v3 = msk_apply_dmn_hpa_coupling(&dm, &hpa, &cp, d3);
+            if (is_err_result(t3) == 1) {
+                _par_got_err(v3);
+                return 1;
+            }
+            j = j + 1;
+        }
+        _par_got_words(hw, 7);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::compute_circuit_gain") == 1 && n == 8) {
+        _par_load_words(&x, 4, 4);
+        var g4: f64 = msk_compute_circuit_gain(_par_in(0), _par_in(1), _par_in(2), _par_in(3), &x);
+        _par_got_f(g4);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::composite_arousal") == 1 && n == 8) {
+        store64(pw + _MSK_NTP_NOREPINEPHRINE, _par_in(0));
+        store64(pw + _MSK_NTP_GLUTAMATE, _par_in(1));
+        store64(pw + _MSK_NTP_GABA, _par_in(2));
+        var cs5: MskCircadianState;
+        msk_circadian_state_default(&cs5);
+        var mel: f64 = _par_in(3);
+        cs5.melatonin = mel;
+        var tmp: f64 = _par_in(4);
+        cs5.temperature_deviation = tmp;
+        sl.stage = _par_in(5);
+        var ad: f64 = _par_in(6);
+        sl.adenosine = ad;
+        var db: f64 = _par_in(7);
+        sl.sleep_debt = db;
+        var a5: f64 = msk_composite_arousal(&prof, &cs5, &sl);
+        _par_got_f(a5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::composite_stress") == 1 && n == 3) {
+        var co: f64 = _par_in(0);
+        hpa.cortisol = co;
+        var dm6: MskDmnState;
+        msk_dmn_state_default(&dm6);
+        var ru6: f64 = _par_in(1);
+        dm6.rumination = ru6;
+        var db6: f64 = _par_in(2);
+        sl.sleep_debt = db6;
+        var s6: f64 = msk_composite_stress(&hpa, &dm6, &sl);
+        _par_got_f(s6);
+        return 1;
+    }
+    var mat = _par_cp_is(fp, fl, "coupling::apply_nt_pfc_coupling_with_maturation");
+    var plain = _par_eq(fp, fl, "coupling::apply_nt_pfc_coupling");
+    if ((mat > 0 && n == 15 + mat) || (plain == 1 && n == 15)) {
+        store64(pw + _MSK_NTP_DOPAMINE, _par_in(0));
+        store64(pw + _MSK_NTP_SEROTONIN, _par_in(1));
+        _par_load_words(&x, 2, 5);
+        var co7: f64 = _par_in(7);
+        hpa.cortisol = co7;
+        var db7: f64 = _par_in(8);
+        sl.sleep_debt = db7;
+        _par_load_words(&y, 9, 5);
+        var m7: f64 = 1.0;
+        var d7: f64 = _par_in(14);
+        var reps7 = 1;
+        if (mat > 0) {
+            m7 = _par_in(14);
+            d7 = _par_in(15);
+            reps7 = _par_cp_reps(mat, 16);
+        }
+        j = 0;
+        while (j < reps7) {
+            var t7 = 0;
+            var v7 = 0;
+            if (mat > 0) {
+                t7, v7 = msk_apply_nt_pfc_coupling_with_maturation(&prof, &x, &hpa, &sl, &y, m7, d7);
+            } else {
+                t7, v7 = msk_apply_nt_pfc_coupling(&prof, &x, &hpa, &sl, &y, d7);
+            }
+            if (is_err_result(t7) == 1) {
+                _par_got_err(v7);
+                return 1;
+            }
+            j = j + 1;
+        }
+        _par_got_words(&x, 5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::apply_nt_amygdala_coupling") == 1 && n == 21) {
+        store64(pw + _MSK_NTP_NOREPINEPHRINE, _par_in(0));
+        store64(pw + _MSK_NTP_SEROTONIN, _par_in(1));
+        store64(pw + _MSK_NTP_GABA, _par_in(2));
+        _par_load_words(&x, 3, 5);
+        _par_load_words(&y, 8, 5);
+        _par_load_words(&rp, 13, 7);
+        var d8: f64 = _par_in(20);
+        var t8, v8 = msk_apply_nt_amygdala_coupling(&prof, &x, &y, &rp, d8);
+        _par_got_result_words(t8, v8, &x, 5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::apply_nt_hippocampus_coupling") == 1 && n == 21) {
+        store64(pw + _MSK_NTP_ACETYLCHOLINE, _par_in(0));
+        store64(pw + _MSK_NTP_BDNF, _par_in(1));
+        _par_load_words(&x, 2, 5);
+        _par_load_words(&y, 7, 5);
+        sl.stage = _par_in(12);
+        _par_load_words(&rp, 13, 7);
+        var d9: f64 = _par_in(20);
+        var t9, v9 = msk_apply_nt_hippocampus_coupling(&prof, &x, &y, &sl, &rp, d9);
+        _par_got_result_words(t9, v9, &x, 5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::apply_amygdala_hpa_coupling") == 1 && n == 14) {
+        _par_load_words(&x, 0, 5);
+        _par_load_words(hw, 5, 7);
+        var g10: f64 = _par_in(12);
+        var d10: f64 = _par_in(13);
+        var t10, v10 = msk_apply_amygdala_hpa_coupling(&x, &hpa, g10, d10);
+        _par_got_result_words(t10, v10, hw, 7);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::apply_nt_basal_ganglia_coupling") == 1 && n == 25) {
+        store64(pw + _MSK_NTP_DOPAMINE, _par_in(0));
+        store64(pw + _MSK_NTP_PHASIC, _par_in(1));
+        _par_load_words(&x, 2, 5);
+        _par_load_words(&y, 7, 5);
+        _par_load_words(&z, 12, 5);
+        _par_load_words(&rp, 17, 7);
+        var d11: f64 = _par_in(24);
+        var t11, v11 = msk_apply_nt_basal_ganglia_coupling(&prof, &x, &y, &z, &rp, d11);
+        _par_got_result_words(t11, v11, &x, 5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::apply_nt_cerebellum_coupling") == 1 && n == 9) {
+        store64(pw + _MSK_NTP_BDNF, _par_in(0));
+        store64(pw + _MSK_NTP_NOREPINEPHRINE, _par_in(1));
+        _par_load_words(&x, 2, 5);
+        var db12: f64 = _par_in(7);
+        sl.sleep_debt = db12;
+        var d12: f64 = _par_in(8);
+        var t12, v12 = msk_apply_nt_cerebellum_coupling(&prof, &x, &sl, d12);
+        _par_got_result_words(t12, v12, &x, 5);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "coupling::apply_arousal_circuit_coupling") == 1) { return _par_ci_run(n); }
+    return 0;
+}
+
+# CircuitGainParams (`kind` 1, 4 words), RegionCouplingParams (2, 7) or CouplingParams (3, 19) by its function-name
+# prefix, or 0; *nw gets the word count.
+fn _par_cp_type(fp, fl, mp, nw): i64 {
+    var k = 1;
+    while (k <= 3) {
+        var pre = "coupling::CircuitGainParams::";
+        var words = 4;
+        if (k == 2) {
+            pre = "coupling::RegionCouplingParams::";
+            words = 7;
+        }
+        if (k == 3) {
+            pre = "coupling::CouplingParams::";
+            words = 19;
+        }
+        var pl = strlen(pre);
+        if (fl > pl && memeq(fp, pre, pl) == 1) {
+            store64(mp, fp + pl);
+            store64(nw, words);
+            return k;
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+# The coupling rows: the parameter structs' Defaults, JSON, Debug and documents, the stage targets, and the
+# functions (_par_cp_apply).
+fn _par_coupling(fp, fl): i64 {
+    var n = _par_in_n;
+    var w[160];
+    if (_par_eq(fp, fl, "coupling::sleep_neurotransmitter_targets") == 1 && n == 1) {
+        msk_sleep_neurotransmitter_targets(_par_in(0), &w);
+        _par_got_words(&w, 5);
+        return 1;
+    }
+    var mpw[8];
+    var nww[8];
+    var ty = _par_cp_type(fp, fl, &mpw, &nww);
+    if (ty == 0) { return _par_cp_apply(fp, fl); }
+    var mp = load64(&mpw);
+    var ml = fl - (mp - fp);
+    var nw = load64(&nww);
+    if (_par_eq(mp, ml, "default") == 1 && n == 0) {
+        if (ty == 1) { msk_circuit_gain_params_default(&w); }
+        if (ty == 2) { msk_region_coupling_params_default(&w); }
+        if (ty == 3) { msk_coupling_params_default(&w); }
+        _par_got_words(&w, nw);
+        return 1;
+    }
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    var a = default_alloc();
+    var dbg = _par_eq(mp, ml, "debug");
+    if ((dbg == 1 || _par_eq(mp, ml, "to_json") == 1) && n == nw) {
+        _par_load_words(&w, 0, nw);
+        var alt = 0;
+        var e = 0;
+        while (alt < 1 + dbg) {
+            store64(sb + 8, 0);
+            var t = 0;
+            var v = 0;
+            if (ty == 1 && dbg == 0) { t, v = msk_circuit_gain_params_to_json(sb, &w); }
+            if (ty == 1 && dbg == 1) { t, v = msk_circuit_gain_params_debug(a, sb, alt, &w); }
+            if (ty == 2 && dbg == 0) { t, v = msk_region_coupling_params_to_json(sb, &w); }
+            if (ty == 2 && dbg == 1) { t, v = msk_region_coupling_params_debug(a, sb, alt, &w); }
+            if (ty == 3 && dbg == 0) { t, v = msk_coupling_params_to_json(sb, &w); }
+            if (ty == 3 && dbg == 1) { t, v = msk_coupling_params_debug(a, sb, alt, &w); }
+            e = e | is_err_result(t);
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        if (e != 0) { return 0 - 1; }
+        return 1;
+    }
+    if (_par_eq(mp, ml, "from_json") == 1 && n == 1) {
+        if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+        reset_via(_par_jarena);
+        var lw[8];
+        var dp = _par_in_bytes(0, &lw);
+        if (dp == 0) { return 0 - 1; }
+        var ja = _par_jarena;
+        var t2 = 0;
+        var v2 = 0;
+        if (ty == 1) { t2, v2 = msk_circuit_gain_params_from_json_a(ja, dp, load64(&lw), &w); }
+        if (ty == 2) { t2, v2 = msk_region_coupling_params_from_json_a(ja, dp, load64(&lw), &w); }
+        if (ty == 3) { t2, v2 = msk_coupling_params_from_json_a(ja, dp, load64(&lw), &w); }
+        _par_got_result_words(t2, v2, &w, nw);
+        return 1;
+    }
+    return 0;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -4014,6 +4387,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "eeg") == 1) { return _par_eeg(fp, fl); }
     if (_par_eq(mp, ml, "circuit") == 1) { return _par_circuit(fp, fl); }
     if (_par_eq(mp, ml, "spiking") == 1) { return _par_spiking(fp, fl); }
+    if (_par_eq(mp, ml, "coupling") == 1) { return _par_coupling(fp, fl); }
     return 0;
 }
 

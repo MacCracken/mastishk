@@ -19,6 +19,7 @@ std method the library calls, over mastishk's ranges: classes A, B and C).
 """
 import functools
 import hashlib
+import itertools
 import json
 import math
 import pathlib
@@ -5846,13 +5847,15 @@ def ci_state_toks(pops, syns, named=False):
     return toks
 
 
-CI_OPS = {"pop": 1, "syn": 2, "tick": 3, "gain": 4, "hebb": 5, "raw": 6}
+CI_OPS = {"pop": 1, "syn": 2, "tick": 3, "gain": 4, "hebb": 5, "raw": 6, "arousal": 7}
 
 
 def ci_run(ops):
     """A circuit built and run from empty: ("pop", name, resting, tau, exc) add_population; ("syn", from, to, w)
     add_synapse; ("tick", dt, n); ("gain", g, dt, n) tick_with_gain; ("hebb", lr, n) apply_hebbian; ("raw", from, to,
-    w) a synapse pushed by hand (Rust's public `synapses` field). Returns (input tokens, output tokens): each add's
+    w) a synapse pushed by hand (Rust's public `synapses` field); ("arousal", ne, glu, gaba, pam, k_ne, k_glu,
+    k_interact, k_gaba, dt, n) coupling's apply_arousal_circuit_coupling n times (M6 part 1). Returns (input tokens,
+    output tokens): each add's
     result (the population's index; 0 or E:InvalidCircuit for a synapse), then the populations (without names) and
     synapses; the first refused tick ends the row."""
     ins, outs = [], []
@@ -5875,6 +5878,15 @@ def ci_run(ops):
             ins += [f(op[1]), i(op[2])]
             for _ in range(op[2]):
                 syns = ci_hebbian(pops, syns, op[1])
+        elif op[0] == "arousal":
+            ne, glu, gaba, pam, dt, n = op[1], op[2], op[3], op[4], op[9], op[10]
+            ins += [f(x) for x in op[1:10]] + [i(n)]
+            gain = cp_gain(ne, glu, gaba, pam, op[5:9])
+            for _ in range(n):
+                err = validate_dt(dt)
+                if err:
+                    return ins, outs + [g.err(err)]
+                pops = ci_propagate(pops, syns, gain, dt)
         else:
             gain, dt, n = (1.0, op[1], op[2]) if op[0] == "tick" else (op[1], op[2], op[3])
             ins += ([] if op[0] == "tick" else [f(gain)]) + [f(dt), i(n)]
@@ -7295,12 +7307,634 @@ def spiking_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── coupling (M6 part 1) ──
+#
+# coupling.rs read as text: three parameter structs (CircuitGainParams and RegionCouplingParams plain; CouplingParams
+# nesting both, its `max_step_seconds` defaulted by a function), the sleep stage's transmitter targets, and the
+# coupling functions, each transcribed in the source's operation order (`exp` by MPFR; `powi(2)` as `x * x`, plan
+# §2.7). Each function reads only a few fields of the states it takes, so a row carries just those.
+
+CG_FIELDS = ["k_ne", "k_glu", "k_interact", "k_gaba"]
+RP_FIELDS = ["ne_amygdala_gain", "serotonin_amygdala_dampen", "pfc_amygdala_inhibit", "amygdala_hpa_gain",
+             "ach_hippocampus_encoding", "bdnf_neurogenesis", "dopamine_bg_gain"]
+CP_SCALARS = ["sleep_nt_smoothing", "circadian_hpa_smoothing", "dmn_hpa_threshold", "dmn_hpa_gain",
+              "dmn_hpa_feedback_reduction", "dmn_hpa_feedback_default", "dmn_hpa_feedback_floor"]
+CP_FIELDS = CP_SCALARS + ["circuit_gain", "region", "max_step_seconds"]
+CP_TARGETS = ["acetylcholine", "serotonin", "norepinephrine", "histamine", "orexin"]
+PLAIN.update({"CircuitGainParams": ("coupling", CG_FIELDS), "RegionCouplingParams": ("coupling", RP_FIELDS)})
+
+# Each function's statements as the model transcribes them, flattened; cp_check finds every one in the source.
+CP_TEXTS = [
+    "let alpha = 1.0 - (-smoothing_rate * dt).exp();",
+    "profile.acetylcholine.baseline += (ach_target - profile.acetylcholine.baseline) * alpha;",
+    "profile.orexin.baseline += (ox_target - profile.orexin.baseline) * alpha;",
+    "hpa.cortisol_baseline += (circadian.cortisol_circadian - hpa.cortisol_baseline) * alpha;",
+    "if dmn.rumination > params.dmn_hpa_threshold {", "hpa.stress(dmn.rumination * params.dmn_hpa_gain * dt);",
+    "hpa.feedback_gain = (hpa.feedback_gain - params.dmn_hpa_feedback_reduction * dmn.rumination * dt) "
+    ".max(params.dmn_hpa_feedback_floor);",
+    "let restore_alpha = 1.0 - (-0.05 * dt).exp();",
+    "hpa.feedback_gain += (params.dmn_hpa_feedback_default - hpa.feedback_gain) * restore_alpha;",
+    "(1.0 + params.k_ne * ne + params.k_glu * glutamate + params.k_interact * ne * glutamate - params.k_gaba * gaba "
+    "* gaba_pam) .clamp(0.2, 3.0)",
+    "circuit.tick_with_gain(gain, dt)",
+    "if sleep.stage == SleepStage::Rem { 0.15 } else { 0.05 }",
+    "(profile.arousal() * 0.4 + circadian.alertness() * 0.4 + (1.0 - sleep.sleep_pressure()) * 0.2) .clamp(0.0, 1.0)",
+    "(hpa.cortisol * 0.5 + dmn.rumination * 0.3 + (sleep.sleep_debt / 12.0).min(1.0) * 0.2) .clamp(0.0, 1.0)",
+    "apply_nt_pfc_coupling_with_maturation(profile, pfc, hpa, sleep, amygdala, 1.0, dt)",
+    "let alpha = 1.0 - (-0.1 * dt).exp();",
+    "let da_effect = 1.0 - 4.0 * (profile.dopamine.level - 0.5).powi(2);",
+    "let wm_target = 0.7 * da_effect.clamp(0.0, 1.0) * maturation.clamp(0.0, 1.0);",
+    "pfc.working_memory_capacity += (wm_target - pfc.working_memory_capacity) * alpha; "
+    "pfc.working_memory_capacity = pfc.working_memory_capacity.clamp(0.3, 1.0);",
+    "let serotonin_boost = (profile.serotonin.level - 0.5) * 0.2; "
+    "pfc.executive_control = (pfc.executive_control + serotonin_boost * alpha).clamp(0.0, 1.0);",
+    "let cortisol_impairment = (hpa.cortisol - 0.3).max(0.0) * 0.15; "
+    "pfc.fatigue = (pfc.fatigue + cortisol_impairment * alpha).clamp(0.0, 1.0);",
+    "let debt_penalty = (sleep.sleep_debt / 24.0).min(1.0) * 0.1; "
+    "pfc.fatigue = (pfc.fatigue + debt_penalty * alpha).clamp(0.0, 1.0);",
+    "let amygdala_impairment = (amygdala.activation - 0.3).max(0.0) * 0.2; "
+    "pfc.executive_control = (pfc.executive_control - amygdala_impairment * alpha).clamp(0.0, 1.0);",
+    "let threat_wm_penalty = amygdala.threat_response() * 0.15; pfc.working_memory_capacity = "
+    "(pfc.working_memory_capacity - threat_wm_penalty * alpha).clamp(0.3, 1.0);",
+    "let alpha = 1.0 - (-0.15 * dt).exp();",
+    "let ne_boost = profile.norepinephrine.level * params.ne_amygdala_gain; "
+    "amygdala.activation = (amygdala.activation + ne_boost * alpha).min(1.0);",
+    "let serotonin_dampen = profile.serotonin.level * params.serotonin_amygdala_dampen; "
+    "amygdala.activation = (amygdala.activation - serotonin_dampen * alpha).max(0.0);",
+    "let gaba_dampen = profile.gaba.level * 0.15; "
+    "amygdala.activation = (amygdala.activation - gaba_dampen * alpha).max(0.0);",
+    "let pfc_inhibit = pfc.impulse_control() * params.pfc_amygdala_inhibit; "
+    "amygdala.activation = (amygdala.activation - pfc_inhibit * alpha).max(0.0);",
+    "let ach_boost = profile.acetylcholine.level * params.ach_hippocampus_encoding; "
+    "hippocampus.encoding_strength = (hippocampus.encoding_strength + ach_boost * alpha).min(1.0);",
+    "let bdnf_target = profile.bdnf.level; hippocampus.neurogenesis += (bdnf_target - hippocampus.neurogenesis) * "
+    "(1.0 - (-params.bdnf_neurogenesis * dt).exp());",
+    "let salience_boost = amygdala.emotional_salience() * 0.15; hippocampus.encoding_strength = "
+    "(hippocampus.encoding_strength + salience_boost * alpha).min(1.0);",
+    "let sleep_boost = sleep.consolidation_rate() * 0.3; hippocampus.consolidation_rate = "
+    "(hippocampus.consolidation_rate + sleep_boost * alpha).min(1.0);",
+    "let threat = amygdala.threat_response(); if threat > 0.05 { hpa.stress(threat * gain * dt);",
+    "let tonic_da = profile.dopamine.level; let go_boost = tonic_da * params.dopamine_bg_gain; "
+    "bg.go_signal = (bg.go_signal + go_boost * alpha).min(1.0); "
+    "let nogo_boost = (1.0 - tonic_da) * params.dopamine_bg_gain * 0.5; "
+    "bg.nogo_signal = (bg.nogo_signal + nogo_boost * alpha).min(1.0);",
+    "if profile.dopamine_phasic > 0.0 { bg.habit_strength = "
+    "(bg.habit_strength + profile.dopamine_phasic * 0.01 * dt).min(1.0); }",
+    "let goal_bias = pfc.goal_maintenance * 0.1; bg.go_signal = (bg.go_signal + goal_bias * alpha).min(1.0);",
+    "let context_mod = hippocampus.context_quality() * 0.1; "
+    "bg.reward_prediction = (bg.reward_prediction + context_mod * alpha).min(1.0);",
+    "let bdnf_target = profile.bdnf.level; "
+    "cerebellum.adaptation_rate += (bdnf_target - cerebellum.adaptation_rate) * alpha;",
+    "cerebellum.motor_precision = (cerebellum.motor_precision - debt_penalty * alpha).max(0.0);",
+    "let ne_mod = profile.norepinephrine.level * 0.1; "
+    "cerebellum.adaptation_rate = (cerebellum.adaptation_rate + ne_mod * alpha).min(1.0);",
+]
+
+
+def cp_src():
+    return rs.module_src("coupling")
+
+
+@functools.lru_cache(maxsize=None)
+def cp_check():
+    """The three structs' fields (all f32, the two nested) and serde attributes (only max_step_seconds's default
+    function), and every statement the model transcribes, in the source."""
+    src = cp_src()
+    want = {"CircuitGainParams": (CG_FIELDS, [""] * 4), "RegionCouplingParams": (RP_FIELDS, [""] * 7),
+            "CouplingParams": (CP_FIELDS, [""] * 9 + ['default = "default_max_step_seconds",'])}
+    for ty, (names, attrs) in want.items():
+        cont, got = struct_serde("coupling", ty)
+        body = rs.block(src, rf"pub struct {ty}\b[^{{;]*\{{")
+        types = re.findall(r"^\s*pub \w+: (\w+),", body, re.M)
+        want_types = ["f32"] * len(names) if ty != "CouplingParams" else \
+            ["f32"] * 7 + ["CircuitGainParams", "RegionCouplingParams", "f32"]
+        if rs.struct_names(src, ty) != names or cont or [a for _, a in got] != attrs or types != want_types:
+            raise SystemExit(f"gen: coupling.rs's {ty} changed: {got} {types}")
+    flat = " ".join(src[: src.find("#[cfg(test)]")].split())
+    for text in CP_TEXTS:
+        if text not in flat:
+            raise SystemExit(f"gen: coupling.rs changed: {text}")
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def cp_default():
+    """CouplingParams::default(): the seven scalars, the two nested Defaults (CircuitGainParams's, then
+    RegionCouplingParams's), max_step_seconds through default_max_step_seconds()'s body: 19 values."""
+    cp_check()
+    src = cp_src()
+    out, nested = [], {}
+    for name, text in rs.default_fields(src, "CouplingParams", CP_FIELDS):
+        if name == "circuit_gain":
+            if text != "CircuitGainParams::default()":
+                raise SystemExit(f"gen: CouplingParams::default's circuit_gain is {text}")
+            nested[name] = list(plain_default("CircuitGainParams"))
+            continue
+        if name == "region":
+            if text != "RegionCouplingParams::default()":
+                raise SystemExit(f"gen: CouplingParams::default's region is {text}")
+            nested[name] = list(plain_default("RegionCouplingParams"))
+            continue
+        m = re.fullmatch(r"(\w+)\(\)", text)
+        if m:
+            if m.group(1) != "default_max_step_seconds":
+                raise SystemExit(f"gen: CouplingParams::default's {name} is {text}")
+            text = " ".join(rs.fn_body(src, m.group(1))[1:-1].split())
+        out.append(float(rs.eval_const(text, {})))
+    return tuple(out[:7] + nested["circuit_gain"] + nested["region"] + out[7:])
+
+
+@functools.lru_cache(maxsize=None)
+def cp_targets():
+    """sleep_neurotransmitter_targets's arms: each stage's five targets, in stage order (an `|` arm serves both)."""
+    cp_check()
+    body = " ".join(rs.fn_body(cp_src(), "sleep_neurotransmitter_targets").split())
+    arms = {}
+    for pats, tup in re.findall(r"((?:SleepStage::\w+ \| )*SleepStage::\w+) => \(([^)]*)\)", body):
+        vals = tuple(float(rs.eval_const(t.strip(), {})) for t in tup.split(","))
+        for st in re.findall(r"SleepStage::(\w+)", pats):
+            arms[st] = vals
+    if sorted(arms) != sorted(sl_stages()) or any(len(v) != 5 for v in arms.values()):
+        raise SystemExit(f"gen: sleep_neurotransmitter_targets's arms changed: {arms}")
+    return [arms[n] for n in sl_stages()]
+
+
+def cp_stage_targets(stage):
+    """The targets of `stage`, or five 0.0 for an integer that is no SleepStage (the `_` arm, ADR 002 row 9)."""
+    return cp_targets()[stage] if 0 <= stage < 5 else (0.0,) * 5
+
+
+def cp_alpha(x):
+    return 1.0 - hpa_exp(x)
+
+
+def region_reading(ty, name):
+    for nm, fn, _ in STATE_OPS[ty][2]:
+        if nm == name:
+            return fn
+    raise SystemExit(f"gen: no reading {ty}::{name}")
+
+
+def cp_sleep_nt(stage, base, rate, dt):
+    """apply_sleep_neurotransmitter_coupling on the five baselines (ACh, 5-HT, NE, HA, OX)."""
+    err = validate_dt(dt)
+    if err:
+        return err
+    alpha = cp_alpha(-rate * dt)
+    return [b + (t - b) * alpha for b, t in zip(base, cp_stage_targets(stage))]
+
+
+def cp_circadian_hpa(cort_circ, base, rate, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    return base + (cort_circ - base) * cp_alpha(-rate * dt)
+
+
+def cp_dmn_hpa(rum, hpa, prm, dt):
+    """apply_dmn_hpa_coupling on HpaState's seven fields; prm the five DMN scalars (threshold, gain, reduction,
+    default, floor)."""
+    err = validate_dt(dt)
+    if err:
+        return err
+    thr, gain, red, dflt, floor = prm
+    hpa = list(hpa)
+    if rum > thr:
+        hpa, _ = hs_stress(hpa, rum * gain * dt)
+        hpa[5] = rmax(hpa[5] - red * rum * dt, floor)
+    else:
+        ra = cp_alpha(-0.05 * dt)
+        hpa[5] = hpa[5] + (dflt - hpa[5]) * ra
+    return hpa
+
+
+def cp_gain(ne, glu, gaba, pam, k):
+    return rclamp(1.0 + k[0] * ne + k[1] * glu + k[2] * ne * glu - k[3] * gaba * pam, 0.2, 3.0)
+
+
+def cp_arousal(ne, glu, gaba, mel, temp, stage, aden, debt):
+    if stage != SL_WAKE:
+        return 0.15 if stage == SL_REM else 0.05
+    return rclamp(nt_arousal(ne, glu, gaba) * 0.4 + cs_alertness(mel, temp) * 0.4
+                  + (1.0 - sl_pressure(aden, debt)) * 0.2, 0.0, 1.0)
+
+
+def cp_stress(cort, rum, debt):
+    return rclamp(cort * 0.5 + rum * 0.3 + rmin(debt / 12.0, 1.0) * 0.2, 0.0, 1.0)
+
+
+def cp_pfc(da, ser, pfc, cort, debt, amy, mat, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    ec, wl, wc, gm, fa = pfc
+    alpha = cp_alpha(-0.1 * dt)
+    d = da - 0.5
+    da_effect = 1.0 - 4.0 * (d * d)
+    wm_target = 0.7 * rclamp(da_effect, 0.0, 1.0) * rclamp(mat, 0.0, 1.0)
+    wc = wc + (wm_target - wc) * alpha
+    wc = rclamp(wc, 0.3, 1.0)
+    ec = rclamp(ec + (ser - 0.5) * 0.2 * alpha, 0.0, 1.0)
+    fa = rclamp(fa + rmax(cort - 0.3, 0.0) * 0.15 * alpha, 0.0, 1.0)
+    fa = rclamp(fa + rmin(debt / 24.0, 1.0) * 0.1 * alpha, 0.0, 1.0)
+    ec = rclamp(ec - rmax(amy[0] - 0.3, 0.0) * 0.2 * alpha, 0.0, 1.0)
+    wc = rclamp(wc - region_reading("AmygdalaState", "threat_response")(amy) * 0.15 * alpha, 0.3, 1.0)
+    return [ec, wl, wc, gm, fa]
+
+
+def cp_amygdala(ne, ser, gaba, amy, pfc, rp, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    amy = list(amy)
+    alpha = cp_alpha(-0.15 * dt)
+    amy[0] = rmin(amy[0] + ne * rp[0] * alpha, 1.0)
+    amy[0] = rmax(amy[0] - ser * rp[1] * alpha, 0.0)
+    amy[0] = rmax(amy[0] - gaba * 0.15 * alpha, 0.0)
+    amy[0] = rmax(amy[0] - region_reading("PfcState", "impulse_control")(pfc) * rp[2] * alpha, 0.0)
+    return amy
+
+
+def cp_hippocampus(ach, bdnf, hip, amy, stage, rp, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    hip = list(hip)
+    alpha = cp_alpha(-0.1 * dt)
+    hip[0] = rmin(hip[0] + ach * rp[4] * alpha, 1.0)
+    hip[4] = hip[4] + (bdnf - hip[4]) * cp_alpha(-rp[5] * dt)
+    hip[0] = rmin(hip[0] + region_reading("AmygdalaState", "emotional_salience")(amy) * 0.15 * alpha, 1.0)
+    rate = sl_rate("consolidation_rate")[stage] if 0 <= stage < 5 else 0.0
+    hip[1] = rmin(hip[1] + rate * 0.3 * alpha, 1.0)
+    return hip
+
+
+def cp_amygdala_hpa(amy, hpa, gain, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    threat = region_reading("AmygdalaState", "threat_response")(amy)
+    if threat > 0.05:
+        hpa, _ = hs_stress(hpa, threat * gain * dt)
+    return list(hpa)
+
+
+def cp_bg(da, phasic, bg, pfc, hip, rp, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    bg = list(bg)
+    alpha = cp_alpha(-0.1 * dt)
+    bg[0] = rmin(bg[0] + da * rp[6] * alpha, 1.0)
+    bg[1] = rmin(bg[1] + (1.0 - da) * rp[6] * 0.5 * alpha, 1.0)
+    if phasic > 0.0:
+        bg[4] = rmin(bg[4] + phasic * 0.01 * dt, 1.0)
+    bg[0] = rmin(bg[0] + pfc[3] * 0.1 * alpha, 1.0)
+    bg[2] = rmin(bg[2] + region_reading("HippocampusState", "context_quality")(hip) * 0.1 * alpha, 1.0)
+    return bg
+
+
+def cp_cerebellum(bdnf, ne, cb, debt, dt):
+    err = validate_dt(dt)
+    if err:
+        return err
+    cb = list(cb)
+    alpha = cp_alpha(-0.1 * dt)
+    cb[3] = cb[3] + (bdnf - cb[3]) * alpha
+    cb[0] = rmax(cb[0] - rmin(debt / 24.0, 1.0) * 0.1 * alpha, 0.0)
+    cb[3] = rmin(cb[3] + ne * 0.1 * alpha, 1.0)
+    return cb
+
+
+def cp_json(c):
+    """serde_json's text of CouplingParams (19 values: the scalars, the two nested structs, max_step_seconds)."""
+    sc = ",".join(f'"{n}":{rs.json_f64(x)}' for n, x in zip(CP_SCALARS, c[:7]))
+    return ("{" + sc + ',"circuit_gain":' + plain_json("CircuitGainParams", c[7:11]) + ',"region":'
+            + plain_json("RegionCouplingParams", c[11:18]) + f',"max_step_seconds":{rs.json_f64(c[18])}' + "}")
+
+
+def cp_value(c):
+    return ("struct", "CouplingParams", [(n, ("f64", x)) for n, x in zip(CP_SCALARS, c[:7])]
+            + [("circuit_gain", plain_value("CircuitGainParams", c[7:11])),
+               ("region", plain_value("RegionCouplingParams", c[11:18])), ("max_step_seconds", ("f64", c[18]))])
+
+
+def serde_cp(v):
+    """serde's derive on CouplingParams: the scalars and both nested structs required, max_step_seconds defaulted
+    to default_max_step_seconds() (1.0); by name, or a sequence of 9 or 10 entries."""
+    nested = lambda ty: (lambda x: serde_plain(ty, _req(x)))  # noqa: E731
+    specs = [(n, lambda x: serde_f64(_req(x)), MISSING) for n in CP_SCALARS]
+    specs += [("circuit_gain", nested("CircuitGainParams"), MISSING),
+              ("region", nested("RegionCouplingParams"), MISSING),
+              ("max_step_seconds", lambda x: serde_f64(_req(x)), cp_default()[18])]
+    got = serde_defaulted(v, specs, "CouplingParams")
+    return got[:7] + list(got[7]) + list(got[8]) + [got[9]]
+
+
+def cp_docs(params):
+    """CouplingParams documents: 2.0's own, a 1.x save without max_step_seconds (from before 1.2), each scalar and
+    nested struct missing, sequences of 9 to 11 entries, nested sequence forms, and refusals."""
+    docs = [cp_json(c).encode() for c in params]
+    obj = json.loads(cp_json(params[0]))
+    for k in CP_FIELDS:
+        docs.append(json.dumps({a: b for a, b in obj.items() if a != k}, separators=(",", ":")).encode())
+    seq = [obj[k] for k in CP_FIELDS]
+    for n in (9, 10, 11):
+        docs.append(json.dumps((seq + [0.5])[:n], separators=(",", ":")).encode())
+    nested_seq = dict(obj, circuit_gain=list(obj["circuit_gain"].values()), region=list(obj["region"].values()))
+    docs.append(json.dumps(nested_seq, separators=(",", ":")).encode())
+    full = cp_json(params[0])
+    first = f'"sleep_nt_smoothing":{rs.json_f64(params[0][0])}'
+    for new in ('"sleep_nt_smoothing":null', first + "," + first, first + ',"extra":[{"y":1}]',
+                '"sleep_nt_smoothing":0.2,"max_step_seconds":null', '"sleep_nt_smoothing":2'):
+        docs.append(full.replace(first, new, 1).encode())
+    docs.append(full.replace('"circuit_gain":{', '"circuit_gain":{"k_ne":1.0,', 1).encode())
+    docs.append(full.replace('"region":{', '"region":[0.1],"x":{', 1).encode())
+    docs += [b"{}", b"[]", b"null"]
+    return docs
+
+
+def cp_grid(rng, lists, cap):
+    """The product of `lists` in order, or, past `cap` combinations, its first combination and the ones at `cap` - 1
+    distinct indices drawn by `rng`, in product order: every factor's edge values still appear, in fewer pairings."""
+    full = list(itertools.product(*lists))
+    if len(full) <= cap:
+        return full
+    picked = {0}
+    while len(picked) < cap:
+        picked.add(rng.int(0, len(full) - 1))
+    return [full[k] for k in sorted(picked)]
+
+
+def cp_tests_check():
+    """coupling.rs's 20 tests' assertions, on the model at f64."""
+    eps = 2.0 ** -23
+    nd = nt_defaults()
+    lv = {k: nd[k][0] for k in ("norepinephrine", "glutamate", "gaba")}
+    t = cp_stage_targets(SL_WAKE)
+    ok = [abs(t[0] - 0.4) < eps and abs(t[1] - 0.8) < eps and abs(t[2] - 0.8) < eps and t[3] > 0.5 and t[4] > 0.5]
+    t = cp_stage_targets(SL_REM)
+    ok.append(t[0] > 0.8 and all(x < 0.1 for x in t[1:]))
+    t = cp_stage_targets(SL_NREM3)
+    ok.append(t[0] < 0.2 and t[1] < 0.3 and t[2] < 0.2 and t[3] < 0.1 and t[4] < 0.1)
+    b = [nd[k][0] for k in CP_TARGETS]
+    for _ in range(100):
+        b = cp_sleep_nt(SL_REM, b, 0.2, 1.0)
+    ok.append(abs(b[0] - 0.9) < 0.05 and abs(b[1] - 0.05) < 0.05 and abs(b[2] - 0.05) < 0.05)
+    ok.append(isinstance(cp_sleep_nt(SL_WAKE, b, 0.2, -1.0), str))
+    hs0 = list(hpa_state_default()[:7])
+    for ph, n in [(8.0, 50), (0.0, 100)]:
+        cc = cs_tick(cs_with(phase_hours=ph), 0.0)[CS_FIELDS.index("cortisol_circadian")]
+        base = hs0[3]
+        for _ in range(n):
+            base = cp_circadian_hpa(cc, base, 0.1, 1.0)
+        ok.append(abs(base - cc) < abs(hs0[3] - cc) if ph == 8.0 else abs(base - cc) < 0.05)
+    prm = cp_default()[2:7]
+    ok.append(cp_dmn_hpa(0.1, hs0, prm, 1.0)[0] <= hs0[0] + eps)
+    ok.append(cp_dmn_hpa(0.7, hs0, prm, 1.0)[0] > hs0[0])
+    h = hs0
+    for _ in range(10):
+        h = cp_dmn_hpa(0.8, h, prm, 1.0)
+    ok.append(h[5] < hs0[5] and h[5] >= 0.1)
+    h = hs0[:5] + [0.2, hs0[6]]
+    for _ in range(100):
+        h = cp_dmn_hpa(0.0, h, prm, 1.0)
+    ok.append(abs(h[5] - 0.5) < 0.1)
+    cg = plain_default("CircuitGainParams")
+    ok.append(abs(cp_gain(0.3, 0.5, 0.5, 1.0, cg) - 1.005) < 0.01)
+    ok.append(abs(cp_gain(0.0, 0.0, 1.0, 1.0, [0.0, 0.0, 0.0, 10.0]) - 0.2) < eps)
+    ok.append(abs(cp_gain(1.0, 1.0, 0.0, 1.0, [10.0, 10.0, 10.0, 0.0]) - 3.0) < eps)
+    pops = [pop_new("A", 0.5, 0.1, True), pop_new("B", 0.1, 0.1, True)]
+    pops = ci_propagate(pops, [[0, 1, 0.5]], cp_gain(lv["norepinephrine"], lv["glutamate"], lv["gaba"], 1.0, cg), 0.5)
+    ok.append(pops[1][1] > 0.1)
+    cs = cs_default()
+    mel, temp = cs[CS_FIELDS.index("melatonin")], cs[CS_FIELDS.index("temperature_deviation")]
+    a = cp_arousal(lv["norepinephrine"], lv["glutamate"], lv["gaba"], mel, temp, SL_WAKE, 0.3, 0.0)
+    ok.append(0.0 <= a <= 1.0 and a > 0.2)
+    ok.append(abs(cp_arousal(0.3, 0.5, 0.5, mel, temp, SL_NREM3, 0.3, 0.0) - 0.05) < eps)
+    ok.append(abs(cp_arousal(0.3, 0.5, 0.5, mel, temp, SL_REM, 0.3, 0.0) - 0.15) < eps)
+    st = cp_stress(hs0[2], plain_default("DmnState")[3], 0.0)
+    ok.append(0.0 <= st <= 1.0)
+    ok.append(cp_stress(0.9, 0.8, 12.0) > 0.7)
+    if not all(ok) or len(ok) != 20:
+        raise SystemExit(f"gen: the model fails coupling.rs's tests: {ok}")
+    return True
+
+
+def coupling_rows():
+    """coupling.rs (M6 part 1): the three Defaults and sleep_neurotransmitter_targets (class A); every coupling
+    function over its inputs' edges, one step (class C where an `exp` is taken, else B); repeated steps (class T:
+    the Rust tests' loops and longer runs); compute_circuit_gain and the composites (class B); the arousal-circuit
+    coupling through circuit op streams; and the three structs' JSON, Debug and documents."""
+    cp_check()
+    cp_tests_check()
+    m = g.Module("coupling")
+    rng = Rng(0x63706C31)  # "cpl1"
+    CG, RP, CP = list(plain_default("CircuitGainParams")), list(plain_default("RegionCouplingParams")), \
+        list(cp_default())
+    m.row("coupling::CircuitGainParams::default", "A", [], [f(x) for x in CG])
+    m.row("coupling::RegionCouplingParams::default", "A", [], [f(x) for x in RP])
+    m.row("coupling::CouplingParams::default", "A", [], [f(x) for x in CP])
+    for st in list(range(5)) + [5, -1]:
+        m.row("coupling::sleep_neurotransmitter_targets", "A", [i(st)], [f(x) for x in cp_stage_targets(st)])
+    dts = [1.0, 0.016, 0.5, 60.0, 600.0, 0.0, -0.0, -1.0, SUB, 1e30, NAN, INF, -INF]
+    xs = [0.0, -0.0, 0.3, 0.5, 0.9, 1.0, 1.5, -0.4, NAN, INF, 1e300]
+
+    def u():
+        return rng.uniform(0.0, 1.0)
+
+    def emit(name, ins, out, cls):
+        m.row(f"coupling::{name}", cls, ins, [g.err(out)] if isinstance(out, str) else
+              ([f(x) for x in out] if isinstance(out, list) else [f(out)]))
+
+    # Sleep → neurotransmitter.
+    nd = nt_defaults()
+    base0 = [nd[k][0] for k in CP_TARGETS]
+    bases = [base0, [0.0] * 5, [1.0] * 5, [NAN, 0.5, INF, -0.0, 0.2]] + [[u() for _ in range(5)] for _ in range(4)]
+    for st, b, rate, dt in cp_grid(rng, [list(range(5)) + [7], bases, [0.2, 0.0, 1.0, -0.5, NAN], dts], 1200):
+        emit("apply_sleep_neurotransmitter_coupling", [i(st)] + [f(x) for x in b] + [f(rate), f(dt)],
+             cp_sleep_nt(st, b, rate, dt), "C")
+    # Circadian → HPA.
+    for cc, base, rate, dt in cp_grid(rng, [xs[:8] + [NAN], [0.25, 0.0, 1.0, NAN], [0.1, 0.0, 2.0, -1.0], dts], 800):
+        emit("apply_circadian_hpa_coupling", [f(cc), f(base), f(rate), f(dt)], cp_circadian_hpa(cc, base, rate, dt),
+             "C")
+    # DMN → HPA: rumination either side of the threshold, the floor, the restore.
+    hs0 = list(hpa_state_default()[:7])
+    hpas = [hs0, hs0[:5] + [0.2, 0.0], hs0[:5] + [0.1, 0.5], [0.99, 0.3, 0.8, 0.4, 0.2, 0.12, 1.0],
+            hs0[:5] + [NAN, 0.0], [u() for _ in range(7)]]
+    dprm = [CP[2:7], [0.3, 0.4, 0.15, 0.5, 0.1], [0.0, 1.0, 1.0, 0.5, 0.3], [NAN, 0.4, 0.15, 0.5, 0.1],
+            [0.3, 0.4, 0.15, 0.5, NAN]]
+    rums = [0.1, 0.3, next_up(0.3), 0.7, 0.8, 1.0, 0.0, NAN, -0.5, INF]
+    for rum, h, pr, dt in cp_grid(rng, [rums, hpas, dprm, [1.0, 0.016, 60.0, 0.0, -1.0, NAN, INF]], 1400):
+        emit("apply_dmn_hpa_coupling", [f(rum)] + [f(x) for x in h] + [f(x) for x in pr] + [f(dt)],
+             cp_dmn_hpa(rum, h, pr, dt), "C")
+    # The circuit gain.
+    gks = [CG, [0.0, 0.0, 0.0, 10.0], [10.0, 10.0, 10.0, 0.0], [NAN, 0.2, 0.1, 0.4], [0.3, 0.2, 0.1, -1.0]]
+    for k, ne, glu, gaba, pam in cp_grid(rng, [gks, [0.3, 0.0, 1.0, NAN], [0.5, 0.0, 1.0, -1.0], [0.5, 1.0, 0.0, INF],
+                                               [1.0, 2.5, 0.0, NAN]], 1280):
+        m.row("coupling::compute_circuit_gain", "B", [f(ne), f(glu), f(gaba), f(pam)] + [f(x) for x in k],
+              [f(cp_gain(ne, glu, gaba, pam, k))])
+    # The composites.
+    for st in list(range(5)) + [9]:
+        for ne, glu, gaba in [(0.3, 0.5, 0.5), (1.0, 1.0, 0.0), (0.0, 0.0, 1.0), (NAN, 0.5, 0.5)]:
+            for mel, temp in [(0.1, 0.3), (0.9, -0.5), (NAN, 0.0)]:
+                for aden, debt in [(0.3, 0.0), (0.9, 30.0), (0.0, NAN)]:
+                    m.row("coupling::composite_arousal", "B",
+                          [f(ne), f(glu), f(gaba), f(mel), f(temp), i(st), f(aden), f(debt)],
+                          [f(cp_arousal(ne, glu, gaba, mel, temp, st, aden, debt))])
+    for cort in [0.25, 0.9, 0.0, 2.0, NAN]:
+        for rum in [0.0, 0.8, -1.0, NAN]:
+            for debt in [0.0, 12.0, 6.0, 100.0, -5.0, NAN, INF]:
+                m.row("coupling::composite_stress", "B", [f(cort), f(rum), f(debt)], [f(cp_stress(cort, rum, debt))])
+    # The region couplings.
+    pfc0, amy0, hip0, bg0, cb0 = (list(plain_default(t)) for t in
+                                   ("PfcState", "AmygdalaState", "HippocampusState", "BasalGangliaState",
+                                    "CerebellumState"))
+
+    def states(d, extra):
+        return [d] + extra + [[u() for _ in range(5)] for _ in range(3)]
+    pfcs = states(pfc0, [[1.0, 0.0, 1.0, 1.0, 0.0], [0.0, 0.5, 0.3, 0.0, 1.0], [NAN, 0.0, 0.5, 0.3, NAN]])
+    amys = states(amy0, [[0.9, 0.9, 0.5, 0.8, 0.0], [0.3, 0.0, 0.0, 0.0, 1.0], [NAN, 0.5, 0.0, 0.5, 0.0]])
+    hips = states(hip0, [[1.0, 1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0], [NAN, 0.5, NAN, 0.5, 0.2]])
+    bgs = states(bg0, [[1.0, 1.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0], [NAN, 0.5, 0.5, 0.0, NAN]])
+    cbs = states(cb0, [[1.0, 1.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0], [NAN, 0.5, 0.5, NAN, 0.5]])
+    rps = [RP, [1.0] * 7, [0.0] * 7, [NAN, 0.2, 0.25, 0.3, NAN, 0.1, NAN]]
+    rdts = [1.0, 0.016, 60.0, 0.0, -1.0, NAN, INF, SUB]
+    das = [(0.5, 0.5), (0.0, 1.0), (1.0, 0.0), (0.25, 0.8), (NAN, 0.5), (0.5, NAN)]
+    for (da, ser), p, (cort, debt), a, mat, dt in cp_grid(
+            rng, [das, pfcs, [(0.25, 0.0), (0.9, 30.0), (NAN, 12.0)], amys[:4], [1.0, 0.4, 0.0, 1.5, NAN], rdts],
+            2000):
+        ins = [f(da), f(ser)] + [f(x) for x in p] + [f(cort), f(debt)] + [f(x) for x in a] + [f(mat), f(dt)]
+        emit("apply_nt_pfc_coupling_with_maturation", ins, cp_pfc(da, ser, p, cort, debt, a, mat, dt), "C")
+    for p, a, dt in cp_grid(rng, [pfcs[:4], amys[:3], rdts], 200):
+        ins = [f(0.5), f(0.5)] + [f(x) for x in p] + [f(0.25), f(0.0)] + [f(x) for x in a] + [f(dt)]
+        emit("apply_nt_pfc_coupling", ins, cp_pfc(0.5, 0.5, p, 0.25, 0.0, a, 1.0, dt), "C")
+    nsg = [(0.3, 0.5, 0.5), (1.0, 0.0, 0.0), (0.0, 1.0, 1.0), (NAN, 0.5, 0.5), (0.5, 0.5, INF)]
+    for (ne, ser, gaba), a, p, rp, dt in cp_grid(rng, [nsg, amys, pfcs[:4], rps, rdts], 2000):
+        emit("apply_nt_amygdala_coupling", [f(ne), f(ser), f(gaba)] + [f(x) for x in a] + [f(x) for x in p]
+             + [f(x) for x in rp] + [f(dt)], cp_amygdala(ne, ser, gaba, a, p, rp, dt), "C")
+    abd = [(0.5, 0.5), (1.0, 0.0), (0.0, 1.0), (NAN, 0.5), (0.5, NAN)]
+    for (ach, bdnf), h, a, st, rp, dt in cp_grid(rng, [abd, hips, amys[:4], [0, 3, 4, 2, 6], rps, rdts], 2000):
+        emit("apply_nt_hippocampus_coupling", [f(ach), f(bdnf)] + [f(x) for x in h] + [f(x) for x in a] + [i(st)]
+             + [f(x) for x in rp] + [f(dt)], cp_hippocampus(ach, bdnf, h, a, st, rp, dt), "C")
+    for a, h, gain, dt in cp_grid(rng, [amys, hpas[:4], [0.3, 0.0, 2.0, NAN], rdts], 900):
+        emit("apply_amygdala_hpa_coupling", [f(x) for x in a] + [f(x) for x in h] + [f(gain), f(dt)],
+             cp_amygdala_hpa(a, h, gain, dt), "B")
+    dph = [(0.5, 0.0), (0.9, 0.5), (0.0, -0.3), (1.0, 2.0), (NAN, NAN), (0.5, INF)]
+    for (da, phasic), b, p, h, rp, dt in cp_grid(rng, [dph, bgs, pfcs[:3], hips[:3], rps[:3], rdts], 2000):
+        emit("apply_nt_basal_ganglia_coupling", [f(da), f(phasic)] + [f(x) for x in b] + [f(x) for x in p]
+             + [f(x) for x in h] + [f(x) for x in rp] + [f(dt)], cp_bg(da, phasic, b, p, h, rp, dt), "C")
+    for (bdnf, ne), c, debt, dt in cp_grid(rng, [[(0.5, 0.3), (1.0, 1.0), (0.0, 0.0), (NAN, 0.3), (0.5, INF)], cbs,
+                                                 [0.0, 12.0, 48.0, NAN, -1.0], rdts], 1400):
+        emit("apply_nt_cerebellum_coupling", [f(bdnf), f(ne)] + [f(x) for x in c] + [f(debt), f(dt)],
+             cp_cerebellum(bdnf, ne, c, debt, dt), "C")
+    # Repeated steps (class T): the Rust tests' loops, and longer runs at the brain's 1 s and 16 ms steps.
+    runs = [("sleep", (4, base0, 0.2, 1.0), 100), ("sleep", (0, base0, 0.2, 0.016), 3750),
+            ("sleep", (3, [0.9, 0.05, 0.05, 0.02, 0.02], 0.2, 60.0), 50)]
+    for kind, args, n in runs:
+        st, b, rate, dt = args
+        for _ in range(n):
+            b = cp_sleep_nt(st, b, rate, dt)
+        emit("apply_sleep_neurotransmitter_coupling::run", [i(st)] + [f(x) for x in args[1]] + [f(rate), f(dt), i(n)],
+             b, "T")
+    for ph, n in [(8.0, 50), (0.0, 100), (14.5, 600)]:
+        cs = cs_tick(cs_with(phase_hours=ph), 0.0)
+        cc, base = cs[CS_FIELDS.index("cortisol_circadian")], hs0[3]
+        for _ in range(n):
+            base = cp_circadian_hpa(cc, base, 0.1, 1.0)
+        emit("apply_circadian_hpa_coupling::run", [f(cc), f(hs0[3]), f(0.1), f(1.0), i(n)], [base], "T")
+    for rum, h, n in [(0.8, hs0, 10), (0.0, hs0[:5] + [0.2, 0.0], 100), (0.7, hs0, 1), (0.1, hs0, 1),
+                      (0.9, hs0, 600)]:
+        out = h
+        for _ in range(n):
+            out = cp_dmn_hpa(rum, out, CP[2:7], 1.0)
+        emit("apply_dmn_hpa_coupling::run", [f(rum)] + [f(x) for x in h] + [f(x) for x in CP[2:7]] + [f(1.0), i(n)],
+             out, "T")
+    for x0, dt, n in [(pfc0, 1.0, 600), (pfc0, 0.016, 2000)]:
+        out = x0
+        for _ in range(n):
+            out = cp_pfc(0.8, 0.3, out, 0.6, 10.0, amys[1], 0.7, dt)
+        emit("apply_nt_pfc_coupling_with_maturation::run", [f(0.8), f(0.3)] + [f(x) for x in x0] + [f(0.6), f(10.0)]
+             + [f(x) for x in amys[1]] + [f(0.7), f(dt), i(n)], out, "T")
+    # The arousal-circuit coupling, through circuit op streams (the Rust test's circuit, and a recurrent one).
+    ab = [("pop", "A", 0.5, 0.1, True), ("pop", "B", 0.1, 0.1, True), ("syn", 0, 1, 0.5)]
+    for prof, k, pam, dt, n in [((0.3, 0.5, 0.5), CG, 1.0, 0.5, 1), ((0.9, 0.9, 0.1), CG, 1.0, 0.1, 50),
+                                ((0.3, 0.5, 0.5), CG, 3.0, 1.0, 20), ((0.3, 0.5, 0.5), gks[1], 1.0, 0.5, 5),
+                                ((NAN, 0.5, 0.5), CG, 1.0, 0.5, 3), ((0.3, 0.5, 0.5), CG, 1.0, -1.0, 1),
+                                ((0.3, 0.5, 0.5), CG, 1.0, NAN, 1)]:
+        ins, outs = ci_run(ab + [("arousal",) + tuple(prof) + (pam,) + tuple(k) + (dt, n)])
+        m.row("coupling::apply_arousal_circuit_coupling", "C" if n == 1 else "T", ins, outs)
+    ins, outs = ci_run(ci_bench_4() + [("arousal", 0.6, 0.7, 0.2, 1.5) + tuple(CG) + (0.016, 300)])
+    m.row("coupling::apply_arousal_circuit_coupling", "T", ins, outs)
+    # serde and Debug.
+    cgs = [CG, gks[1], [0.5, -0.0, 1e-7, 1e30]]
+    rpsx = [RP, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], [-0.0, 1e-300, 2.5, 0.0, 1e15, 3.0, 7.0]]
+    for ty, vals in [("CircuitGainParams", cgs), ("RegionCouplingParams", rpsx)]:
+        for v in vals:
+            m.row(f"coupling::{ty}::to_json", "A", [f(x) for x in v], [g.s(plain_json(ty, v))])
+            dv = plain_value(ty, v)
+            m.row(f"coupling::{ty}::debug", "A", [f(x) for x in v],
+                  [g.s(rs.debug_render(dv, False)), g.s(rs.debug_render(dv, True))])
+        for doc in plain_docs(ty, vals):
+            try:
+                outs = [f(x) for x in serde_plain(ty, py_json(doc))]
+            except (ValueError, RecursionError):
+                outs = [g.err("Deserialize")]
+            m.row(f"coupling::{ty}::from_json", "A", [g.sb(doc)], outs)
+    cps = [CP, CP[:7] + cgs[2] + rpsx[1] + [0.0], [0.5] * 18 + [NAN]]
+    for c in cps[:2] + [CP[:18] + [-0.25]]:
+        m.row("coupling::CouplingParams::to_json", "A", [f(x) for x in c], [g.s(cp_json(c))])
+        dv = cp_value(c)
+        m.row("coupling::CouplingParams::debug", "A", [f(x) for x in c],
+              [g.s(rs.debug_render(dv, False)), g.s(rs.debug_render(dv, True))])
+    m.row("coupling::CouplingParams::to_json", "A", [f(x) for x in cps[2]], [g.s(cp_json(cps[2]))])
+    for doc in cp_docs(cps[:2]):
+        try:
+            outs = [f(x) for x in serde_cp(py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("coupling::CouplingParams::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def coupling_data():
+    """src/coupling_data.cyr: the three structs' field names, their Defaults' literals and
+    sleep_neurotransmitter_targets's arms."""
+    cp_check()
+    out = ["# mastishk — coupling data: the parameter structs' field names and Defaults, the sleep stage's targets", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Name lists are NUL-separated in declaration order, as Debug and serde write them, packed as little-endian",
+           "# words. The values are CircuitGainParams's, RegionCouplingParams's and CouplingParams's Default literals",
+           "# (max_step_seconds through default_max_step_seconds()) and sleep_neurotransmitter_targets's arms, one",
+           "# const per stage and transmitter. D1: every f32 literal is the nearest f64 of its decimal text.",
+           "# tests/golden/coupling.tsv pins every name and value.", ""]
+    out += cyr_names("_MSK_CIRCUIT_GAIN_PARAMS_FIELDS", CG_FIELDS, "Rust: coupling::CircuitGainParams's fields")
+    out += cyr_names("_MSK_REGION_COUPLING_PARAMS_FIELDS", RP_FIELDS,
+                     "Rust: coupling::RegionCouplingParams's fields")
+    out += cyr_names("_MSK_COUPLING_PARAMS_FIELDS", CP_FIELDS, "Rust: coupling::CouplingParams's fields")
+    for ty, prefix in [("CircuitGainParams", "CIRCUIT_GAIN_PARAMS"), ("RegionCouplingParams", "REGION_COUPLING_PARAMS")]:
+        out.append(f"# Rust: {ty}::default()'s literal")
+        for n, x in zip(PLAIN[ty][1], plain_default(ty)):
+            out.append(f"const MSK_{prefix}_DEFAULT_{n.upper()} = {cyr_value(x)};")
+        out.append("")
+    cp = cp_default()
+    out.append("# Rust: CouplingParams::default()'s literal (its scalars; the nested structs are their own Defaults)")
+    for n, x in zip(CP_SCALARS + ["max_step_seconds"], list(cp[:7]) + [cp[18]]):
+        out.append(f"const MSK_COUPLING_PARAMS_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    out += ["", "# Rust: sleep_neurotransmitter_targets's arms, (ACh, 5-HT, NE, histamine, orexin) per stage"]
+    for st, vals in zip(sl_stages(), cp_targets()):
+        for n, x in zip(["ACH", "SEROTONIN", "NE", "HISTAMINE", "OREXIN"], vals):
+            out.append(f"const _MSK_COUPLING_TARGET_{st.upper()}_{n} = {cyr_value(x)};")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
            ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
            ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows),
-           ("circuit", circuit_rows), ("spiking", spiking_rows)]
+           ("circuit", circuit_rows), ("spiking", spiking_rows), ("coupling", coupling_rows)]
 
 
 def outputs():
@@ -7324,6 +7958,7 @@ def outputs():
     out["src/eeg_data.cyr"] = eeg_data()
     out["src/circuit_data.cyr"] = circuit_data()
     out["src/spiking_data.cyr"] = spiking_data()
+    out["src/coupling_data.cyr"] = coupling_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

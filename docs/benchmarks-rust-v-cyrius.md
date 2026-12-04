@@ -26,8 +26,8 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 | `brain_state_tick_with_drugs_inplace` | 651.72 ns | — | | M6 | |
 | `brain_state_tick_60s_substepped` | 27,045 ns | — | | M6 | |
 | `brain_mood_modifiers` | 18.13 ns | — | | M7 | |
-| `composite_arousal` | 2.98 ns | — | | M6 | |
-| `composite_stress` | 1.13 ns | — | | M6 | |
+| `composite_arousal` | 2.98 ns | 46 ns | 15.4× | M6 part 1 | Median of three (46 ns each run) at a load of 2.5–3.2, the `hpa_tick` control at 336–340 ns. On BrainState::default()'s states, which are the module Defaults (BrainState derives Default). Awake, so it takes the long branch: `is_asleep`, the profile's arousal, the circadian alertness and the sleep pressure, three of them with a NaN-correct clamp, then its own clamp, eight calls at ~3 ns each (the empty call is 3 ns) and no transcendental. Rust inlines all of it into a few flops. Over the plan's revised 3–12×: call overhead, not arithmetic |
+| `composite_stress` | 1.13 ns | 17 ns | 15.0× | M6 part 1 | Median of three (17 ns each run), as above: three loads, five flops, `_msk_min` and `_msk_clamp`. Over the revised 3–12× for the same reason as `composite_arousal` |
 
 ## The remedies the plan names (§3.4, P11)
 

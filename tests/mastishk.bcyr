@@ -23,7 +23,8 @@
 # `circuit_tick_32pop_64syn_inplace` twins. M5a (no Rust twins: Rust benches spiking only as the M5b network): an
 # Izhikevich tick at 0.5 ms (one Euler step) and at 16 ms (32 sub-steps), and a LIF tick at 0.5 ms. M5b part 1: Rust's
 # `spiking_network_100n_300syn_tick_0_5ms` and `spiking_network_100n_active_tick_0_5ms` twins. M5b part 2 (no Rust
-# twins): the active network written as JSON and read back.
+# twins): the active network written as JSON and read back. M6 part 1: Rust's `composite_arousal` and
+# `composite_stress` twins, and (no Rust twin) the five region couplings at dt 1 s.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -65,6 +66,8 @@ include "src/circuit.cyr"
 include "src/spiking_data.cyr"
 include "src/spike_heap.cyr"
 include "src/spiking.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -980,6 +983,66 @@ fn main(): i64 {
     bench_batch_stop(b, 200);
     bench_report(b);
     msk_spiking_network_drop(&skact);
+
+    # Rust: bench_composite_metrics, `composite_arousal` and `composite_stress`: on BrainState::default()'s states,
+    # which (BrainState derives Default) are each module's Default: the profile, the circadian state and the sleep
+    # state; the HPA, DMN and sleep states.
+    var cpp: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&cpp);
+    var cpc: MskCircadianState;
+    msk_circadian_state_default(&cpc);
+    var cps: MskSleepState;
+    msk_sleep_state_default(&cps);
+    var cph: MskHpaState;
+    msk_hpa_state_default(&cph);
+    var cpd: MskDmnState;
+    msk_dmn_state_default(&cpd);
+    b = bench_new("composite_arousal (Rust 2.98 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var ca: f64 = msk_composite_arousal(&cpp, &cpc, &cps);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    b = bench_new("composite_stress (Rust 1.13 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var cst: f64 = msk_composite_stress(&cph, &cpd, &cps);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    # No Rust twin: the five region couplings at dt 1 s, in the order BrainState's tick applies them, on default
+    # states (six correctly rounded `exp` calls; the region states drift, so the work is steady).
+    var cpf: MskPfcState;
+    msk_pfc_state_default(&cpf);
+    var cam: MskAmygdalaState;
+    msk_amygdala_state_default(&cam);
+    var chp: MskHippocampusState;
+    msk_hippocampus_state_default(&chp);
+    var cbg: MskBasalGangliaState;
+    msk_basal_ganglia_state_default(&cbg);
+    var ccb: MskCerebellumState;
+    msk_cerebellum_state_default(&ccb);
+    var crp: MskRegionCouplingParams;
+    msk_region_coupling_params_default(&crp);
+    b = bench_new("coupling: the five region couplings at dt 1 s");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tc1, vc1 = msk_apply_nt_pfc_coupling(&cpp, &cpf, &cph, &cps, &cam, 1.0);
+        var tc2, vc2 = msk_apply_nt_amygdala_coupling(&cpp, &cam, &cpf, &crp, 1.0);
+        var tc3, vc3 = msk_apply_nt_hippocampus_coupling(&cpp, &chp, &cam, &cps, &crp, 1.0);
+        var tc4, vc4 = msk_apply_nt_basal_ganglia_coupling(&cpp, &cbg, &cpf, &chp, &crp, 1.0);
+        var tc5, vc5 = msk_apply_nt_cerebellum_coupling(&cpp, &ccb, &cps, 1.0);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
     return 0;
 }
 

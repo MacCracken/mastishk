@@ -89,6 +89,40 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **coupling** (M6 part 1) — `src/coupling.cyr`, the port of `coupling.rs`:
+  - `MskCircuitGainParams`, `MskRegionCouplingParams` and `MskCouplingParams` (the last nesting both), with their
+    Defaults, serde codecs and Debug. CouplingParams' `max_step_seconds` reads as 1.0 when absent (saves from before
+    1.2), through `default_max_step_seconds()`'s literal;
+  - `msk_sleep_neurotransmitter_targets(stage, out)`: the five targets through an out-pointer, the spec's one public
+    tuple return (ADR 002 row 20); a stage that is no SleepStage takes the `_` arm, five 0.0 (row 9);
+  - the fifteen couplings, each transcribed in the source's operation order: sleep → transmitters, circadian → HPA,
+    DMN → HPA, `compute_circuit_gain` and the arousal → circuit tick, the composite arousal and stress, and the PFC
+    (with and without maturation), amygdala, hippocampus, amygdala → HPA, basal ganglia and cerebellum couplings.
+    `powi(2)` is `x * x`. Each emits Rust's TRACE event; the arousal coupling takes its gain and emits its event
+    before the circuit's tick checks dt, as in Rust;
+  - the field names, Defaults and stage targets are generated (`src/coupling_data.cyr`).
+- **The coupling rows** — 15,555 golden rows, all ok on ELF (C 12,899, B 2,532, A 106, T 18;
+  `tests/golden/coupling.tsv`):
+  - every function over its inputs' edges (NaN, ±inf, −0, subnormal and refused `dt`; rumination one ulp past the
+    threshold; the targets of every stage and of two integers outside the enum);
+  - repeated steps as class T: the Rust tests' loops and longer runs at 1 s and 16 ms;
+  - the arousal coupling through circuit op streams (Rust's test circuit and its bench circuit for 300 steps);
+  - the three structs' JSON, Debug and 77 documents.
+
+  The single-step grids are deterministic samples of each function's product of edge values, capped at 2,000 rows
+  per function (the full products would have been 53,731 rows). The model checks coupling.rs's 20 tests'
+  assertions at f64.
+- **`tests/coupling.tcyr`** (51 assertions) — coupling.rs's 20 tests. Added: a stage outside the enum, refused `dt`
+  leaving every state's bits unchanged, the sleep coupling moving its five baselines only, round trips (bit-exact,
+  and a 1.1 save without max_step_seconds), refused writers, and the events' text.
+- **Fuzz:** the three parameter readers, 1,028 of 50,000 inputs read, every value finite.
+- **Surface parity:** coupling is ported, 30 of 30 items; the ledger reads 260 of 325.
+- **Benchmarks** — Rust's two composite twins, medians of three (the `hpa_tick` control at 336–340 ns):
+  `composite_arousal` 46 ns against Rust's 2.98 ns (15.4×) and `composite_stress` 17 ns against 1.13 ns (15.0×).
+  Both are a few flops that Rust inlines; here they are calls (eight and two, ~3 ns each). The five region couplings
+  at dt 1 s (no twin): 655 ns, of which six correctly rounded `exp` calls are ~300 ns.
+- **Tooling:** gen.py's coupling model reads every transcribed statement from the source text before it writes a row,
+  and the circuit runner gains the `arousal` op. `cp_grid` samples a large product deterministically.
 - **spiking, the network's serde and Debug** (M5b part 2, completing M5) — in `src/spiking.cyr`:
   - **`msk_spiking_network_to_json(_a)`** writes serde_json's text of 1.3.0's SpikingNetwork: its keys in its order,
     `spiked` skipped, D1's f64 text, and the spike heap as its backing array, which is 1.3.0's (D9). The one f64

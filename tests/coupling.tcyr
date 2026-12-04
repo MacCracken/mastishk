@@ -1,0 +1,690 @@
+# mastishk — src/coupling.cyr: Rust 1.3.0's coupling tests, ported (M6 part 1)
+# Stdlib auto-included via cyrius.cyml
+#
+# coupling.rs's 20 tests as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23).
+# tests/golden/coupling.tsv holds every function's exact values over its inputs' edges, the tests' loops as class T
+# rows and the three structs' codecs; here also what no row reaches: a stage that is no SleepStage, refused dt with
+# every state untouched (the arousal coupling's gain and event come first), the sleep coupling touching only its
+# five baselines, bit-exact round trips and a save from before max_step_seconds, refused writers, and the events'
+# text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
+include "src/regions_data.cyr"
+include "src/regions.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 when the call's Result is Ok.
+fn ok(t) {
+    if (is_err_result(t) == 1) { return 0; }
+    return 1;
+}
+
+# ── sleep → neurotransmitter ──
+
+# rust src/coupling.rs: test_sleep_nt_targets_wake
+fn sleep_nt_targets_wake() {
+    test_group("coupling: test_sleep_nt_targets_wake");
+    var t[40];
+    msk_sleep_neurotransmitter_targets(MSK_SLEEP_STAGE_WAKE, &t);
+    var ach: f64 = load64(&t);
+    var ser: f64 = load64(&t + 8);
+    var ne: f64 = load64(&t + 16);
+    var ha: f64 = load64(&t + 24);
+    var ox: f64 = load64(&t + 32);
+    assert_eq(near(ach, 0.4) == 1 && near(ser, 0.8) == 1 && near(ne, 0.8) == 1, 1, "ACh 0.4, 5-HT and NE 0.8");
+    assert_eq(ha > 0.5 && ox > 0.5, 1, "histamine and orexin high awake");
+    return 0;
+}
+
+# rust src/coupling.rs: test_sleep_nt_targets_rem
+fn sleep_nt_targets_rem() {
+    test_group("coupling: test_sleep_nt_targets_rem");
+    var t[40];
+    msk_sleep_neurotransmitter_targets(MSK_SLEEP_STAGE_REM, &t);
+    var ach: f64 = load64(&t);
+    var ser: f64 = load64(&t + 8);
+    var ne: f64 = load64(&t + 16);
+    var ha: f64 = load64(&t + 24);
+    var ox: f64 = load64(&t + 32);
+    assert_eq(ach > 0.8 && ser < 0.1 && ne < 0.1, 1, "ACh peaks, the monoamines fall");
+    assert_eq(ha < 0.1 && ox < 0.1, 1, "histamine and orexin suppressed");
+    return 0;
+}
+
+# rust src/coupling.rs: test_sleep_nt_targets_nrem3
+fn sleep_nt_targets_nrem3() {
+    test_group("coupling: test_sleep_nt_targets_nrem3");
+    var t[40];
+    msk_sleep_neurotransmitter_targets(MSK_SLEEP_STAGE_NREM3, &t);
+    var ach: f64 = load64(&t);
+    var ser: f64 = load64(&t + 8);
+    var ne: f64 = load64(&t + 16);
+    var ha: f64 = load64(&t + 24);
+    var ox: f64 = load64(&t + 32);
+    assert_eq(ach < 0.2 && ser < 0.3 && ne < 0.2 && ha < 0.1 && ox < 0.1, 1, "all low in deep sleep");
+    return 0;
+}
+
+# rust src/coupling.rs: test_apply_sleep_nt_coupling_converges
+fn apply_sleep_nt_coupling_converges() {
+    test_group("coupling: test_apply_sleep_nt_coupling_converges");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var k = 0;
+    var good = 1;
+    while (k < 100) {
+        var t, v = msk_apply_sleep_neurotransmitter_coupling(MSK_SLEEP_STAGE_REM, &p, 0.2, 1.0);
+        good = good & ok(t);
+        k = k + 1;
+    }
+    assert_eq(good, 1, "every step Ok");
+    var ach: f64 = p.acetylcholine.baseline - 0.9;
+    var ser: f64 = p.serotonin.baseline - 0.05;
+    var ne: f64 = p.norepinephrine.baseline - 0.05;
+    assert_eq(f64_abs(ach) < 0.05 && f64_abs(ser) < 0.05 && f64_abs(ne) < 0.05, 1, "the baselines reach REM's");
+    return 0;
+}
+
+# rust src/coupling.rs: test_sleep_nt_coupling_negative_dt
+fn sleep_nt_coupling_negative_dt() {
+    test_group("coupling: test_sleep_nt_coupling_negative_dt");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var t, v = msk_apply_sleep_neurotransmitter_coupling(MSK_SLEEP_STAGE_WAKE, &p, 0.2, -1.0);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "refused");
+    return 0;
+}
+
+# ── circadian → HPA, DMN → HPA ──
+
+# rust src/coupling.rs: test_circadian_hpa_tracks_morning
+fn circadian_hpa_tracks_morning() {
+    test_group("coupling: test_circadian_hpa_tracks_morning");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var t, v = msk_circadian_state_tick(&c, 0.0);
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var initial: f64 = h.cortisol_baseline;
+    var k = 0;
+    while (k < 50) {
+        var t2, v2 = msk_apply_circadian_hpa_coupling(&c, &h, 0.1, 1.0);
+        k = k + 1;
+    }
+    var now: f64 = h.cortisol_baseline - c.cortisol_circadian;
+    var then: f64 = initial - c.cortisol_circadian;
+    assert_eq(f64_abs(now) < f64_abs(then), 1, "the baseline moves toward morning cortisol");
+    return 0;
+}
+
+# rust src/coupling.rs: test_circadian_hpa_tracks_night
+fn circadian_hpa_tracks_night() {
+    test_group("coupling: test_circadian_hpa_tracks_night");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    c.phase_hours = 0.0;
+    var t, v = msk_circadian_state_tick(&c, 0.0);
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var k = 0;
+    while (k < 100) {
+        var t2, v2 = msk_apply_circadian_hpa_coupling(&c, &h, 0.1, 1.0);
+        k = k + 1;
+    }
+    var d: f64 = h.cortisol_baseline - c.cortisol_circadian;
+    assert_eq(f64_abs(d) < 0.05, 1, "near midnight's low cortisol");
+    return 0;
+}
+
+# rust src/coupling.rs: test_dmn_hpa_below_threshold_no_stress
+fn dmn_hpa_below_threshold_no_stress() {
+    test_group("coupling: test_dmn_hpa_below_threshold_no_stress");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.1;
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var initial: f64 = h.crh;
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var t, v = msk_apply_dmn_hpa_coupling(&d, &h, &p, 1.0);
+    var lim: f64 = initial + _MSK_GUARD_EPSILON;
+    assert_eq(h.crh <= lim, 1, "no CRH released");
+    return 0;
+}
+
+# rust src/coupling.rs: test_dmn_hpa_above_threshold_stresses
+fn dmn_hpa_above_threshold_stresses() {
+    test_group("coupling: test_dmn_hpa_above_threshold_stresses");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.7;
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var initial: f64 = h.crh;
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var t, v = msk_apply_dmn_hpa_coupling(&d, &h, &p, 1.0);
+    assert_eq(h.crh > initial, 1, "CRH released");
+    return 0;
+}
+
+# rust src/coupling.rs: test_dmn_hpa_reduces_feedback_gain
+fn dmn_hpa_reduces_feedback_gain() {
+    test_group("coupling: test_dmn_hpa_reduces_feedback_gain");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.8;
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var initial: f64 = h.feedback_gain;
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var k = 0;
+    while (k < 10) {
+        var t, v = msk_apply_dmn_hpa_coupling(&d, &h, &p, 1.0);
+        k = k + 1;
+    }
+    assert_eq(h.feedback_gain < initial && h.feedback_gain >= 0.1, 1, "lower, and at least the floor");
+    return 0;
+}
+
+# rust src/coupling.rs: test_dmn_hpa_restores_feedback
+fn dmn_hpa_restores_feedback() {
+    test_group("coupling: test_dmn_hpa_restores_feedback");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    h.feedback_gain = 0.2;
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.0;
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var k = 0;
+    while (k < 100) {
+        var t, v = msk_apply_dmn_hpa_coupling(&d, &h, &p, 1.0);
+        k = k + 1;
+    }
+    var gap: f64 = h.feedback_gain - 0.5;
+    assert_eq(f64_abs(gap) < 0.1, 1, "back toward the default 0.5");
+    return 0;
+}
+
+# ── arousal → circuit ──
+
+# rust src/coupling.rs: test_circuit_gain_default_params
+fn circuit_gain_default_params() {
+    test_group("coupling: test_circuit_gain_default_params");
+    var p: MskCircuitGainParams;
+    msk_circuit_gain_params_default(&p);
+    var g: f64 = msk_compute_circuit_gain(0.3, 0.5, 0.5, 1.0, &p);
+    var d: f64 = g - 1.005;
+    assert_eq(f64_abs(d) < 0.01, 1, "1 + 0.09 + 0.10 + 0.015 − 0.20");
+    return 0;
+}
+
+# rust src/coupling.rs: test_circuit_gain_clamped_low
+fn circuit_gain_clamped_low() {
+    test_group("coupling: test_circuit_gain_clamped_low");
+    var p: MskCircuitGainParams;
+    p.k_ne = 0.0;
+    p.k_glu = 0.0;
+    p.k_interact = 0.0;
+    p.k_gaba = 10.0;
+    var g: f64 = msk_compute_circuit_gain(0.0, 0.0, 1.0, 1.0, &p);
+    assert_eq(near(g, 0.2), 1, "clamped to the floor");
+    return 0;
+}
+
+# rust src/coupling.rs: test_circuit_gain_clamped_high
+fn circuit_gain_clamped_high() {
+    test_group("coupling: test_circuit_gain_clamped_high");
+    var p: MskCircuitGainParams;
+    p.k_ne = 10.0;
+    p.k_glu = 10.0;
+    p.k_interact = 10.0;
+    p.k_gaba = 0.0;
+    var g: f64 = msk_compute_circuit_gain(1.0, 1.0, 0.0, 1.0, &p);
+    assert_eq(near(g, 3.0), 1, "clamped to the ceiling");
+    return 0;
+}
+
+# Adds an excitatory population named `name` (one byte) to circuit `c`; returns its index.
+fn add_pop(c: *MskCircuit, name, resting: f64, tau: f64) {
+    var pop: MskNeuralPopulation;
+    var t, v = msk_neural_population_new(&pop, name, 1, resting, tau, 1);
+    var t2, v2 = msk_circuit_add_population(c, &pop);
+    return v2;
+}
+
+# rust src/coupling.rs: test_apply_arousal_circuit_coupling
+fn apply_arousal_circuit_coupling() {
+    test_group("coupling: test_apply_arousal_circuit_coupling");
+    var prof: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&prof);
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var a = add_pop(&c, "A", 0.5, 0.1);
+    var b = add_pop(&c, "B", 0.1, 0.1);
+    var t, v = msk_circuit_add_synapse(&c, a, b, 0.5);
+    var p: MskCircuitGainParams;
+    msk_circuit_gain_params_default(&p);
+    var t2, v2 = msk_apply_arousal_circuit_coupling(&prof, &c, &p, 1.0, 0.5);
+    assert_eq(ok(t2), 1, "Ok");
+    var pb: *MskNeuralPopulation = msk_circuit_population(&c, b);
+    assert_eq(pb.rate > 0.1, 1, "B moved from its resting rate");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# ── composite metrics ──
+
+# rust src/coupling.rs: test_composite_arousal_awake
+fn composite_arousal_awake() {
+    test_group("coupling: test_composite_arousal_awake");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var a: f64 = msk_composite_arousal(&p, &c, &s);
+    assert_eq(a >= 0.0 && a <= 1.0 && a > 0.2, 1, "in 0–1, reasonably alert in the morning");
+    return 0;
+}
+
+# rust src/coupling.rs: test_composite_arousal_asleep_nrem
+fn composite_arousal_asleep_nrem() {
+    test_group("coupling: test_composite_arousal_asleep_nrem");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = MSK_SLEEP_STAGE_NREM3;
+    var a: f64 = msk_composite_arousal(&p, &c, &s);
+    assert_eq(near(a, 0.05), 1, "0.05 in NREM3");
+    return 0;
+}
+
+# rust src/coupling.rs: test_composite_arousal_asleep_rem
+fn composite_arousal_asleep_rem() {
+    test_group("coupling: test_composite_arousal_asleep_rem");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = MSK_SLEEP_STAGE_REM;
+    var a: f64 = msk_composite_arousal(&p, &c, &s);
+    assert_eq(near(a, 0.15), 1, "0.15 in REM");
+    return 0;
+}
+
+# rust src/coupling.rs: test_composite_stress
+fn composite_stress() {
+    test_group("coupling: test_composite_stress");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var x: f64 = msk_composite_stress(&h, &d, &s);
+    assert_eq(x >= 0.0 && x <= 1.0, 1, "in 0–1");
+    return 0;
+}
+
+# rust src/coupling.rs: test_composite_stress_high_components
+fn composite_stress_high_components() {
+    test_group("coupling: test_composite_stress_high_components");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    h.cortisol = 0.9;
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.8;
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.sleep_debt = 12.0;
+    var x: f64 = msk_composite_stress(&h, &d, &s);
+    assert_eq(x > 0.7, 1, "high");
+    return 0;
+}
+
+# ── beyond Rust's tests ──
+
+# A stage that is no SleepStage (ADR 002 row 9): the `_` arm's five 0.0 targets, so the sleep coupling draws the
+# baselines toward 0; it reads as asleep in no stage, so composite arousal is 0.05.
+fn unknown_stage() {
+    test_group("coupling: a stage that is no SleepStage");
+    var t[40];
+    store64(&t, 0x3FF0000000000000);
+    msk_sleep_neurotransmitter_targets(9, &t);
+    assert_eq(load64(&t) == 0 && load64(&t + 32) == 0, 1, "five 0.0 targets");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var t2, v2 = msk_apply_sleep_neurotransmitter_coupling(9, &p, 1000.0, 1000.0);
+    assert_eq(ok(t2) == 1 && p.acetylcholine.baseline == 0.0 && p.orexin.baseline == 0.0, 1, "baselines to 0");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    s.stage = 0 - 1;
+    var a: f64 = msk_composite_arousal(&p, &c, &s);
+    assert_eq(a == 0.05, 1, "composite arousal 0.05");
+    return 0;
+}
+
+# The sleep coupling moves the five baselines and nothing else: every level, the other transmitters and the phasic
+# burst keep their bits.
+fn sleep_coupling_touches_five() {
+    test_group("coupling: the sleep coupling moves five baselines only");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var q: MskNeurotransmitterProfile;
+    memcpy(&q, &p, 392);
+    var t, v = msk_apply_sleep_neurotransmitter_coupling(MSK_SLEEP_STAGE_REM, &p, 0.2, 5.0);
+    var changed = 0;
+    var k = 0;
+    while (k < 49) {
+        if (load64(&p + 8 * k) != load64(&q + 8 * k)) { changed = changed + 1; }
+        k = k + 1;
+    }
+    assert_eq(changed, 5, "five words changed");
+    assert_eq(p.acetylcholine.level == q.acetylcholine.level && p.dopamine.baseline == q.dopamine.baseline, 1,
+      "levels and other transmitters kept");
+    return 0;
+}
+
+# A refused dt leaves every state as it was. The arousal coupling takes its gain and emits its event first, then the
+# circuit's tick refuses.
+fn refusals_leave_state() {
+    test_group("coupling: refused dt leaves every state untouched");
+    var nan: f64 = 0.0 / 0.0;
+    var prof: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&prof);
+    var keep[400];
+    memcpy(&keep, &prof, 392);
+    var t1, v1 = msk_apply_sleep_neurotransmitter_coupling(MSK_SLEEP_STAGE_REM, &prof, 0.2, nan);
+    assert_eq(v1 == MSK_ERR_NON_FINITE_TIME_DELTA && memeq(&keep, &prof, 392) == 1, 1, "sleep");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    memcpy(&keep, &h, 136);
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var t2, v2 = msk_apply_circadian_hpa_coupling(&c, &h, 0.1, -1.0);
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.9;
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var t3, v3 = msk_apply_dmn_hpa_coupling(&d, &h, &p, -1.0);
+    var a: MskAmygdalaState;
+    msk_amygdala_state_default(&a);
+    a.activation = 1.0;
+    a.threat_level = 1.0;
+    var t4, v4 = msk_apply_amygdala_hpa_coupling(&a, &h, 0.3, nan);
+    assert_eq(v2 == MSK_ERR_NEGATIVE_TIME_DELTA && v3 == MSK_ERR_NEGATIVE_TIME_DELTA, 1, "circadian and DMN");
+    assert_eq(v4 == MSK_ERR_NON_FINITE_TIME_DELTA && memeq(&keep, &h, 136) == 1, 1, "and amygdala, the HPA kept");
+    var pfc: MskPfcState;
+    msk_pfc_state_default(&pfc);
+    memcpy(&keep, &pfc, 40);
+    var sl: MskSleepState;
+    msk_sleep_state_default(&sl);
+    var t5, v5 = msk_apply_nt_pfc_coupling(&prof, &pfc, &h, &sl, &a, -1.0);
+    assert_eq(v5 == MSK_ERR_NEGATIVE_TIME_DELTA && memeq(&keep, &pfc, 40) == 1, 1, "PFC");
+    var rp: MskRegionCouplingParams;
+    msk_region_coupling_params_default(&rp);
+    memcpy(&keep, &a, 40);
+    var t6, v6 = msk_apply_nt_amygdala_coupling(&prof, &a, &pfc, &rp, nan);
+    assert_eq(v6 == MSK_ERR_NON_FINITE_TIME_DELTA && memeq(&keep, &a, 40) == 1, 1, "amygdala");
+    var hip: MskHippocampusState;
+    msk_hippocampus_state_default(&hip);
+    memcpy(&keep, &hip, 40);
+    var t7, v7 = msk_apply_nt_hippocampus_coupling(&prof, &hip, &a, &sl, &rp, -1.0);
+    assert_eq(v7 == MSK_ERR_NEGATIVE_TIME_DELTA && memeq(&keep, &hip, 40) == 1, 1, "hippocampus");
+    var bg: MskBasalGangliaState;
+    msk_basal_ganglia_state_default(&bg);
+    memcpy(&keep, &bg, 40);
+    var t8, v8 = msk_apply_nt_basal_ganglia_coupling(&prof, &bg, &pfc, &hip, &rp, -1.0);
+    assert_eq(v8 == MSK_ERR_NEGATIVE_TIME_DELTA && memeq(&keep, &bg, 40) == 1, 1, "basal ganglia");
+    var cb: MskCerebellumState;
+    msk_cerebellum_state_default(&cb);
+    memcpy(&keep, &cb, 40);
+    var t9, v9 = msk_apply_nt_cerebellum_coupling(&prof, &cb, &sl, nan);
+    assert_eq(v9 == MSK_ERR_NON_FINITE_TIME_DELTA && memeq(&keep, &cb, 40) == 1, 1, "cerebellum");
+    var cc: MskCircuit;
+    msk_circuit_new(&cc);
+    var pa = add_pop(&cc, "A", 0.5, 0.1);
+    var pp: *MskNeuralPopulation = msk_circuit_population(&cc, pa);
+    var r0: f64 = pp.rate;
+    var cg: MskCircuitGainParams;
+    msk_circuit_gain_params_default(&cg);
+    var t10, v10 = msk_apply_arousal_circuit_coupling(&prof, &cc, &cg, 1.0, -1.0);
+    assert_eq(v10 == MSK_ERR_NEGATIVE_TIME_DELTA && pp.rate == r0, 1, "arousal-circuit, the circuit kept");
+    msk_circuit_drop(&cc);
+    return 0;
+}
+
+# The three structs through JSON: written and read back bit for bit; a save from before 1.2 (no max_step_seconds)
+# reads with 1.0; the nested structs read by name or as sequences; Debug nests them.
+fn round_trips() {
+    test_group("coupling: the parameter structs through serde");
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    p.dmn_hpa_gain = 0.1 + 0.2;
+    var z: f64 = 0.0;
+    var nz: f64 = -z;
+    var pw = &p;
+    store64(pw + _MSK_CP_REGION + 48, nz);
+    var sb = str_builder_new();
+    var t, v = msk_coupling_params_to_json(sb, &p);
+    var q: MskCouplingParams;
+    var t2, v2 = msk_coupling_params_from_json(load64(sb), load64(sb + 8), &q);
+    assert_eq(ok(t2) == 1 && memeq(&p, &q, 152) == 1, 1, "CouplingParams bit for bit");
+    var sb2 = str_builder_new();
+    str_builder_add_cstr(sb2, "{\"sleep_nt_smoothing\":0.2,\"circadian_hpa_smoothing\":0.1,");
+    str_builder_add_cstr(sb2, "\"dmn_hpa_threshold\":0.3,\"dmn_hpa_gain\":0.4,");
+    str_builder_add_cstr(sb2, "\"dmn_hpa_feedback_reduction\":0.15,\"dmn_hpa_feedback_default\":0.5,");
+    str_builder_add_cstr(sb2, "\"dmn_hpa_feedback_floor\":0.1,\"circuit_gain\":[0.3,0.2,0.1,0.4],");
+    str_builder_add_cstr(sb2, "\"region\":{\"ne_amygdala_gain\":0.3,\"serotonin_amygdala_dampen\":0.2,");
+    str_builder_add_cstr(sb2, "\"pfc_amygdala_inhibit\":0.25,\"amygdala_hpa_gain\":0.3,");
+    str_builder_add_cstr(sb2, "\"ach_hippocampus_encoding\":0.2,");
+    str_builder_add_cstr(sb2, "\"bdnf_neurogenesis\":0.1,\"dopamine_bg_gain\":0.3}}");
+    var r: MskCouplingParams;
+    var t3, v3 = msk_coupling_params_from_json(load64(sb2), load64(sb2 + 8), &r);
+    var d: MskCouplingParams;
+    msk_coupling_params_default(&d);
+    assert_eq(ok(t3) == 1 && memeq(&r, &d, 152) == 1, 1, "a 1.1 save: max_step_seconds 1.0, the rest its Default");
+    var cg: MskCircuitGainParams;
+    var t4, v4 = msk_circuit_gain_params_from_json("[1,2,3]", 7, &cg);
+    assert_eq(v4, MSK_ERR_DESERIALIZE, "CircuitGainParams needs four");
+    var dsb = str_builder_new();
+    var t5, v5 = msk_coupling_params_debug(default_alloc(), dsb, 0, &d);
+    var want = "circuit_gain: CircuitGainParams { k_ne: 0.3, k_glu: 0.2, k_interact: 0.1, k_gaba: 0.4 }, region: ";
+    var hit = 0;
+    var k = 0;
+    while (k + strlen(want) <= load64(dsb + 8)) {
+        if (memeq(load64(dsb) + k, want, strlen(want)) == 1) { hit = 1; }
+        k = k + 1;
+    }
+    assert_eq(hit, 1, "Debug nests the gain struct");
+    return 0;
+}
+
+# Every writer into an 8-byte builder on a refusing allocator: Err(MSK_ERR_OUT_OF_MEMORY), never an exit, never past
+# the buffer.
+fn refused_writers() {
+    test_group("coupling: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var t, v = msk_coupling_params_to_json_a(a, sb, &p);
+    var t2, v2 = msk_coupling_params_debug(a, sb, 1, &p);
+    var pw = &p;
+    var t3, v3 = msk_circuit_gain_params_to_json_a(a, sb, pw + _MSK_CP_CIRCUIT_GAIN);
+    var t4, v4 = msk_region_coupling_params_debug(a, sb, 0, pw + _MSK_CP_REGION);
+    assert_eq(v == MSK_ERR_OUT_OF_MEMORY && v2 == MSK_ERR_OUT_OF_MEMORY, 1, "CouplingParams");
+    assert_eq(v3 == MSK_ERR_OUT_OF_MEMORY && v4 == MSK_ERR_OUT_OF_MEMORY, 1, "the nested structs");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# The couplings' TRACE events (Rust's `trace!` fields in Display form; `?stage` as the variant's name); none at INFO.
+fn events() {
+    test_group("coupling: the events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var prof: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&prof);
+    var t, v = msk_apply_sleep_neurotransmitter_coupling(MSK_SLEEP_STAGE_REM, &prof, 0.2, 0.0);
+    var s1 = "mastishk::coupling: sleep-neurotransmitter coupling applied stage=Rem ach_baseline=0.4 ha_baseline=0.6";
+    assert_eq(_ev_is(s1), 1, "sleep");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    var p: MskCouplingParams;
+    msk_coupling_params_default(&p);
+    var t2, v2 = msk_apply_dmn_hpa_coupling(&d, &h, &p, 0.0);
+    var s2 = "mastishk::coupling: DMN-HPA coupling applied rumination=0 feedback_gain=0.5 crh=0.1";
+    assert_eq(_ev_is(s2), 1, "DMN-HPA");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var cg: MskCircuitGainParams;
+    cg.k_ne = 0.0;
+    cg.k_glu = 0.0;
+    cg.k_interact = 0.0;
+    cg.k_gaba = 0.0;
+    var t3, v3 = msk_apply_arousal_circuit_coupling(&prof, &c, &cg, 1.0, -1.0);
+    var s3 = "mastishk::coupling: arousal-circuit coupling applied gain=1 gaba_pam=1";
+    assert_eq(_ev_prev_is(s3) == 1 && v3 == MSK_ERR_NEGATIVE_TIME_DELTA, 1,
+      "arousal-circuit, just before the tick's refusal");
+    var a: MskAmygdalaState;
+    msk_amygdala_state_default(&a);
+    a.activation = 1.0;
+    a.threat_level = 0.5;
+    a.habituation = 0.0;
+    var t4, v4 = msk_apply_amygdala_hpa_coupling(&a, &h, 0.3, 1.0);
+    assert_eq(_ev_is("mastishk::coupling: amygdala-HPA coupling applied threat=0.5"), 1, "amygdala-HPA");
+    var cb: MskCerebellumState;
+    msk_cerebellum_state_default(&cb);
+    cb.adaptation_rate = 0.25;
+    var sl: MskSleepState;
+    msk_sleep_state_default(&sl);
+    var t5, v5 = msk_apply_nt_cerebellum_coupling(&prof, &cb, &sl, 0.0);
+    assert_eq(_ev_is("mastishk::coupling: NT-cerebellum coupling applied adaptation=0.25"), 1, "cerebellum");
+    _msk_log_apply(LOG_INFO);
+    var before = _ev_count;
+    var t6, v6 = msk_apply_sleep_neurotransmitter_coupling(MSK_SLEEP_STAGE_REM, &prof, 0.2, 1.0);
+    assert_eq(_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    msk_circuit_drop(&c);
+    return 0;
+}
+
+# ── the events' capture ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_prev[512];
+var _ev_prev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message and the one before it.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    memcpy(&_ev_prev, &_ev_buf, 512);
+    _ev_prev_len = _ev_len;
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the event before the last one is `want`.
+fn _ev_prev_is(want) {
+    var n = strlen(want);
+    if (_ev_prev_len != n) { return 0; }
+    return memeq(&_ev_prev, want, n);
+}
+
+# 1 if the last event's message is `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Runs the coupling suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    sleep_nt_targets_wake();
+    sleep_nt_targets_rem();
+    sleep_nt_targets_nrem3();
+    apply_sleep_nt_coupling_converges();
+    sleep_nt_coupling_negative_dt();
+    circadian_hpa_tracks_morning();
+    circadian_hpa_tracks_night();
+    dmn_hpa_below_threshold_no_stress();
+    dmn_hpa_above_threshold_stresses();
+    dmn_hpa_reduces_feedback_gain();
+    dmn_hpa_restores_feedback();
+    circuit_gain_default_params();
+    circuit_gain_clamped_low();
+    circuit_gain_clamped_high();
+    apply_arousal_circuit_coupling();
+    composite_arousal_awake();
+    composite_arousal_asleep_nrem();
+    composite_arousal_asleep_rem();
+    composite_stress();
+    composite_stress_high_components();
+    unknown_stage();
+    sleep_coupling_touches_five();
+    refusals_leave_state();
+    round_trips();
+    refused_writers();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

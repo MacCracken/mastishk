@@ -54,6 +54,8 @@ include "src/circuit.cyr"
 include "src/spiking_data.cyr"
 include "src/spike_heap.cyr"
 include "src/spiking.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -82,6 +84,7 @@ var _fz_regions = 0;
 var _fz_circuits = 0;
 var _fz_spiking = 0;
 var _fz_networks = 0;
+var _fz_coupling = 0;
 var _fz_net[248];
 var _fz_inputs = 0;
 
@@ -409,6 +412,7 @@ fn fuzz_regions(v) {
     fuzz_region(v, 5, &_MSK_EEG_STATE_FIELDS);
     fuzz_circuit(v);
     fuzz_spiking(v);
+    fuzz_coupling(v);
     var kw[8];
     if (_msk_jr_unit(v, &_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, &kw) == 1) {
         if (load64(&kw) < 0 || load64(&kw) >= MSK_EEG_BAND_COUNT) { _fz_bad = _fz_bad + 1; }
@@ -469,6 +473,34 @@ fn fuzz_spiking(v) {
         _fz_networks = _fz_networks + 1;
         fz_network(&nw);
         msk_spiking_network_drop(&nw);
+    }
+    return 0;
+}
+
+# The coupling readers on one parsed input: an accepted CircuitGainParams, RegionCouplingParams or CouplingParams
+# holds finite f64s only (its 4, 7 or 19 words).
+fn fuzz_coupling(v) {
+    var w[160];
+    var n = 0;
+    if (_msk_jr_f64_fields(v, &w, 4, &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS) == 1) { n = 4; }
+    fz_coupling_words(&w, n);
+    n = 0;
+    if (_msk_jr_f64_fields(v, &w, 7, &_MSK_REGION_COUPLING_PARAMS_FIELDS) == 1) { n = 7; }
+    fz_coupling_words(&w, n);
+    n = 0;
+    if (_msk_coupling_params_from_node(v, &w) == 1) { n = 19; }
+    fz_coupling_words(&w, n);
+    return 0;
+}
+
+# One coupling read of `n` f64s at `w` (none for n = 0): counts it, and each is finite.
+fn fz_coupling_words(w, n) {
+    if (n == 0) { return 0; }
+    _fz_coupling = _fz_coupling + 1;
+    var j = 0;
+    while (j < n) {
+        if (fz_finite(load64(w + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+        j = j + 1;
     }
     return 0;
 }
@@ -575,7 +607,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 58);
+    var seeds = alloc(8 * 60);
     var fzn: *MskSpikingNetwork = &_fz_net;
     msk_spiking_network_new(fzn);
     var fzl: MskLifNeuron;
@@ -756,6 +788,13 @@ fn main() {
     str_builder_add_cstr(sqb, "[[0.5,0]],0.5,0.5,null]");
     str_builder_putc(sqb, 0);
     store64(seeds + 456, load64(sqb));
+    var cpx: MskCouplingParams;
+    msk_coupling_params_default(&cpx);
+    var cpb = str_builder_new();
+    var cp0, cp1 = msk_coupling_params_to_json(cpb, &cpx);
+    str_builder_putc(cpb, 0);
+    store64(seeds + 464, load64(cpb));
+    store64(seeds + 472, "[0.2,0.1,0.3,0.4,0.15,0.5,0.1,[0.3,0.2,0.1,0.4],[0.3,0.2,0.25,0.3,0.2,0.1,0.3]]");
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -767,7 +806,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(58)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(60)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -816,6 +855,8 @@ fn main() {
     fmt_int(_fz_networks);
     print(", SpikingNetwork inputs accepted (set_inputs and set_input): ", 61);
     fmt_int(_fz_inputs);
+    print(", as a coupling parameter struct (reads, of 3 readers): ", 56);
+    fmt_int(_fz_coupling);
     println(")");
     return 0;
 }
