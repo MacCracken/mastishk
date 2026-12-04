@@ -1,7 +1,7 @@
 # Probe 9 (port plan §5 step 9, D5): rasayan 2.0.1 as mastishk's optional `[deps.rasayan]`. `cyrius deps --features
 # biochemistry` resolves it at its tag (commit-pinned in cyrius.lock) and vendors dist/rasayan.cyr as lib/rasayan.cyr.
-# This probe compiles mastishk's [lib] modules and rasayan's bundle into one program, as [lib.biochemistry] will (M7),
-# and calls the eight bridges src/biochemistry.cyr will call, on fixed inputs. run.sh requires the build to be
+# This probe compiles mastishk's [lib] modules and rasayan's bundle into one program, as [lib.biochemistry] does
+# (M7 part 2), and calls the eight bridges src/biochemistry.cyr calls, on fixed inputs. run.sh requires the build to be
 # warning-free and the output identical on x86_64 ELF, aarch64 and PE; scripts/probes/p9_names.py checks that no
 # top-level name of rasayan's bundle collides with one of mastishk's (Cyrius keeps the last of two silently).
 #

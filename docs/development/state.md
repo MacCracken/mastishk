@@ -56,8 +56,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M6 part 3d: the reference sessions, P5's BrainState half | done 2026-12-04 |
 | **M6** | **done 2026-12-04** (its last test, which calls the bridge, ported with M7 part 1) |
 | M7 part 1: bridge | done 2026-12-04 |
-| M7 part 2: biochemistry | next |
-| M8 | — |
+| M7 part 2: biochemistry, `[lib.biochemistry]` | done 2026-12-04 |
+| **M7** | **done 2026-12-04**: every Rust module ported, 325 of 325 tests |
+| M8: release 2.0.0 | next |
 
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
@@ -656,6 +657,24 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   one parity summary, warning-free; function coverage 99% (598 of 601); P5 zero growth in both halves; surface
   parity 0 missing; the ledger 318 of 325 with brain and bridge ported.
 
+**M7 part 2, 2026-12-04 (biochemistry):**
+- **`src/biochemistry.cyr`** in `[lib.biochemistry]` (`dist/mastishk-biochemistry.cyr`, its consumer including
+  rasayan 2.0.1's bundle first): PrecursorState and BiochemFlux with codecs and Debug, `msk_compute_biochem_flux`
+  through an out-pointer, its flux in f64 (ADR 002 row 24), `apply_biochem_flux`, the kinetic wrappers. Data
+  generated: `src/biochemistry_data.cyr`.
+- **Rows:** biochemistry 1,258 (B 1,164, A 94), all ok, in a second harness, `tests/parity_biochemistry.tcyr`: with
+  rasayan in the main one, its static data passed the compiler's 128 KiB advisory. The gates compare each target's
+  set of summaries. gen.py models rasayan's eight bridges from `lib/rasayan.cyr`'s text.
+- **Tests:** `tests/biochemistry.tcyr`, 20 assertions. **The ledger reads 325 of 325.**
+- **Fuzz:** `tests/biochemistry.fcyr`, the two readers (5,571 and 6,250 reads of 50,000). **Benches:**
+  `tests/biochemistry.bcyr`, four (no Rust twins).
+- **Surface parity:** biochemistry 13 of 13; no module scheduled; 0 missing.
+- **Benches** (no Rust twins; median of three, `hpa_tick` at 335–336 ns): `compute_biochem_flux` 149 ns,
+  `apply_biochem_flux` 86 ns, `cortisol_kinetic` 48 ns, `melatonin_kinetic` 33 ns.
+- **Gates:** `scripts/gates.sh` exits 0 in 536 s on its first run: 111,512 rows ok and 16 accepted, and biochemistry's
+  1,258 ok, on four targets, one set of two summaries across them, warning-free; function coverage 99% (613 of 616);
+  P5 zero growth in both halves; surface parity 0 missing; the ledger 325 of 325.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -672,31 +691,32 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
     `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
     `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr`, `src/brain.cyr` and `src/bridge.cyr`
-    (their data generated),
+    in `[lib]`, and `src/biochemistry.cyr` in `[lib.biochemistry]` (their data generated),
     with `src/spike_heap.cyr` (std's BinaryHeap, ledger L5);
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 111,528 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 112,786 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
   inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
-  5,210, coupling 15,555, brain 4,150, bridge 792): 111,512 ok and 16 accepted (ADR 004) on three targets.
+  5,210, coupling 15,555, brain 4,150, bridge 792, biochemistry 1,258): 112,770 ok and 16 accepted (ADR 004) on
+  three targets, biochemistry's in `tests/parity_biochemistry.tcyr`.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 181, `tests/bridge.tcyr` 29; the smoke
+  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 181, `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20; the smoke
   suite 2.
-- **Rust test ledger:** 318 of 325 (289 unit, 36 integration). None is due unported.
+- **Rust test ledger:** 325 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
   part 4 states', the region states', DmnState's, the EEG types', the circuit types' and the spiking types'
   codecs, SpikingNetwork's reader, each accepted network then ticked, its set_inputs and set_input, the three
   coupling parameter structs' readers, brain's six leaf-type readers and BrainState's, each brain read then
-  ticked). **Benches:** 67 in `tests/mastishk.bcyr`,
-  seventeen Rust twins. **Probes:** P5's two soaks (the network, BrainState) are gated.
+  ticked; and, in `tests/biochemistry.fcyr`, PrecursorState's and BiochemFlux's). **Benches:** 67 in `tests/mastishk.bcyr` and 4 in
+  `tests/biochemistry.bcyr`, seventeen Rust twins. **Probes:** P5's two soaks (the network, BrainState) are gated.
 
 ## Dependencies
 
@@ -712,8 +732,9 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M7 part 2: `biochemistry.rs` (246 lines: four functions over rasayan 2.0.1 behind `[lib.biochemistry]`, its 7 tests),
-P9's check that rasayan builds beside mastishk carried into the module; then M8.
+M8, release 2.0.0 (plan §7): the example as `docs/examples/basic.cyr` and its `.expected`;
+`docs/guides/migration-2.0.md` (ADR 002's rows, D1, D4, the profiles); the benchmark record complete (17 of 17 twins
+measured); `VERSION` 2.0.0 and the release workflow. Surface parity and the test ledger are complete already.
 
 Open for the maintainer:
 - The `exp` cache. A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments (60 of the

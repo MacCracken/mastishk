@@ -1216,3 +1216,38 @@ every row).
   `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (598 of 601); P5
   on ELF with 0 allocations attempted in both halves; surface parity 0 missing (bridge 35 of 35), the ledger 318 of
   325 with every due test ported (brain and bridge among the checked modules).
+
+### 4.30 biochemistry and `[lib.biochemistry]` (M7 part 2, 2026-12-04)
+
+- **The bundle:** `[lib.biochemistry]` is `[lib]` plus `src/biochemistry_data.cyr` and `src/biochemistry.cyr`
+  (`dist/mastishk-biochemistry.cyr`, 48 modules). It does not carry rasayan: a consumer includes rasayan 2.0.1's
+  bundle ahead of it, as P9 did. A consumer's program of the two builds warning-free (1.95 MB unstripped; `[lib]`
+  alone 1.58 MB), and P9's name check still finds none of rasayan's 1,442 names among mastishk's 1,693.
+- **The model of rasayan:** the flux is six of rasayan's bridges, which rasayan 2.0.1 ports from its own Rust with
+  input guards (NaN, infinite or negative inputs read as 0; the clearance rates floored at 0.01). gen.py transcribes
+  them, their Michaelis-Menten core, the guards and `_ry_max` from `lib/rasayan.cyr` (tag-pinned in `cyrius.lock` and
+  tracked), read as text: `RY_TEXTS` holds each function whole, comments stripped and whitespace folded, so a moved
+  tag fails gen.py before any row is written. biochemistry.rs's own statements are pinned as every module's are.
+- **Rows:** 1,258, all ok (B 1,164, A 94): compute_biochem_flux over 28 precursor sets and each of the 7 fields over 14
+  edges; apply_biochem_flux over 3 profiles (the default, a seeded one, one with NaN synthesis rates) × 10 fluxes (a
+  GABA / glutamate ratio of exactly 0.5 and one ulp past it, values under the floors, NaN, inf) × 9 blends (0, −0,
+  1.5 and −1 clamped, NaN, inf); the kinetic wrappers over 8 × 8 × 6 inputs each; both structs' codecs.
+- **A second harness:** with lib/rasayan.cyr in `tests/parity.tcyr`, that harness's static data was 147,120 bytes,
+  past the compiler's 128 KiB advisory (a warning, which the gates treat as a failure). `tests/parity_biochemistry.tcyr`
+  replays biochemistry on its minimal includes (the numerics, logging, JSON, Debug, the transmitter profile, rasayan,
+  biochemistry) and skips every other module; `tests/parity.tcyr` skips biochemistry. Both share
+  `tests/parity_core.cyr`. `scripts/gates.sh` now compares each target's set of summaries and requires every one to
+  read 0 failing. Fuzz and benches split the same way (`tests/biochemistry.fcyr`, `tests/biochemistry.bcyr`).
+- **Tests:** biochemistry.rs's 7 (8 assertions) and 12 more: apply_biochem_flux's branches, floors and clamp, the
+  flux as rasayan's values, round trips, refused writers, the TRACE event. **The ledger reads 325 of 325**, and
+  surface parity has no module left scheduled.
+- **Fuzz:** 5,571 inputs read as a PrecursorState (each then run through both functions) and 6,250 as a BiochemFlux,
+  of 50,000; every accepted word finite.
+- **Benches** (no Rust twins; medians of three at a load of 2.5–3.0, the `hpa_tick` control at 335–336 ns):
+  `compute_biochem_flux` 149 ns (148–149), six rasayan calls at the default precursors; `apply_biochem_flux` 86 ns
+  (85–86), six blends on a profile; `cortisol_kinetic` 48 ns and `melatonin_kinetic` 33 ns, one rasayan call each.
+- **Gates:** `scripts/gates.sh` exits 0 in 536 s on its first run: on ELF, `--bounds`, PE and aarch64 the main
+  harness reads 111,512 rows ok and 16 accepted and the biochemistry harness 1,258 ok, one set of two summaries
+  across the targets, warning-free; function coverage 99% (613 of 616); both fuzz files pass; P5 on ELF with 0
+  allocations attempted in both halves; P9 identical on all three targets; surface parity 0 missing
+  (biochemistry 13 of 13), the ledger 325 of 325.

@@ -1,0 +1,264 @@
+# parity_biochemistry.tcyr — replays the biochemistry module's golden rows (tests/golden/biochemistry.tsv) against
+# src/biochemistry.cyr on rasayan 2.0.1's bundle (M7 part 2).
+#
+# The second harness on tests/parity_core.cyr: [lib.biochemistry] needs lib/rasayan.cyr, and with it in
+# tests/parity.tcyr that harness's static data passes the compiler's 128 KiB advisory (a consumer's program of rasayan
+# and dist/mastishk-biochemistry.cyr builds clean). So this one includes only what biochemistry needs and replays
+# only its module; tests/parity.tcyr skips it (`_par_skip`). Rows, classes and outcomes as tests/parity.tcyr's.
+#
+# - compute_biochem_flux: the precursors (7 words) in, the flux (6) out;
+# - apply_biochem_flux: the profile (49 words), the flux (6) and the blend in, the profile out;
+# - cortisol_kinetic, melatonin_kinetic: three inputs in, the f64 out;
+# - PrecursorState (Default, JSON, Debug, documents) and BiochemFlux (JSON, Debug, documents).
+
+include "tests/ulp.cyr"
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "lib/rasayan.cyr"
+include "src/biochemistry_data.cyr"
+include "src/biochemistry.cyr"
+include "tests/parity_core.cyr"
+
+alloc_init();
+
+var _par_jsb = 0;
+var _par_jarena = 0;
+
+# The Rust variant name of an error code (src/error.cyr).
+#must_use
+fn _par_error_name(code): i64 {
+    return msk_error_name(code);
+}
+
+# Loads `n` input words, from input `k0` on, into `w`.
+fn _par_load_words(w, k0, n) {
+    var j = 0;
+    while (j < n) {
+        store64(w + 8 * j, _par_in(k0 + j));
+        j = j + 1;
+    }
+    return 0;
+}
+
+# Appends the `n` f64 words at `w`.
+fn _par_got_words(w, n) {
+    var k = 0;
+    while (k < n) {
+        _par_got_f(load64(w + 8 * k));
+        k = k + 1;
+    }
+    return 0;
+}
+
+# Input token k, an `s:` token, decoded into a fresh buffer (a NUL byte allowed); its length goes to *lenp. 0 if the
+# token is no `s:` token or an escape is malformed. (tests/parity.tcyr's.)
+fn _par_in_bytes(k, lenp): i64 {
+    var at = k * 8;
+    if (k >= _par_in_n || load64(_par_in_k + at) != 115) { return 0; }
+    var p = load64(_par_in_v + at);
+    var len = load64(_par_in_l + at);
+    var out = alloc(len + 1);
+    if (out == 0) { return 0; }
+    var n = 0;
+    var j = 0;
+    while (j < len) {
+        var c = load8(p + j);
+        if (c == 37) {
+            if (j + 2 >= len) { return 0; }
+            var hi = _par_hex_upper(load8(p + j + 1));
+            var lo = _par_hex_upper(load8(p + j + 2));
+            if (hi < 0 || lo < 0) { return 0; }
+            c = hi * 16 + lo;
+            j = j + 3;
+        } else {
+            j = j + 1;
+        }
+        store8(out + n, c);
+        n = n + 1;
+    }
+    store64(lenp, n);
+    return out;
+}
+
+# A Result's refusal as E:<variant>, or the `n` words at `w`.
+fn _par_got_result_words(t, v, w, n) {
+    if (is_err_result(t) == 1) {
+        _par_got_err(v);
+    } else {
+        _par_got_words(w, n);
+    }
+    return 0;
+}
+
+# A struct's rows (`kind` 1 PrecursorState, 2 BiochemFlux; `nf` words) named under `ty`: Default (PrecursorState
+# only), to_json, debug and from_json. 1 handled, 0 no such row, -1 unusable.
+fn _par_bio_struct(kind, nf, fp, fl, ty): i64 {
+    var tl = strlen(ty);
+    if (fl <= tl || memeq(fp, ty, tl) == 0) { return 0; }
+    var mp = fp + tl;
+    var ml = fl - tl;
+    var n = _par_in_n;
+    var w[56];
+    if (kind == 1 && _par_eq(mp, ml, "default") == 1 && n == 0) {
+        msk_precursor_state_default(&w);
+        _par_got_words(&w, nf);
+        return 1;
+    }
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    if (_par_eq(mp, ml, "to_json") == 1 && n == nf) {
+        _par_load_words(&w, 0, nf);
+        store64(sb + 8, 0);
+        var t = 0;
+        var v = 0;
+        if (kind == 1) {
+            t, v = msk_precursor_state_to_json(sb, &w);
+        } else {
+            t, v = msk_biochem_flux_to_json(sb, &w);
+        }
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(mp, ml, "debug") == 1 && n == nf) {
+        _par_load_words(&w, 0, nf);
+        var alt = 0;
+        while (alt < 2) {
+            store64(sb + 8, 0);
+            var t2 = 0;
+            var v2 = 0;
+            if (kind == 1) {
+                t2, v2 = msk_precursor_state_debug(default_alloc(), sb, alt, &w);
+            } else {
+                t2, v2 = msk_biochem_flux_debug(default_alloc(), sb, alt, &w);
+            }
+            if (is_err_result(t2) == 1) { return 0 - 1; }
+            _par_got_text(load64(sb), load64(sb + 8));
+            alt = alt + 1;
+        }
+        return 1;
+    }
+    if (_par_eq(mp, ml, "from_json") == 1 && n == 1) {
+        if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+        reset_via(_par_jarena);
+        var lw[8];
+        var dp = _par_in_bytes(0, &lw);
+        if (dp == 0) { return 0 - 1; }
+        var t3 = 0;
+        var v3 = 0;
+        if (kind == 1) {
+            t3, v3 = msk_precursor_state_from_json_a(_par_jarena, dp, load64(&lw), &w);
+        } else {
+            t3, v3 = msk_biochem_flux_from_json_a(_par_jarena, dp, load64(&lw), &w);
+        }
+        _par_got_result_words(t3, v3, &w, nf);
+        return 1;
+    }
+    return 0;
+}
+
+# The biochemistry rows.
+fn _par_biochemistry(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "biochemistry::compute_biochem_flux") == 1 && n == 7) {
+        var p[56];
+        _par_load_words(&p, 0, 7);
+        var fx[48];
+        msk_compute_biochem_flux(&p, &fx);
+        _par_got_words(&fx, 6);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "biochemistry::apply_biochem_flux") == 1 && n == 56) {
+        var nt[392];
+        _par_load_words(&nt, 0, 49);
+        var fl6[48];
+        _par_load_words(&fl6, 49, 6);
+        var blend: f64 = _par_in(55);
+        msk_apply_biochem_flux(&nt, &fl6, blend);
+        _par_got_words(&nt, 49);
+        return 1;
+    }
+    var k = 0;
+    if (_par_eq(fp, fl, "biochemistry::cortisol_kinetic") == 1) { k = 1; }
+    if (_par_eq(fp, fl, "biochemistry::melatonin_kinetic") == 1) { k = 2; }
+    if (k != 0 && n == 3) {
+        var a0: f64 = _par_in(0);
+        var a1: f64 = _par_in(1);
+        var a2: f64 = _par_in(2);
+        var r: f64 = 0.0;
+        if (k == 1) {
+            r = msk_cortisol_kinetic(a0, a1, a2);
+        } else {
+            r = msk_melatonin_kinetic(a0, a1, a2);
+        }
+        _par_got_f(r);
+        return 1;
+    }
+    var r2 = _par_bio_struct(1, 7, fp, fl, "biochemistry::PrecursorState::");
+    if (r2 == 0) { r2 = _par_bio_struct(2, 6, fp, fl, "biochemistry::BiochemFlux::"); }
+    return r2;
+}
+
+# ── the hooks tests/parity_core.cyr calls ──
+
+# Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
+fn _par_dispatch(mp, ml, fp, fl): i64 {
+    _par_got_n = 0;
+    if (_par_eq(mp, ml, "biochemistry") == 1) { return _par_biochemistry(fp, fl); }
+    return 0;
+}
+
+# Class C is 0 ulp for every function (ADR 003); this module has no class-C rows.
+#must_use
+fn _par_c_bound(fp, fl): i64 {
+    return 0;
+}
+
+# No row of this module is an accepted divergence.
+#must_use
+fn _par_accepted(fp, fl, ip, il): i64 {
+    return 0;
+}
+
+# No accepted rows are summed quietly.
+#must_use
+fn _par_accepted_quiet(adr): i64 {
+    return 0;
+}
+
+# Every printed accepted row gets its bit pair.
+#must_use
+fn _par_accepted_bits(adr): i64 {
+    return 1;
+}
+
+# No shadow comparisons here.
+fn _par_shadows(mp, ml, fp, fl, cls) {
+    return 0;
+}
+
+# No module-specific summary lines.
+fn _par_module_done(mp, ml) {
+    return 0;
+}
+
+# Only biochemistry runs here; tests/parity.tcyr replays every other module.
+#must_use
+fn _par_skip(mp, ml): i64 {
+    if (_par_eq(mp, ml, "biochemistry") == 1) { return 0; }
+    return 1;
+}
+
+var exit_code = _par_main();
+sys_exit_group(exit_code);

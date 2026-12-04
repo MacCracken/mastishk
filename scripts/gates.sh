@@ -96,15 +96,20 @@ for t in '' --bounds --win --aarch64; do
     warns=$(grep -i warning "$log" | grep -viE "$KNOWN" | wc -l)
     echo "mastishk warning lines: $warns"
     [ "$rc" -eq 0 ] || FAILED+=("cyrius test $t (exit $rc)")
+    # Two harnesses since M7 part 2 (tests/parity.tcyr, and tests/parity_biochemistry.tcyr beside rasayan): every
+    # summary they print must be clean.
     grep -qE 'parity summary: .* 0 failing' "$log" || FAILED+=("cyrius test $t (no clean parity summary)")
+    grep -E 'parity summary' "$log" | grep -qvE ' 0 failing' && FAILED+=("cyrius test $t (a failing parity summary)")
     grep -qE '^[1-9][0-9]* passed, 0 failed$' "$log" || FAILED+=("cyrius test $t (no clean file summary)")
     [ "$warns" -eq 0 ] || FAILED+=("cyrius test $t ($warns mastishk warning lines)")
 done
 # The same corpus result on every target: one summary line, and the same per-function lines apart from the ungated
 # builtin shadow lines (x87 on x86_64, the polyfills on aarch64: port-parity.md §2a).
 echo "=== three targets: parity summaries and per-function lines"
-sums=$(for t in _elf --bounds --win --aarch64; do grep -E 'parity summary' "$OUT/test$t.log"; done | sort -u | wc -l)
-echo "distinct parity summary lines across ELF, --bounds, PE, aarch64: $sums"
+# Each target's summaries (one per harness) as one line, so the targets compare as sets.
+sums=$(for t in _elf --bounds --win --aarch64; do grep -E 'parity summary' "$OUT/test$t.log" | sort | paste -sd '|' -
+    done | sort -u | wc -l)
+echo "distinct parity summary sets across ELF, --bounds, PE, aarch64: $sums"
 [ "$sums" -eq 1 ] || FAILED+=("parity summaries differ across targets ($sums distinct)")
 gated() { grep -vE '^note:|^ +note: CYRIUS_TARGET_WIN|^warning:lib/|~ f64_(exp|ln|cos) builtin' "$1"; }
 for t in --bounds --win --aarch64; do

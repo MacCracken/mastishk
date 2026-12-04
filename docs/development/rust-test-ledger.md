@@ -6,12 +6,12 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 318 ported; 7 at M7.
+**325 Rust tests:** 325 ported; none left.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
 | `src/autonomic.rs` | 3 | 3 | 0 | — |
-| `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
+| `src/biochemistry.rs` | 7 | 7 | 0 | — |
 | `src/brain.rs` | 24 | 24 | 0 | — |
 | `src/bridge.rs` | 15 | 15 | 0 | — |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
@@ -30,7 +30,7 @@
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 32 | 0 | — |
 | `tests/integration.rs` | 36 | 36 | 0 | — |
-| **Total** | **325** | **318** | **0** | |
+| **Total** | **325** | **325** | **0** | |
 
 ## Where each is ported
 
@@ -39,6 +39,13 @@
 | `src/autonomic.rs` `test_default_parasympathetic_dominant` | `tests/autonomic.tcyr` `default_parasympathetic_dominant` |
 | `src/autonomic.rs` `test_hrv_reflects_balance` | `tests/autonomic.tcyr` `hrv_reflects_balance` |
 | `src/autonomic.rs` `test_serde_roundtrip` | `tests/autonomic.tcyr` `serde_roundtrip` |
+| `src/biochemistry.rs` `test_apply_biochem_flux_full_blend` | `tests/biochemistry.tcyr` `apply_biochem_flux_full_blend` |
+| `src/biochemistry.rs` `test_apply_biochem_flux_zero_blend` | `tests/biochemistry.tcyr` `apply_biochem_flux_zero_blend` |
+| `src/biochemistry.rs` `test_compute_biochem_flux` | `tests/biochemistry.tcyr` `compute_biochem_flux` |
+| `src/biochemistry.rs` `test_cortisol_kinetic` | `tests/biochemistry.tcyr` `cortisol_kinetic` |
+| `src/biochemistry.rs` `test_default_precursors` | `tests/biochemistry.tcyr` `default_precursors` |
+| `src/biochemistry.rs` `test_depleted_tryptophan_reduces_serotonin` | `tests/biochemistry.tcyr` `depleted_tryptophan_reduces_serotonin` |
+| `src/biochemistry.rs` `test_melatonin_kinetic` | `tests/biochemistry.tcyr` `melatonin_kinetic` |
 | `src/brain.rs` `test_all_values_finite_after_extended_simulation` | `tests/brain.tcyr` `all_values_finite_after_extended_simulation` |
 | `src/brain.rs` `test_arousal_drops_during_sleep` | `tests/brain.tcyr` `arousal_drops_during_sleep` |
 | `src/brain.rs` `test_circadian_drives_hpa_baseline` | `tests/brain.tcyr` `circadian_drives_hpa_baseline` |

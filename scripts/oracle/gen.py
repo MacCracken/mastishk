@@ -9176,13 +9176,288 @@ def bridge_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── biochemistry (M7 part 2) ──
+#
+# biochemistry.rs (`[lib.biochemistry]`): PrecursorState (7 f32 fields, a Default), BiochemFlux (6 f32 fields, no
+# Default), compute_biochem_flux over six of rasayan's bridges, apply_biochem_flux, and two wrappers over its hormonal
+# bridges. Under D1 the `f64::from` widenings and `as f32` narrowings vanish: the flux is rasayan's f64 values. The
+# rasayan bridges are modelled from rasayan 2.0.1's own Cyrius (lib/rasayan.cyr, tag-pinned and tracked), read as
+# text: RY_TEXTS pins every function the model transcribes, comments stripped and whitespace folded.
+
+PR_FIELDS = ["tryptophan", "tyrosine", "choline", "acetyl_coa", "glutamine", "pomc_activity", "enzyme_activity"]
+BF_FIELDS = ["serotonin_synthesis", "dopamine_level", "norepinephrine_level", "gaba_glutamate_ratio",
+             "acetylcholine_level", "endorphin_level"]
+PLAIN["PrecursorState"] = ("biochemistry", PR_FIELDS)
+PLAIN["BiochemFlux"] = ("biochemistry", BF_FIELDS)
+STATE_OPS["PrecursorState"] = (None, [], [], (), [])
+
+RY_TEXTS = [
+    "const RY_NEUROTRANSMITTER_MIN_CLEARANCE_RATE = 0.01;",
+    "fn _ry_max(a: f64, b: f64): f64 { if (b != b) { return a; } if (a > b) { return a; } return b; }",
+    "fn _ry_guard_conc(x: f64): f64 { if (_ry_is_finite(x) == 1 && x > 0.0) { return x; } return 0.0; }",
+    "fn _ry_guard_unit(x: f64): f64 { if (x != x) { return 0.0; } if (x < 0.0) { return 0.0; } if (x > 1.0) { "
+    "return 1.0; } return x; }",
+    "fn ry_michaelis_menten(substrate: f64, vmax: f64, km: f64): f64 { var s: f64 = _ry_guard_conc(substrate); "
+    "var denom: f64 = km + s; if (denom > 0.0) { var r: f64 = vmax * s / denom; return r; } return 0.0; }",
+    "fn _ry_neurotransmitter_steady_state_level(synthesis: f64, clearance_rate: f64): f64 { var rate: f64 = "
+    "_ry_max(clearance_rate, RY_NEUROTRANSMITTER_MIN_CLEARANCE_RATE); var r: f64 = synthesis / rate; return r; }",
+    "fn ry_serotonin_synthesis_rate(tryptophan: f64, enzyme_activity: f64): f64 { var trp: f64 = "
+    "_ry_guard_conc(tryptophan); var act: f64 = _ry_guard_conc(enzyme_activity); var r: f64 = "
+    "ry_michaelis_menten(trp, 0.05 * act, 2.0); return r; }",
+    "fn ry_dopamine_level(tyrosine: f64, th_activity: f64, reuptake_rate: f64): f64 { var tyr: f64 = "
+    "_ry_guard_conc(tyrosine); var act: f64 = _ry_guard_conc(th_activity); var synthesis: f64 = "
+    "ry_michaelis_menten(tyr, 0.08 * act, 2.0); var r: f64 = _ry_neurotransmitter_steady_state_level(synthesis, "
+    "reuptake_rate); return r; }",
+    "fn ry_gaba_glutamate_ratio(gaba_synthesis: f64, glutamate_level: f64): f64 { var glu: f64 = "
+    "_ry_guard_conc(glutamate_level); var eps: f64 = 0x3CB0000000000000; if (glu > eps) { var gaba: f64 = "
+    "_ry_guard_conc(gaba_synthesis); var r: f64 = gaba / glu; return r; } return 0.0; }",
+    "fn ry_norepinephrine_level(dopamine: f64, dbh_activity: f64, degradation_rate: f64): f64 { var da: f64 = "
+    "_ry_guard_conc(dopamine); var act: f64 = _ry_guard_conc(dbh_activity); var synthesis: f64 = "
+    "ry_michaelis_menten(da, 0.04 * act, 0.5); var r: f64 = _ry_neurotransmitter_steady_state_level(synthesis, "
+    "degradation_rate); return r; }",
+    "fn ry_acetylcholine_level(choline: f64, acetyl_coa: f64, ache_rate: f64): f64 { var cho: f64 = "
+    "_ry_guard_conc(choline); var choline_sat: f64 = ry_michaelis_menten(cho, 1.0, 1.0); var accoa_sat: f64 = "
+    "_ry_guard_unit(acetyl_coa); var synthesis: f64 = 0.1 * choline_sat * accoa_sat; var r: f64 = "
+    "_ry_neurotransmitter_steady_state_level(synthesis, ache_rate); return r; }",
+    "fn ry_endorphin_level(pomc_activity: f64, degradation_rate: f64): f64 { var act: f64 = "
+    "_ry_guard_conc(pomc_activity); var synthesis: f64 = 0.01 * act; var r: f64 = "
+    "_ry_neurotransmitter_steady_state_level(synthesis, degradation_rate); return r; }",
+    "fn ry_cortisol_from_hpa(crh: f64, acth: f64, feedback: f64): f64 { var crh_c: f64 = _ry_guard_conc(crh); "
+    "var acth_drive: f64 = ry_michaelis_menten(crh_c, 0.1, 0.5); var acth_c: f64 = _ry_guard_conc(acth); var "
+    "effective_acth: f64 = acth_drive + acth_c; var cortisol_drive: f64 = ry_michaelis_menten(effective_acth, 0.08, "
+    "0.5); var fb: f64 = _ry_guard_conc(feedback); var r: f64 = cortisol_drive / (1.0 + fb / 2.0); return r; }",
+    "fn ry_melatonin_from_serotonin(serotonin: f64, nat_activity: f64, light_suppression: f64): f64 { var light: "
+    "f64 = _ry_guard_unit(light_suppression); var light_factor: f64 = 1.0 / (1.0 + light * 5.0); var sero: f64 = "
+    "_ry_guard_conc(serotonin); var act: f64 = _ry_guard_conc(nat_activity); var vmax: f64 = 0.05 * act * "
+    "light_factor; var r: f64 = ry_michaelis_menten(sero, vmax, 0.5); return r; }",
+]
+
+# biochemistry.rs's statements the model transcribes (comments stripped, whitespace folded).
+BIO_TEXTS = [
+    "let ea = f64::from(precursors.enzyme_activity);",
+    "serotonin_synthesis: rasayan::neurotransmitter::serotonin_synthesis_rate( f64::from(precursors.tryptophan), "
+    "ea, ) as f32,",
+    "dopamine_level: rasayan::neurotransmitter::dopamine_level( f64::from(precursors.tyrosine), ea, 0.05, ) as f32,",
+    "norepinephrine_level: rasayan::neurotransmitter::norepinephrine_level( f64::from(precursors.tyrosine) * 0.5, "
+    "ea, 0.03, ) as f32,",
+    "gaba_glutamate_ratio: rasayan::neurotransmitter::gaba_glutamate_ratio( f64::from(precursors.glutamine) * 0.4, "
+    "f64::from(precursors.glutamine) * 0.6, ) as f32,",
+    "acetylcholine_level: rasayan::neurotransmitter::acetylcholine_level( f64::from(precursors.choline), "
+    "f64::from(precursors.acetyl_coa), 0.2, ) as f32,",
+    "endorphin_level: rasayan::neurotransmitter::endorphin_level( f64::from(precursors.pomc_activity), 0.03, ) as "
+    "f32,",
+    "let b = blend.clamp(0.0, 1.0); let inv = 1.0 - b;",
+    "profile.serotonin.synthesis_rate = inv * profile.serotonin.synthesis_rate + b * "
+    "flux.serotonin_synthesis.max(0.005);",
+    "profile.dopamine.synthesis_rate = inv * profile.dopamine.synthesis_rate + b * flux.dopamine_level.max(0.005);",
+    "profile.norepinephrine.synthesis_rate = inv * profile.norepinephrine.synthesis_rate + b * "
+    "flux.norepinephrine_level.max(0.005);",
+    "profile.acetylcholine.synthesis_rate = inv * profile.acetylcholine.synthesis_rate + b * "
+    "flux.acetylcholine_level.max(0.005);",
+    "profile.endorphins.synthesis_rate = inv * profile.endorphins.synthesis_rate + b * "
+    "flux.endorphin_level.max(0.001);",
+    "let ratio = flux.gaba_glutamate_ratio; if ratio > 0.5 {",
+    "profile.gaba.baseline = (inv * profile.gaba.baseline + b * 0.55).clamp(0.2, 0.8); "
+    "profile.glutamate.baseline = (inv * profile.glutamate.baseline + b * 0.45).clamp(0.2, 0.8); } else {",
+    "profile.gaba.baseline = (inv * profile.gaba.baseline + b * 0.45).clamp(0.2, 0.8); "
+    "profile.glutamate.baseline = (inv * profile.glutamate.baseline + b * 0.55).clamp(0.2, 0.8); }",
+    "rasayan::hormonal::cortisol_from_hpa(crh, acth, feedback)",
+    "rasayan::hormonal::melatonin_from_serotonin(serotonin, nat_activity, light_suppression)",
+]
+
+
+def _fold_cyr(text):
+    """Cyrius text with its `#` comments (outside strings) dropped and whitespace folded."""
+    lines = []
+    for line in text.split("\n"):
+        if line.lstrip().startswith("#"):
+            continue
+        k = line.find(" #")
+        lines.append(line if k < 0 else line[:k])
+    return " ".join(" ".join(lines).split())
+
+
+@functools.lru_cache(maxsize=None)
+def bio_check():
+    """rasayan 2.0.1's bridges and helpers as lib/rasayan.cyr writes them; biochemistry.rs's structs (f32 fields, no
+    serde attribute; PrecursorState's Default, none for BiochemFlux) and statements."""
+    ras = _fold_cyr((ROOT / "lib" / "rasayan.cyr").read_text())
+    for text in RY_TEXTS:
+        if text not in ras:
+            raise SystemExit(f"gen: lib/rasayan.cyr changed (rasayan's tag moved?): {text[:80]}")
+    src = rs.module_src("biochemistry")
+    flat = " ".join(src[: src.find("#[cfg(test)]")].split())
+    for text in BIO_TEXTS:
+        if text not in flat:
+            raise SystemExit(f"gen: biochemistry.rs changed: {text}")
+    plain_default("PrecursorState")
+    body = rs.block(src, r"pub struct BiochemFlux\b[^{;]*\{")
+    types = re.findall(r"^\s*pub \w+: (\w+),", body, re.M)
+    cont, attrs = struct_serde("biochemistry", "BiochemFlux")
+    if rs.struct_names(src, "BiochemFlux") != BF_FIELDS or types != ["f32"] * 6 or cont or any(a for _, a in attrs):
+        raise SystemExit("gen: biochemistry.rs's BiochemFlux changed")
+    return True
+
+
+RY_MIN_CLEAR = 0.01
+F64_EPSILON = 2.0 ** -52
+
+
+def ry_conc(x):
+    return x if math.isfinite(x) and x > 0.0 else 0.0
+
+
+def ry_unit(x):
+    if x != x or x < 0.0:
+        return 0.0
+    return 1.0 if x > 1.0 else x
+
+
+def ry_mm(s, vmax, km):
+    s = ry_conc(s)
+    d = km + s
+    return vmax * s / d if d > 0.0 else 0.0
+
+
+def ry_ss(synth, rate):
+    return synth / rmax(rate, RY_MIN_CLEAR)
+
+
+def ry_sero(trp, act):
+    return ry_mm(ry_conc(trp), 0.05 * ry_conc(act), 2.0)
+
+
+def ry_da(tyr, act, reup):
+    return ry_ss(ry_mm(ry_conc(tyr), 0.08 * ry_conc(act), 2.0), reup)
+
+
+def ry_gg(gaba, glu):
+    g_ = ry_conc(glu)
+    return ry_conc(gaba) / g_ if g_ > F64_EPSILON else 0.0
+
+
+def ry_ne(da, act, deg):
+    return ry_ss(ry_mm(ry_conc(da), 0.04 * ry_conc(act), 0.5), deg)
+
+
+def ry_ach(cho, accoa, ache):
+    return ry_ss(0.1 * ry_mm(ry_conc(cho), 1.0, 1.0) * ry_unit(accoa), ache)
+
+
+def ry_endo(pomc, deg):
+    return ry_ss(0.01 * ry_conc(pomc), deg)
+
+
+def ry_cortisol(crh, acth, fb):
+    eff = ry_mm(ry_conc(crh), 0.1, 0.5) + ry_conc(acth)
+    return ry_mm(eff, 0.08, 0.5) / (1.0 + ry_conc(fb) / 2.0)
+
+
+def ry_melatonin(ser, nat, light):
+    lf = 1.0 / (1.0 + ry_unit(light) * 5.0)
+    return ry_mm(ry_conc(ser), 0.05 * ry_conc(nat) * lf, 0.5)
+
+
+def bio_flux(p):
+    trp, tyr, cho, accoa, gln, pomc, ea = p
+    return [ry_sero(trp, ea), ry_da(tyr, ea, 0.05), ry_ne(tyr * 0.5, ea, 0.03), ry_gg(gln * 0.4, gln * 0.6),
+            ry_ach(cho, accoa, 0.2), ry_endo(pomc, 0.03)]
+
+
+def bio_apply(nt, flux, blend):
+    nt = list(nt)
+    b = rclamp(blend, 0.0, 1.0)
+    inv = 1.0 - b
+    for name, fx, floor in (("serotonin", 0, 0.005), ("dopamine", 1, 0.005), ("norepinephrine", 2, 0.005),
+                            ("acetylcholine", 4, 0.005), ("endorphins", 5, 0.001)):
+        k = NTW[name] + 2
+        nt[k] = inv * nt[k] + b * rmax(flux[fx], floor)
+    hi, lo = (0.55, 0.45) if flux[3] > 0.5 else (0.45, 0.55)
+    gb, gl = NTW["gaba"] + 1, NTW["glutamate"] + 1
+    nt[gb] = rclamp(inv * nt[gb] + b * hi, 0.2, 0.8)
+    nt[gl] = rclamp(inv * nt[gl] + b * lo, 0.2, 0.8)
+    return nt
+
+
+BIO_EDGES = [0.0, -0.0, 0.1, 0.5, 0.8, 1.0, 2.0, 100.0, -1.0, NAN, INF, -INF, SUB, MAX]
+
+
+def biochemistry_rows():
+    """biochemistry.rs (M7 part 2): PrecursorState's Default, JSON, Debug and documents; compute_biochem_flux over the
+    default and seeded precursors and each field's edges (class B); BiochemFlux's JSON, Debug and documents;
+    apply_biochem_flux over profiles × fluxes × blends (class B); cortisol_kinetic and melatonin_kinetic over their
+    inputs' edges (class B)."""
+    bio_check()
+    m = g.Module("biochemistry")
+    rng = Rng(0x62696F31)  # "bio1"
+    D = list(plain_default("PrecursorState"))
+    states = plain_states("PrecursorState", rng, [[0.1] + D[1:], [0.0] * 7, [1.0] * 7, [NAN] * 7, [-0.0] * 7,
+                                                  D[:6] + [0.0], D[:6] + [3.0]])
+    plain_rows(m, "PrecursorState", states, [], None)
+    fluxes = []
+    for s in states:
+        fx = bio_flux(s)
+        fluxes.append(fx)
+        m.row("biochemistry::compute_biochem_flux", "B", [f(x) for x in s], [f(x) for x in fx])
+    for k in range(7):
+        for x in BIO_EDGES:
+            s = list(D)
+            s[k] = x
+            m.row("biochemistry::compute_biochem_flux", "B", [f(v) for v in s], [f(v) for v in bio_flux(s)])
+    for fx in fluxes[:10]:
+        m.row("biochemistry::BiochemFlux::to_json", "A", [f(x) for x in fx], [g.s(plain_json("BiochemFlux", fx))])
+        v = plain_value("BiochemFlux", fx)
+        m.row("biochemistry::BiochemFlux::debug", "A", [f(x) for x in fx],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in plain_docs("BiochemFlux", [f for f in fluxes if all(math.isfinite(x) for x in f)][:3]):
+        try:
+            outs = [f(x) for x in serde_plain("BiochemFlux", py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("biochemistry::BiochemFlux::from_json", "A", [g.sb(doc)], outs)
+    nt0 = list(nt_default_flat())
+    profiles = [nt0, [rng.unit() for _ in range(49)], [NAN if k % 4 == 2 else x for k, x in enumerate(nt0)]]
+    edge_fluxes = fluxes[:6] + [[0.0, 0.0, 0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 0.0, next_up(0.5), 0.0, 0.0],
+                                [NAN] * 6, [-1.0, 1.0, INF, -0.0, 0.004, 0.0009]]
+    for nt in profiles:
+        for fx in edge_fluxes:
+            for blend in (0.0, -0.0, 0.25, 0.5, 1.0, 1.5, -1.0, NAN, INF):
+                m.row("biochemistry::apply_biochem_flux", "B", [f(x) for x in nt] + [f(x) for x in fx] + [f(blend)],
+                      [f(x) for x in bio_apply(nt, fx, blend)])
+    trio = [0.0, 0.3, 0.5, 1.0, 5.0, -1.0, NAN, INF]
+    for a in trio:
+        for b in trio:
+            for c in (0.0, 0.1, 1.0, -0.5, NAN, INF):
+                m.row("biochemistry::cortisol_kinetic", "B", [f(a), f(b), f(c)], [f(ry_cortisol(a, b, c))])
+                m.row("biochemistry::melatonin_kinetic", "B", [f(a), f(b), f(c)], [f(ry_melatonin(a, b, c))])
+    return m
+
+
+def biochemistry_data():
+    bio_check()
+    out = ["# mastishk — biochemistry data: PrecursorState's and BiochemFlux's field names, PrecursorState's default "
+           "literal", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# Each name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
+           "# little-endian words. The values are PrecursorState::default()'s literal. D1: every f32 literal is the",
+           "# nearest f64 of its decimal text. tests/golden/biochemistry.tsv pins every name and value.", ""]
+    out += cyr_names("_MSK_PRECURSOR_STATE_FIELDS", PR_FIELDS, "Rust: biochemistry::PrecursorState's fields")
+    out.append("# Rust: PrecursorState::default()'s literal")
+    for n, x in zip(PR_FIELDS, plain_default("PrecursorState")):
+        out.append(f"const MSK_PRECURSOR_STATE_DEFAULT_{n.upper()} = {cyr_value(x)};")
+    out.append("")
+    out += cyr_names("_MSK_BIOCHEM_FLUX_FIELDS", BF_FIELDS, "Rust: biochemistry::BiochemFlux's fields")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
            ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
            ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows),
            ("circuit", circuit_rows), ("spiking", spiking_rows), ("coupling", coupling_rows),
-           ("brain", brain_rows), ("bridge", bridge_rows)]
+           ("brain", brain_rows), ("bridge", bridge_rows), ("biochemistry", biochemistry_rows)]
 
 
 def outputs():
@@ -9209,6 +9484,7 @@ def outputs():
     out["src/coupling_data.cyr"] = coupling_data()
     out["src/brain_data.cyr"] = brain_data()
     out["src/bridge_data.cyr"] = bridge_data()
+    out["src/biochemistry_data.cyr"] = biochemistry_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

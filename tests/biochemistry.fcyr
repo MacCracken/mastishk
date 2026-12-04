@@ -1,0 +1,178 @@
+# mastishk fuzz harness for [lib.biochemistry] (M7 part 2)
+#
+# `cyrius fuzz --poison --bounds` runs it beside tests/mastishk.fcyr, over 50,000 seeded inputs as that harness does
+# (xorshift64*, a quarter random bytes, the rest mutations of seeds): PrecursorState's and BiochemFlux's readers. An
+# accepted struct holds finite words only; an accepted PrecursorState then runs through compute_biochem_flux (on
+# rasayan's bridges) and apply_biochem_flux on a default profile at the blend its first word gives. A separate file,
+# as tests/parity_biochemistry.tcyr is: rasayan's bundle stays out of the main harnesses.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "lib/rasayan.cyr"
+include "src/biochemistry_data.cyr"
+include "src/biochemistry.cyr"
+
+var _fz_state = 0x2545F4914F6CDD1D;
+var _fz_bad = 0;
+var _fz_precursors = 0;
+var _fz_fluxes = 0;
+
+# xorshift64*: the next pseudo-random word.
+fn fz_next(): i64 {
+    var x = _fz_state;
+    x = x ^ ((x >> 12) & 0x000FFFFFFFFFFFFF);
+    x = x ^ (x << 25);
+    x = x ^ ((x >> 27) & 0x0000001FFFFFFFFF);
+    _fz_state = x;
+    return x * 0x2545F4914F6CDD1D;
+}
+
+# A pseudo-random integer in 0 .. n - 1.
+fn fz_below(n): i64 {
+    var r = fz_next() & 0x7FFFFFFFFFFFFFFF;
+    return r % n;
+}
+
+# Copies seed s into buf (cap bytes) and applies up to three byte edits, insertions, deletions, truncations or case
+# flips: the new length.
+fn fz_mutate(buf, cap, s): i64 {
+    var n = strlen(s);
+    if (n > cap) { n = cap; }
+    memcpy(buf, s, n);
+    var edits = fz_below(4);
+    var k = 0;
+    while (k < edits) {
+        var op = fz_below(5);
+        if (op == 0 && n > 0) { store8(buf + fz_below(n), fz_below(256)); }
+        if (op == 1 && n < cap) {
+            var at = fz_below(n + 1);
+            var j = n;
+            while (j > at) {
+                store8(buf + j, load8(buf + j - 1));
+                j = j - 1;
+            }
+            store8(buf + at, fz_below(256));
+            n = n + 1;
+        }
+        if (op == 2 && n > 0) {
+            var at2 = fz_below(n);
+            var j2 = at2;
+            while (j2 + 1 < n) {
+                store8(buf + j2, load8(buf + j2 + 1));
+                j2 = j2 + 1;
+            }
+            n = n - 1;
+        }
+        if (op == 3) { n = fz_below(n + 1); }
+        if (op == 4 && n > 0) {
+            var at3 = fz_below(n);
+            var c = load8(buf + at3);
+            if (c >= 97 && c <= 122) { store8(buf + at3, c - 32); }
+        }
+        k = k + 1;
+    }
+    return n;
+}
+
+# 1 when the f64 word w is finite.
+fn fz_finite(w): i64 {
+    if ((w & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }
+    return 1;
+}
+
+# The two readers on one input, its tree on `arena`.
+fn fuzz_bio(arena, data, len) {
+    reset_via(arena);
+    var p: MskPrecursorState;
+    var t, v = msk_precursor_state_from_json_a(arena, data, len, &p);
+    if (is_err_result(t) == 0) {
+        _fz_precursors = _fz_precursors + 1;
+        var k = 0;
+        while (k < 7) {
+            if (fz_finite(load64(&p + 8 * k)) == 0) { _fz_bad = _fz_bad + 1; }
+            k = k + 1;
+        }
+        var fx: MskBiochemFlux;
+        msk_compute_biochem_flux(&p, &fx);
+        var nt: MskNeurotransmitterProfile;
+        msk_neurotransmitter_profile_default(&nt);
+        var blend: f64 = p.tryptophan;
+        msk_apply_biochem_flux(&nt, &fx, blend);
+    }
+    reset_via(arena);
+    var f: MskBiochemFlux;
+    var t2, v2 = msk_biochem_flux_from_json_a(arena, data, len, &f);
+    if (is_err_result(t2) == 0) {
+        _fz_fluxes = _fz_fluxes + 1;
+        var j = 0;
+        while (j < 6) {
+            if (fz_finite(load64(&f + 8 * j)) == 0) { _fz_bad = _fz_bad + 1; }
+            j = j + 1;
+        }
+    }
+    return 0;
+}
+
+# 50,000 inputs; 0 with the counts printed, or 1 when an accepted read held a non-finite word.
+fn main(): i64 {
+    alloc_init();
+    var cap = 4096;
+    var buf = alloc(cap + 1);
+    var arena = arena_allocator_growable(65536);
+    var seeds = alloc(8 * 4);
+    var ps: MskPrecursorState;
+    msk_precursor_state_default(&ps);
+    var sb = str_builder_new();
+    var t0, v0 = msk_precursor_state_to_json(sb, &ps);
+    str_builder_putc(sb, 0);
+    store64(seeds, load64(sb));
+    var fx: MskBiochemFlux;
+    msk_compute_biochem_flux(&ps, &fx);
+    var sb2 = str_builder_new();
+    var t1, v1 = msk_biochem_flux_to_json(sb2, &fx);
+    str_builder_putc(sb2, 0);
+    store64(seeds + 8, load64(sb2));
+    store64(seeds + 16, "[0.8,0.8,0.7,0.8,0.7,0.3,1.0]");
+    store64(seeds + 24, "[0.02,0.1,0.06,0.67,0.04,0.1]");
+    var i = 0;
+    while (i < 50000) {
+        var n = 0;
+        if (fz_below(4) == 0) {
+            n = fz_below(41);
+            var k = 0;
+            while (k < n) {
+                store8(buf + k, fz_below(256));
+                k = k + 1;
+            }
+        } else {
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(4)));
+        }
+        fuzz_bio(arena, buf, n);
+        i = i + 1;
+    }
+    if (_fz_bad != 0) {
+        print("fuzz: out-of-range results: ", 28);
+        println_int(_fz_bad);
+        return 1;
+    }
+    print("fuzz: ok (50000 inputs; read as a PrecursorState, then its flux computed and applied: ", 86);
+    fmt_int(_fz_precursors);
+    print(", as a BiochemFlux: ", 20);
+    fmt_int(_fz_fluxes);
+    println(")");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

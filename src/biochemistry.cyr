@@ -1,0 +1,243 @@
+# biochemistry.cyr — the biochemistry bridge (Rust 1.3.0's `biochemistry.rs`, M7 part 2): rasayan's enzyme kinetics
+# driving mastishk's transmitter synthesis from metabolic precursor availability. It is in the `[lib.biochemistry]`
+# bundle only, beside rasayan 2.0.1 (`cyrius deps --features biochemistry`; port plan D5).
+#
+# - Tryptophan → serotonin (TPH), tyrosine → dopamine (TH) → norepinephrine (DBH), the GABA / glutamate balance,
+#   choline + acetyl-CoA → ACh (ChAT), POMC → endorphins: compute_biochem_flux, through rasayan's ry_* bridges.
+# - apply_biochem_flux blends the flux into a transmitter profile's synthesis rates and GABA / glutamate baselines.
+# - HPA cortisol and serotonin → melatonin: thin wrappers over rasayan's hormonal bridges.
+#
+# D1: the flux holds rasayan's f64 values; Rust's `f64::from` widenings and `as f32` narrowings vanish (ADR 005). The
+# field names and PrecursorState's Default come from src/biochemistry_data.cyr, generated from the source.
+
+# Metabolic precursor availability (each normalized, 0.0–1.0) driving transmitter synthesis: tryptophan (serotonin's
+# precursor; depleted by IDO in inflammation), tyrosine (dopamine's and NE's), choline (ACh's), acetyl-CoA (ACh's
+# co-substrate), glutamine (GABA's and glutamate's), POMC processing (endorphins'), and the overall enzyme activity
+# (1.0 normal; fatigue and illness reduce it). The Default is a well-fed resting state.
+struct MskPrecursorState {
+    tryptophan: f64;
+    tyrosine: f64;
+    choline: f64;
+    acetyl_coa: f64;
+    glutamine: f64;
+    pomc_activity: f64;
+    enzyme_activity: f64;
+}
+
+#assert sizeof(MskPrecursorState) == 56, "MskPrecursorState: seven f64s";
+
+# The enzyme-kinetic synthesis rates compute_biochem_flux gives: serotonin synthesis (TPH), the dopamine steady state
+# (TH), norepinephrine (DBH on dopamine), the GABA / glutamate ratio, ACh (ChAT) and endorphins (POMC).
+struct MskBiochemFlux {
+    serotonin_synthesis: f64;
+    dopamine_level: f64;
+    norepinephrine_level: f64;
+    gaba_glutamate_ratio: f64;
+    acetylcholine_level: f64;
+    endorphin_level: f64;
+}
+
+#assert sizeof(MskBiochemFlux) == 48, "MskBiochemFlux: six f64s";
+
+# Fills *out with Rust's PrecursorState::default() (src/biochemistry_data.cyr): tryptophan 0.8, tyrosine 0.8, choline
+# 0.7, acetyl-CoA 0.8, glutamine 0.7, POMC 0.3, enzyme activity 1.0.
+fn msk_precursor_state_default(out: *MskPrecursorState) {
+    out.tryptophan = MSK_PRECURSOR_STATE_DEFAULT_TRYPTOPHAN;
+    out.tyrosine = MSK_PRECURSOR_STATE_DEFAULT_TYROSINE;
+    out.choline = MSK_PRECURSOR_STATE_DEFAULT_CHOLINE;
+    out.acetyl_coa = MSK_PRECURSOR_STATE_DEFAULT_ACETYL_COA;
+    out.glutamine = MSK_PRECURSOR_STATE_DEFAULT_GLUTAMINE;
+    out.pomc_activity = MSK_PRECURSOR_STATE_DEFAULT_POMC_ACTIVITY;
+    out.enzyme_activity = MSK_PRECURSOR_STATE_DEFAULT_ENZYME_ACTIVITY;
+    return 0;
+}
+
+# Fills *out with the enzyme-kinetic synthesis of each transmitter from `precursors`, through rasayan's bridges:
+# serotonin from tryptophan, dopamine from tyrosine (reuptake 0.05), norepinephrine from half the tyrosine
+# (degradation 0.03), GABA over glutamate from 0.4 and 0.6 of the glutamine, ACh from choline and acetyl-CoA (AChE
+# 0.2), endorphins from POMC (degradation 0.03); the enzyme activity scales the first three. Mirrors
+# `compute_biochem_flux`, which returns the struct (ADR 002 row 24).
+fn msk_compute_biochem_flux(precursors: *MskPrecursorState, out: *MskBiochemFlux) {
+    var ea: f64 = precursors.enzyme_activity;
+    var trp: f64 = precursors.tryptophan;
+    var tyr: f64 = precursors.tyrosine;
+    var gln: f64 = precursors.glutamine;
+    var x: f64 = ry_serotonin_synthesis_rate(trp, ea);
+    out.serotonin_synthesis = x;
+    x = ry_dopamine_level(tyr, ea, 0.05);
+    out.dopamine_level = x;
+    var half: f64 = tyr * 0.5;
+    x = ry_norepinephrine_level(half, ea, 0.03);
+    out.norepinephrine_level = x;
+    var gad: f64 = gln * 0.4;
+    var gls: f64 = gln * 0.6;
+    x = ry_gaba_glutamate_ratio(gad, gls);
+    out.gaba_glutamate_ratio = x;
+    var cho: f64 = precursors.choline;
+    var acc: f64 = precursors.acetyl_coa;
+    x = ry_acetylcholine_level(cho, acc, 0.2);
+    out.acetylcholine_level = x;
+    var pomc: f64 = precursors.pomc_activity;
+    x = ry_endorphin_level(pomc, 0.03);
+    out.endorphin_level = x;
+    return 0;
+}
+
+# rate = (1 − b) · rate + b · max(flux, floor) at the f64 at `addr` (a transmitter's synthesis rate).
+fn _msk_bio_blend_rate(addr, inv: f64, b: f64, flux: f64, floor: f64) {
+    var r: f64 = load64(addr);
+    var keep: f64 = inv * r;
+    var fm: f64 = _msk_max(flux, floor);
+    var add: f64 = b * fm;
+    var nr: f64 = keep + add;
+    store64(addr, nr);
+    return 0;
+}
+
+# baseline = clamp((1 − b) · baseline + b · target, 0.2, 0.8) at the f64 at `addr`.
+fn _msk_bio_blend_base(addr, inv: f64, b: f64, target: f64) {
+    var v: f64 = load64(addr);
+    var keep: f64 = inv * v;
+    var add: f64 = b * target;
+    var nv: f64 = keep + add;
+    var c: f64 = _msk_clamp(nv, 0.2, 0.8);
+    store64(addr, c);
+    return 0;
+}
+
+# Blends the flux into the profile, by `blend` clamped to 0–1 (0 leaves the mastishk model as it is, 1 makes the
+# biochemistry drive it): the serotonin, dopamine, norepinephrine and ACh synthesis rates move toward the flux
+# (floored at 0.005) and the endorphins' (floored at 0.001); a GABA-dominant ratio (above 0.5) moves the GABA and
+# glutamate baselines toward 0.55 and 0.45, else toward 0.45 and 0.55, each clamped to 0.2–0.8. Mirrors
+# `apply_biochem_flux`, and its TRACE event.
+fn msk_apply_biochem_flux(profile: *MskNeurotransmitterProfile, flux: *MskBiochemFlux, blend: f64) {
+    var w = profile;
+    var b: f64 = _msk_clamp(blend, 0.0, 1.0);
+    var inv: f64 = 1.0 - b;
+    _msk_bio_blend_rate(w + _MSK_NTP_SEROTONIN + 16, inv, b, flux.serotonin_synthesis, 0.005);
+    _msk_bio_blend_rate(w + _MSK_NTP_DOPAMINE + 16, inv, b, flux.dopamine_level, 0.005);
+    _msk_bio_blend_rate(w + _MSK_NTP_NOREPINEPHRINE + 16, inv, b, flux.norepinephrine_level, 0.005);
+    _msk_bio_blend_rate(w + _MSK_NTP_ACETYLCHOLINE + 16, inv, b, flux.acetylcholine_level, 0.005);
+    _msk_bio_blend_rate(w + _MSK_NTP_ENDORPHINS + 16, inv, b, flux.endorphin_level, 0.001);
+    var hi: f64 = 0.45;
+    var lo: f64 = 0.55;
+    var ratio: f64 = flux.gaba_glutamate_ratio;
+    if (ratio > 0.5) {
+        # GABA-dominant: raise the GABA baseline slightly, lower glutamate's.
+        hi = 0.55;
+        lo = 0.45;
+    }
+    _msk_bio_blend_base(w + _MSK_NTP_GABA + 8, inv, b, hi);
+    _msk_bio_blend_base(w + _MSK_NTP_GLUTAMATE + 8, inv, b, lo);
+    if (_msk_trace_on() == 1) {
+        var ss: f64 = flux.serotonin_synthesis;
+        var dl: f64 = flux.dopamine_level;
+        _msk_trace_f3("mastishk::biochemistry", "applied biochem flux to NT profile", "serotonin_synth", ss,
+          "dopamine", dl, "blend", b);
+    }
+    return 0;
+}
+
+# HPA cortisol from rasayan's kinetic model (rasayan's cortisol_from_hpa: a production rate in [0, 0.08); NaN,
+# infinite or negative inputs read as 0). Mirrors `cortisol_kinetic`.
+#must_use
+#pure
+fn msk_cortisol_kinetic(crh: f64, acth: f64, feedback: f64): f64 {
+    var r: f64 = ry_cortisol_from_hpa(crh, acth, feedback);
+    return r;
+}
+
+# Melatonin synthesis from rasayan's kinetic model (rasayan's melatonin_from_serotonin: light in [0, 1] suppresses
+# it). Mirrors `melatonin_kinetic`.
+#must_use
+#pure
+fn msk_melatonin_kinetic(serotonin: f64, nat_activity: f64, light_suppression: f64): f64 {
+    var r: f64 = ry_melatonin_from_serotonin(serotonin, nat_activity, light_suppression);
+    return r;
+}
+
+# ── serde and Debug (D6, D11, ADR 004) ──
+
+# Appends PrecursorState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_precursor_state_to_json_a(a, sb, p: *MskPrecursorState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 7, &_MSK_PRECURSOR_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_precursor_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_precursor_state_to_json(sb, p: *MskPrecursorState): Result {
+    return msk_precursor_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a PrecursorState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 7-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_precursor_state_from_json_a(a, buf, n, out: *MskPrecursorState): Result {
+    var w[56];
+    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 7, &_MSK_PRECURSOR_STATE_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "PrecursorState", 14));
+    }
+    _msk_copy(out, &w, 56);
+    return Ok(0);
+}
+
+# msk_precursor_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_precursor_state_from_json(buf, n, out: *MskPrecursorState): Result {
+    return msk_precursor_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends PrecursorState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_precursor_state_debug(a, sb, alt, p: *MskPrecursorState): Result {
+    if (_msk_dbg_f64_fields(a, sb, alt, 0, "PrecursorState", p, 7, &_MSK_PRECURSOR_STATE_FIELDS) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    return Ok(0);
+}
+
+# Appends BiochemFlux `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_biochem_flux_to_json_a(a, sb, p: *MskBiochemFlux): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 6, &_MSK_BIOCHEM_FLUX_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_biochem_flux_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_biochem_flux_to_json(sb, p: *MskBiochemFlux): Result {
+    return msk_biochem_flux_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a BiochemFlux from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 6-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_biochem_flux_from_json_a(a, buf, n, out: *MskBiochemFlux): Result {
+    var w[48];
+    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 6, &_MSK_BIOCHEM_FLUX_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BiochemFlux", 11));
+    }
+    _msk_copy(out, &w, 48);
+    return Ok(0);
+}
+
+# msk_biochem_flux_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_biochem_flux_from_json(buf, n, out: *MskBiochemFlux): Result {
+    return msk_biochem_flux_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends BiochemFlux `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_biochem_flux_debug(a, sb, alt, p: *MskBiochemFlux): Result {
+    if (_msk_dbg_f64_fields(a, sb, alt, 0, "BiochemFlux", p, 6, &_MSK_BIOCHEM_FLUX_FIELDS) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    return Ok(0);
+}

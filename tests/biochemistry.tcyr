@@ -1,0 +1,267 @@
+# mastishk — src/biochemistry.cyr: Rust 1.3.0's biochemistry tests, ported (M7 part 2)
+# Stdlib auto-included via cyrius.cyml
+#
+# biochemistry.rs's 7 tests as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23), on
+# rasayan 2.0.1's bundle ([lib.biochemistry]). tests/golden/biochemistry.tsv holds every function's exact values over
+# its inputs' edges and both structs' codecs; here also what no row reaches: apply_biochem_flux's branches and floors
+# by name, the blend's clamp, round trips, refused writers, and the TRACE event's text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "lib/rasayan.cyr"
+include "src/biochemistry_data.cyr"
+include "src/biochemistry.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# 1 when the call's Result is Ok.
+fn ok(t) {
+    if (is_err_result(t) == 1) { return 0; }
+    return 1;
+}
+
+# rust src/biochemistry.rs: test_default_precursors
+fn default_precursors() {
+    test_group("biochemistry: test_default_precursors");
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    assert_eq(p.tryptophan > 0.0 && p.enzyme_activity > 0.0, 1, "tryptophan and enzyme activity positive");
+    return 0;
+}
+
+# rust src/biochemistry.rs: test_compute_biochem_flux
+fn compute_biochem_flux() {
+    test_group("biochemistry: test_compute_biochem_flux");
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    var f: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &f);
+    assert_eq(f.serotonin_synthesis > 0.0 && f.dopamine_level > 0.0 && f.norepinephrine_level > 0.0, 1,
+      "serotonin, dopamine and NE positive");
+    assert_eq(f.acetylcholine_level > 0.0 && f.endorphin_level > 0.0, 1, "ACh and endorphins positive");
+    return 0;
+}
+
+# rust src/biochemistry.rs: test_depleted_tryptophan_reduces_serotonin
+fn depleted_tryptophan_reduces_serotonin() {
+    test_group("biochemistry: test_depleted_tryptophan_reduces_serotonin");
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    var normal: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &normal);
+    p.tryptophan = 0.1;
+    var depleted: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &depleted);
+    assert_eq(depleted.serotonin_synthesis < normal.serotonin_synthesis, 1,
+      "low tryptophan reduces serotonin synthesis");
+    return 0;
+}
+
+# rust src/biochemistry.rs: test_apply_biochem_flux_zero_blend
+fn apply_biochem_flux_zero_blend() {
+    test_group("biochemistry: test_apply_biochem_flux_zero_blend");
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    var original: f64 = nt.serotonin.synthesis_rate;
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    var f: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &f);
+    msk_apply_biochem_flux(&nt, &f, 0.0);
+    assert_eq(near(nt.serotonin.synthesis_rate, original), 1, "a zero blend leaves the synthesis rate");
+    return 0;
+}
+
+# rust src/biochemistry.rs: test_apply_biochem_flux_full_blend
+fn apply_biochem_flux_full_blend() {
+    test_group("biochemistry: test_apply_biochem_flux_full_blend");
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    var f: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &f);
+    msk_apply_biochem_flux(&nt, &f, 1.0);
+    assert_eq(nt.serotonin.synthesis_rate > 0.0, 1, "a full blend sets a positive synthesis rate");
+    return 0;
+}
+
+# rust src/biochemistry.rs: test_cortisol_kinetic
+fn cortisol_kinetic() {
+    test_group("biochemistry: test_cortisol_kinetic");
+    var c: f64 = msk_cortisol_kinetic(0.5, 0.3, 0.1);
+    assert_eq(c > 0.0, 1, "positive");
+    return 0;
+}
+
+# rust src/biochemistry.rs: test_melatonin_kinetic
+fn melatonin_kinetic() {
+    test_group("biochemistry: test_melatonin_kinetic");
+    var dark: f64 = msk_melatonin_kinetic(0.5, 1.0, 0.0);
+    var bright: f64 = msk_melatonin_kinetic(0.5, 1.0, 1.0);
+    assert_eq(dark > bright, 1, "light suppresses melatonin");
+    return 0;
+}
+
+# apply_biochem_flux: a full blend sets each synthesis rate to the flux, floored (0.005, the endorphins' 0.001); a
+# GABA-dominant ratio moves the GABA and glutamate baselines to 0.55 and 0.45, else to 0.45 and 0.55; a blend past 1
+# acts as 1; the flux at the fluxes' bridges, compute_biochem_flux's fields as rasayan's functions give them.
+fn apply_branches() {
+    test_group("biochemistry: apply_biochem_flux's branches, floors and clamp");
+    var f: MskBiochemFlux;
+    f.serotonin_synthesis = 0.001;
+    f.dopamine_level = 0.25;
+    f.norepinephrine_level = 0.0;
+    f.gaba_glutamate_ratio = 0.75;
+    f.acetylcholine_level = 0.125;
+    f.endorphin_level = 0.0005;
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    msk_apply_biochem_flux(&nt, &f, 1.0);
+    assert_eq(nt.serotonin.synthesis_rate == 0.005 && nt.dopamine.synthesis_rate == 0.25, 1,
+      "serotonin floored at 0.005, dopamine the flux");
+    assert_eq(nt.norepinephrine.synthesis_rate == 0.005 && nt.endorphins.synthesis_rate == 0.001, 1,
+      "NE floored at 0.005, endorphins at 0.001");
+    assert_eq(nt.gaba.baseline == 0.55 && nt.glutamate.baseline == 0.45, 1, "GABA-dominant: 0.55 and 0.45");
+    f.gaba_glutamate_ratio = 0.5;
+    var nt2: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt2);
+    msk_apply_biochem_flux(&nt2, &f, 7.0);
+    assert_eq(nt2.gaba.baseline == 0.45 && nt2.glutamate.baseline == 0.55 && nt2.dopamine.synthesis_rate == 0.25, 1,
+      "a ratio of exactly 0.5 is glutamate-dominant; a blend of 7 acts as 1");
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    var g: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &g);
+    var s: f64 = ry_serotonin_synthesis_rate(0.8, 1.0);
+    var gl: f64 = p.glutamine;
+    var gad: f64 = gl * 0.4;
+    var gls: f64 = gl * 0.6;
+    var gg: f64 = ry_gaba_glutamate_ratio(gad, gls);
+    assert_eq(g.serotonin_synthesis == s && g.gaba_glutamate_ratio == gg, 1, "the flux is rasayan's bridges' values");
+    return 0;
+}
+
+# Both structs through JSON bit for bit; a refused document leaves *out; both writers refuse on a refusing allocator.
+fn serde() {
+    test_group("biochemistry: the structs through serde and Debug");
+    var p: MskPrecursorState;
+    msk_precursor_state_default(&p);
+    p.choline = 0.1 + 0.2;
+    var z: f64 = 0.0;
+    var nz: f64 = -z;
+    p.glutamine = nz;
+    var sb = str_builder_new();
+    var t, v = msk_precursor_state_to_json(sb, &p);
+    var q: MskPrecursorState;
+    var t2, v2 = msk_precursor_state_from_json(load64(sb), load64(sb + 8), &q);
+    assert_eq(ok(t2) == 1 && memeq(&p, &q, 56) == 1, 1, "PrecursorState bit for bit");
+    var f: MskBiochemFlux;
+    msk_compute_biochem_flux(&p, &f);
+    store64(sb + 8, 0);
+    var t3, v3 = msk_biochem_flux_to_json(sb, &f);
+    var g: MskBiochemFlux;
+    var t4, v4 = msk_biochem_flux_from_json(load64(sb), load64(sb + 8), &g);
+    assert_eq(ok(t4) == 1 && memeq(&f, &g, 48) == 1, 1, "BiochemFlux bit for bit");
+    store64(&g, 77);
+    var t5, v5 = msk_biochem_flux_from_json("[1,2,3,4,5]", 11, &g);
+    assert_eq(v5 == MSK_ERR_DESERIALIZE && load64(&g) == 77, 1, "a 5-entry flux is refused, *out kept");
+    var d = str_builder_new();
+    var t6, v6 = msk_precursor_state_debug(default_alloc(), d, 0, &p);
+    var head = "PrecursorState { tryptophan: 0.8, tyrosine: 0.8, choline: 0.30000000000000004, ";
+    assert_eq(memeq(load64(d), head, strlen(head)), 1, "Debug");
+    var fa = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var ta, va = msk_precursor_state_to_json_a(fa, &hdr, &p);
+    var tb, vb = msk_biochem_flux_debug(fa, &hdr, 1, &f);
+    assert_eq(va == MSK_ERR_OUT_OF_MEMORY && vb == MSK_ERR_OUT_OF_MEMORY && load64(&hdr + 8) <= 8, 1,
+      "the writers refuse on a refusing allocator");
+    return 0;
+}
+
+# apply_biochem_flux's TRACE event (Rust's `trace!` fields in Display form); none at INFO.
+fn events() {
+    test_group("biochemistry: the event");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var f: MskBiochemFlux;
+    f.serotonin_synthesis = 0.25;
+    f.dopamine_level = 0.5;
+    f.norepinephrine_level = 0.1;
+    f.gaba_glutamate_ratio = 1.0;
+    f.acetylcholine_level = 0.1;
+    f.endorphin_level = 0.1;
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    msk_apply_biochem_flux(&nt, &f, 2.0);
+    var want = "mastishk::biochemistry: applied biochem flux to NT profile serotonin_synth=0.25 dopamine=0.5 blend=1";
+    assert_eq(_ev_is(want), 1, "the flux applied");
+    _msk_log_apply(LOG_INFO);
+    var before = _ev_count;
+    msk_apply_biochem_flux(&nt, &f, 0.5);
+    assert_eq(_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# ── the events' capture ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 when the last event's message is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Runs the biochemistry suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    default_precursors();
+    compute_biochem_flux();
+    depleted_tryptophan_reduces_serotonin();
+    apply_biochem_flux_zero_blend();
+    apply_biochem_flux_full_blend();
+    cortisol_kinetic();
+    melatonin_kinetic();
+    apply_branches();
+    serde();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

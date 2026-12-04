@@ -89,6 +89,33 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **biochemistry** (M7 part 2, completing M7) — `src/biochemistry.cyr`, the port of `biochemistry.rs`, in the new
+  `[lib.biochemistry]` bundle (`dist/mastishk-biochemistry.cyr`: `[lib]` plus the module; its consumer includes
+  rasayan 2.0.1's bundle ahead of it, port plan D5):
+  - `MskPrecursorState` (its Default, codecs, Debug) and `MskBiochemFlux` (codecs, Debug);
+  - `msk_compute_biochem_flux(precursors, out)` over six of rasayan's `ry_*` bridges, the flux in f64 (Rust's `as
+    f32` narrowing gone under D1; ADR 002 row 24), `msk_apply_biochem_flux` with its TRACE event, and
+    `msk_cortisol_kinetic` / `msk_melatonin_kinetic` over rasayan's hormonal bridges;
+  - the structs' field names and PrecursorState's Default are generated (`src/biochemistry_data.cyr`).
+- **The biochemistry rows** — 1,258 golden rows, all ok (B 1,164, A 94): compute_biochem_flux over seeded precursors
+  and each field's edges, apply_biochem_flux over profiles × fluxes (both branches of the GABA / glutamate ratio, a
+  ratio of 0.5 and one ulp past it, the floors) × blends (clamped, NaN, inf), the kinetic wrappers over their
+  inputs' edges, and both structs' JSON, Debug and documents. gen.py models rasayan's eight bridges from rasayan
+  2.0.1's own Cyrius (`lib/rasayan.cyr`, tag-pinned and tracked), checking every function it transcribes against that
+  text, and biochemistry.rs's statements against the spec.
+- **A second parity harness**, `tests/parity_biochemistry.tcyr`: with rasayan's bundle in `tests/parity.tcyr`, that
+  harness's static data passed the compiler's 128 KiB advisory (a consumer's program of rasayan and the bundle builds
+  clean). It replays biochemistry alone on the minimal includes; `tests/parity.tcyr` skips it. `scripts/gates.sh`
+  compares each target's set of parity summaries and requires every one clean. Fuzz and benches follow the same split
+  (`tests/biochemistry.fcyr`, `tests/biochemistry.bcyr`).
+- **`tests/biochemistry.tcyr`** (20 assertions) — biochemistry.rs's 7 tests, apply_biochem_flux's branches, floors
+  and clamp, the flux as rasayan's values, round trips, refused writers, the TRACE event. **The Rust-test ledger
+  reads 325 of 325: every Rust test is ported.**
+- **Fuzz:** the two readers, 5,571 PrecursorStates (each then computed and applied) and 6,250 fluxes of 50,000
+  inputs. **Surface parity:** biochemistry 13 of 13; no module is scheduled any more. P9's name check: still none of
+  rasayan's 1,442 names shared with mastishk's 1,693.
+- **Benchmarks** (no Rust twins; medians of three, `hpa_tick` at 335–336 ns): `compute_biochem_flux` 149 ns (six
+  rasayan calls), `apply_biochem_flux` 86 ns, `cortisol_kinetic` 48 ns, `melatonin_kinetic` 33 ns.
 - **bridge** (M7 part 1) — `src/bridge.cyr`, the port of `bridge.rs`:
   - the 30 single-state functions bhava consumes (`msk_serotonin_mood_effect` … `msk_seasonal_serotonin_modifier`),
     each transcribed in the source's order; `msk_eeg_dominant_band` returns the band's value;

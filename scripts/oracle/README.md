@@ -83,7 +83,9 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
 | `src/brain_data.cyr` | 7 lists and 40 consts | the six leaf types' field names and their Defaults' literals, lc_resting_tonic's four sleep-stage arms, BrainState's 28 field names and the step's EEG targets for the four sleep stages |
 | `tests/golden/bridge.tsv` | 792 | M7 part 1: each of bridge.rs's 30 single-state functions over its state's edges (class B; the EEG band class A), `brain_mood_modifiers` over 10 brain states (class B), bhava's call shape as three sessions (class T), BrainMoodEffect's JSON, Debug and 48 documents (class A) |
 | `src/bridge_data.cyr` | 1 list | BrainMoodEffect's 28 field names |
-| `tests/golden/modules.txt` | 23 | The module list the harness reads |
+| `tests/golden/biochemistry.tsv` | 1,258 | M7 part 2: PrecursorState's Default, JSON, Debug and documents; `compute_biochem_flux` over seeded precursors and each field's edges, `apply_biochem_flux` over profiles × fluxes × blends, the two kinetic wrappers over their inputs' edges (class B); BiochemFlux's JSON, Debug and documents (class A). rasayan's bridges modelled from `lib/rasayan.cyr`'s text; replayed by `tests/parity_biochemistry.tcyr` |
+| `src/biochemistry_data.cyr` | 2 lists, 7 consts | PrecursorState's and BiochemFlux's field names, PrecursorState's Default |
+| `tests/golden/modules.txt` | 24 | The module list the harnesses read (each skips the other's) |
 | `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
 | `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
 

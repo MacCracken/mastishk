@@ -5041,9 +5041,11 @@ fn _par_module_done(mp, ml) {
     return 0;
 }
 
-# mastishk has one harness: no module is skipped.
+# biochemistry's rows run in tests/parity_biochemistry.tcyr, beside rasayan's bundle (M7 part 2): with it here, the
+# harness's static data passes the compiler's 128 KiB advisory. Every other module runs here.
 #must_use
 fn _par_skip(mp, ml): i64 {
+    if (_par_eq(mp, ml, "biochemistry") == 1) { return 1; }
     return 0;
 }
 
