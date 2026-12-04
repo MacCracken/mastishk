@@ -1030,3 +1030,43 @@ every row).
   PE and aarch64, one parity summary across them, warning-free; function coverage 99% (519 of 522); P5 on ELF with 0
   allocations attempted; surface parity 0 missing, the ledger 267 of 325 with every due test ported (spiking and
   coupling now among the checked modules).
+
+### 4.25 BrainState's struct and small methods (M6 part 3a, 2026-12-03)
+
+- **The layout:** `MskBrainState` holds Rust's 28 fields by value in declaration order, 2,760 bytes; P2 measured the
+  same shape before any module existed (§3). Each field's offset is a constant checked at compile time against the
+  sum of the sizes before it, and the accessors `msk_brain_state_<field>(p)` return those addresses typed. At 6.7.18
+  a nested field reads and writes through a pointer (`p.coupling.region.amygdala_hpa_gain = …`, two levels down),
+  checked in `tests/brain.tcyr`; only a field's address cannot be taken.
+- **Rows:** 57, all ok at 0 ulp.
+  - **Class A:** `BrainState::default`, the whole state (313 values): the derive's Default is each field's, the
+    circadian state's after its `update_rhythms`.
+  - **Class B:** 56 states built from the Default by the small methods and word sets, each row its arousal, stress
+    and whole state. They cover the three Rust tests that need no tick, every sleep stage and two integers outside
+    the enum (7 reads as asleep: arousal 0.05; wake_up wakes it and anchors the CAR), the CAR left alone when
+    already awake, Rust's test circuit and its bench's circuit with two drugs, doses of 2, NaN and −1 (stored as 1,
+    0 and 0), a synapse refused on an empty circuit, a population named with escapes, NaN and ±inf inputs to the
+    composites, and 30 seeded states of eight word sets each.
+  - **The row form** is every field in order: the profile's 49 words, the circuit with its populations named, the
+    sleep state, the HPA, DMN, circadian and coupling words (47), the pharmacology exactly as its reader rows write it
+    (the absorption cache, serde-skipped, left out), and the 74 words after it.
+- **The model** (`bs_check`) reads BrainState's field names and types, its serde attributes (the first seven
+  without, the other 21 `#[serde(default)]`), its derived Default and the small methods' statements from the source.
+- **Tests:** brain.rs's three tick-free BrainState tests (6 assertions), and 17 more: the accessors' offsets, nested
+  stores through a field and an accessor, a deep Clone (each buffer its own; the original kept when the copy's
+  population changes), a double drop, Default refused by a refusing allocator and Clone refused when its absorption
+  cache cannot be allocated (each leaving its destination's first word as it was), and the sleep methods' guards.
+- **Surface parity:** with brain counted as ported, 47 of 51 items are present; the 4 missing are the tick and the
+  serde and Debug writers (parts 3b and 3c).
+- **Coverage:** the first gates run passed at 95% (536 of 559): 20 accessors were entered by no run. The harness now
+  writes a state field by field through the accessors, so every BrainState row checks all 28 addresses against the
+  model's order, and coverage is back to 99% (556 of 559).
+- **Benches** (no Rust twins; medians of three at a load of 2.4–3.8, the `hpa_tick` control at 337–342 ns): a
+  BrainState's clone and drop, Rust's test brain (two named populations, two synapses) 3,312 ns (3,302–3,322) and
+  with the bench's fluoxetine and diazepam 3,956 ns (3,925–3,991). A clone copies the 2,760-byte state, the
+  1,544-byte absorption cache and the pharmacology through a 1,264-byte staging copy, and allocates the circuit's
+  two buffers and two names, the cache, and the drug buffer with each drug's profile; the drop frees them. Rust's
+  `brain_state_tick` (534 ns) includes its clone, so part 3b's twins will show how much of the gap is the copy.
+- **Gates:** `scripts/gates.sh` exits 0 in 390 s on the final tree: 110,425 rows ok and 16 accepted on ELF,
+  `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (556 of 559); P5
+  on ELF with 0 allocations attempted; surface parity 0 missing, the ledger 270 of 325 with every due test ported.

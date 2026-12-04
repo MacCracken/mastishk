@@ -26,7 +26,9 @@
 # twins): the active network written as JSON and read back. M6 part 1: Rust's `composite_arousal` and
 # `composite_stress` twins, and (no Rust twin) the five region couplings at dt 1 s. M6 part 2 (no Rust twins: Rust
 # benches brain.rs only as the BrainState tick, M6 part 3): the leaf types' steps at dt 1 s, the interoceptive update
-# and the opponent process's tick (two `exp` calls each), and PFC maturation (one).
+# and the opponent process's tick (two `exp` calls each), and PFC maturation (one). Part 3a (no Rust twins): a
+# BrainState's clone and drop, Rust's test brain (two populations, two synapses) and with its bench's two drugs; Rust's
+# `brain_state_tick` twins (part 3b) clone one each iteration.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -1086,6 +1088,49 @@ fn main(): i64 {
     }
     bench_batch_stop(b, m);
     bench_report(b);
+
+    # No Rust twins: a BrainState's deep copy and drop (every word, the circuit's populations with their names and
+    # synapses, the pharmacology's receptors, drugs and absorption cache), the part of Rust's `brain_state_tick`
+    # twins that clones the brain each iteration.
+    var bbs: MskBrainState;
+    var tbs, vbs = msk_brain_state_default(&bbs);
+    var bcc: *MskCircuit = msk_brain_state_circuit(&bbs);
+    var bpe: MskNeuralPopulation;
+    var tpe, vpe = msk_neural_population_new(&bpe, "excitatory", 10, 0.5, 0.1, 1);
+    var tpa, vpa = msk_circuit_add_population(bcc, &bpe);
+    var bpi: MskNeuralPopulation;
+    var tpi, vpi = msk_neural_population_new(&bpi, "inhibitory", 10, 0.2, 0.2, 0);
+    var tpb, vpb = msk_circuit_add_population(bcc, &bpi);
+    var tsa, vsa = msk_circuit_add_synapse(bcc, 0, 1, 0.5);
+    var tsb, vsb = msk_circuit_add_synapse(bcc, 1, 0, -0.3);
+    var bcl: MskBrainState;
+    b = bench_new("brain: BrainState clone and drop (two populations, two synapses)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tcl, vcl = msk_brain_state_clone(&bcl, &bbs);
+        msk_brain_state_drop(&bcl);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    var bdf: MskDrugProfile;
+    var tdf, vdf = msk_drug_profile_ssri_fluoxetine(&bdf);
+    var tad, vad = msk_brain_state_administer_drug(&bbs, &bdf, 0.5);
+    var bdd: MskDrugProfile;
+    var tdd, vdd = msk_drug_profile_benzodiazepine_diazepam(&bdd);
+    var tae, vae = msk_brain_state_administer_drug(&bbs, &bdd, 0.3);
+    b = bench_new("brain: BrainState clone and drop (with two drugs)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tc2, vc2 = msk_brain_state_clone(&bcl, &bbs);
+        msk_brain_state_drop(&bcl);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_brain_state_drop(&bbs);
     return 0;
 }
 

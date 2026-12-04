@@ -1,12 +1,13 @@
-# mastishk — src/brain.cyr: Rust 1.3.0's brain tests, ported (M6 part 2: the leaf types)
+# mastishk — src/brain.cyr: Rust 1.3.0's brain tests, ported (M6 part 2: the leaf types; part 3a: BrainState)
 # Stdlib auto-included via cyrius.cyml
 #
-# The tests that need no BrainState, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23):
-# brain.rs's test_scale_odds and tests/integration.rs's five on AgeProfile, InteroceptiveState and SexHormoneState.
-# BrainState's 23 come with it (M6 part 3). tests/golden/brain.tsv holds every method's exact values over its inputs'
-# edges, runs as class T rows and the six types' codecs; here also what no row reaches: the Defaults by name, the
-# methods' documented limits, a stage that is no SleepStage, bit-exact round trips, a save from before
-# serotonin_baseline_offset, refused writers, and the TD event's text.
+# The tests as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23): brain.rs's
+# test_scale_odds and tests/integration.rs's five on AgeProfile, InteroceptiveState and SexHormoneState (part 2), and
+# the three BrainState tests that need no tick (part 3a); the other 20 come with the tick. tests/golden/brain.tsv holds
+# every method's exact values over its inputs' edges, runs as class T rows, the six types' codecs, and BrainState's
+# Default and states built by its small methods; here also what no row reaches: the Defaults by name, the methods'
+# documented limits, a stage that is no SleepStage, bit-exact round trips, a save from before
+# serotonin_baseline_offset, refused writers, the TD event's text, and BrainState's layout, copies and refusals.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -18,8 +19,35 @@ include "src/error.cyr"
 include "src/logging.cyr"
 include "src/json.cyr"
 include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
+include "src/pharmacology_data.cyr"
+include "src/pharmacology.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
 include "src/sleep_data.cyr"
 include "src/sleep.cyr"
+include "src/inflammation_data.cyr"
+include "src/inflammation.cyr"
+include "src/gut_brain_data.cyr"
+include "src/gut_brain.cyr"
+include "src/autonomic_data.cyr"
+include "src/autonomic.cyr"
+include "src/regions_data.cyr"
+include "src/regions.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+include "src/eeg_data.cyr"
+include "src/eeg.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
 include "src/brain_data.cyr"
 include "src/brain.cyr"
 
@@ -131,6 +159,62 @@ fn serde_sex_hormone_state() {
     var t2, v2 = msk_sex_hormone_state_from_json(load64(sb), load64(sb + 8), &h2);
     assert_eq(ok(t) == 1 && ok(t2) == 1, 1, "written and read");
     assert_eq(near(h2.estradiol, h.estradiol), 1, "estradiol survives");
+    return 0;
+}
+
+# The bench and test brain: Rust's `brain_with_circuit` (two populations, a synapse each way), into *b.
+fn brain_with_circuit(b: *MskBrainState) {
+    var t, v = msk_brain_state_default(b);
+    var c: *MskCircuit = msk_brain_state_circuit(b);
+    var pe: MskNeuralPopulation;
+    var t1, v1 = msk_neural_population_new(&pe, "excitatory", 10, 0.5, 0.1, 1);
+    var ta, a = msk_circuit_add_population(c, &pe);
+    var pi: MskNeuralPopulation;
+    var t2, v2 = msk_neural_population_new(&pi, "inhibitory", 10, 0.2, 0.2, 0);
+    var tb, bi = msk_circuit_add_population(c, &pi);
+    var t3, v3 = msk_circuit_add_synapse(c, a, bi, 0.5);
+    var t4, v4 = msk_circuit_add_synapse(c, bi, a, -0.3);
+    return 0;
+}
+
+# rust src/brain.rs: test_default_creates_valid_state
+fn default_creates_valid_state() {
+    test_group("brain: test_default_creates_valid_state");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    assert_eq(ok(t), 1, "BrainState::default()");
+    var ar: f64 = msk_brain_state_arousal(&b);
+    var st: f64 = msk_brain_state_stress(&b);
+    assert_eq(ar >= 0.0 && ar <= 1.0, 1, "arousal in 0–1");
+    assert_eq(st >= 0.0 && st <= 1.0, 1, "stress in 0–1");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_arousal_drops_during_sleep
+fn arousal_drops_during_sleep() {
+    test_group("brain: test_arousal_drops_during_sleep");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    var awake: f64 = msk_brain_state_arousal(&b);
+    b.sleep.stage = MSK_SLEEP_STAGE_NREM3;
+    var asleep: f64 = msk_brain_state_arousal(&b);
+    assert_eq(asleep < awake, 1, "arousal drops in NREM3");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_wake_up_anchors_car
+fn wake_up_anchors_car() {
+    test_group("brain: test_wake_up_anchors_car");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    b.circadian.phase_hours = 5.25;
+    msk_brain_state_fall_asleep(&b);
+    msk_brain_state_wake_up(&b);
+    assert_eq(msk_sleep_state_is_asleep(msk_brain_state_sleep(&b)), 0, "awake");
+    assert_eq(near(b.circadian.last_wake_phase, 5.25), 1, "the CAR anchored at 05:15");
+    msk_brain_state_drop(&b);
     return 0;
 }
 
@@ -374,6 +458,99 @@ fn debug_text() {
     return 0;
 }
 
+# BrainState's layout: each accessor gives the address its nested field reads and writes at, and a nested store
+# (`p.sleep.stage = …`) lands where the module's functions see it.
+fn brain_layout() {
+    test_group("brain: BrainState's layout");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    var bw = &b;
+    var bad = 0;
+    if (msk_brain_state_neurotransmitter(&b) != bw || msk_brain_state_circuit(&b) != bw + 392) { bad = bad + 1; }
+    if (msk_brain_state_pharmacology(&b) != bw + 904 || msk_brain_state_pfc(&b) != bw + 2168) { bad = bad + 1; }
+    if (msk_brain_state_modulation(&b) != bw + 2728) { bad = bad + 1; }
+    assert_eq(bad, 0, "the accessors' offsets");
+    b.amygdala.activation = 0.75;
+    var am: *MskAmygdalaState = msk_brain_state_amygdala(&b);
+    var a1: f64 = am.activation;
+    am.threat_level = 0.25;
+    var a2: f64 = b.amygdala.threat_level;
+    assert_eq(a1 == 0.75 && a2 == 0.25, 1, "a nested store and the accessor agree");
+    b.coupling.region.amygdala_hpa_gain = 0.5;
+    var cw = msk_brain_state_coupling(&b);
+    var g: f64 = load64(cw + _MSK_CP_REGION + 24);
+    assert_eq(g == 0.5, 1, "two levels down (coupling.region.amygdala_hpa_gain)");
+    b.modulation.serotonin_baseline_offset = 0.125;
+    var mo: *MskAppliedModulation = msk_brain_state_modulation(&b);
+    assert_eq(mo.serotonin_baseline_offset == 0.125 && b.age.age_years == 30.0, 1, "the last field, and its neighbour");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# Clone copies every word and separates the circuit's and pharmacology's buffers; drop empties both, twice safely;
+# Default and Clone refused by the allocator leave their destination untouched.
+fn brain_copies() {
+    test_group("brain: BrainState's Clone, drop and refusals");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    var dp: MskDrugProfile;
+    var tf, vf = msk_drug_profile_ssri_fluoxetine(&dp);
+    var td, vd = msk_brain_state_administer_drug(&b, &dp, 0.5);
+    assert_eq(ok(td) == 1 && b.pharmacology.n_active_drugs == 1 && b.circuit.n_populations == 2, 1,
+      "a circuit and a drug");
+    b.dmn.rumination = 0.6;
+    var c: MskBrainState;
+    var t, v = msk_brain_state_clone(&c, &b);
+    assert_eq(ok(t), 1, "cloned");
+    assert_eq(c.circuit.populations != b.circuit.populations, 1, "its own populations");
+    assert_eq(c.pharmacology.active_drugs != b.pharmacology.active_drugs, 1, "its own drugs");
+    assert_eq(memeq(&c, &b, 392) == 1 && c.dmn.rumination == 0.6 && c.circuit.n_synapses == 2, 1,
+      "the words copied");
+    var cp: *MskNeuralPopulation = msk_circuit_population(msk_brain_state_circuit(&c), 0);
+    cp.rate = 0.9;
+    var bp: *MskNeuralPopulation = msk_circuit_population(msk_brain_state_circuit(&b), 0);
+    assert_eq(bp.rate == 0.5, 1, "writing the copy leaves the original");
+    msk_brain_state_drop(&c);
+    assert_eq(c.circuit.n_populations == 0 && c.pharmacology.n_active_drugs == 0, 1, "drop empties both");
+    msk_brain_state_drop(&c);
+    assert_eq(b.circuit.n_populations == 2 && b.pharmacology.n_active_drugs == 1, 1, "the original keeps its own");
+    msk_brain_state_drop(&b);
+    var r: MskBrainState;
+    store64(&r, 77);
+    var t2, v2 = msk_brain_state_default_a(fail_after_n_allocs(0), &r);
+    assert_eq(v2 == MSK_ERR_OUT_OF_MEMORY && load64(&r) == 77, 1, "Default refused: Err(OutOfMemory), *out untouched");
+    var one: MskBrainState;
+    var t3, v3 = msk_brain_state_default_a(fail_after_n_allocs(1), &one);
+    var d: MskBrainState;
+    store64(&d, 77);
+    var t4, v4 = msk_brain_state_clone(&d, &one);
+    assert_eq(ok(t3) == 1 && v4 == MSK_ERR_OUT_OF_MEMORY && load64(&d) == 77, 1,
+      "Clone refused: Err(OutOfMemory), *dst untouched");
+    msk_brain_state_drop(&one);
+    return 0;
+}
+
+# wake_up only while asleep (awake, the CAR keeps its anchor); fall_asleep only when awake; a stage that is no
+# SleepStage reads as asleep, so wake_up wakes it and anchors the CAR (ADR 002 row 9).
+fn brain_sleep_methods() {
+    test_group("brain: wake_up and fall_asleep");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    b.circadian.phase_hours = 9.5;
+    msk_brain_state_wake_up(&b);
+    assert_eq(b.circadian.last_wake_phase == 7.0, 1, "awake: wake_up does nothing");
+    msk_brain_state_fall_asleep(&b);
+    b.sleep.stage = MSK_SLEEP_STAGE_NREM3;
+    msk_brain_state_fall_asleep(&b);
+    assert_eq(b.sleep.stage == MSK_SLEEP_STAGE_NREM3, 1, "asleep: fall_asleep does nothing");
+    b.sleep.stage = 9;
+    msk_brain_state_wake_up(&b);
+    assert_eq(b.sleep.stage == MSK_SLEEP_STAGE_WAKE && b.circadian.last_wake_phase == 9.5, 1,
+      "an outside stage wakes, anchoring the CAR");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
 # Every writer into an 8-byte builder on a refusing allocator: Err(MSK_ERR_OUT_OF_MEMORY), never an exit, never past
 # the buffer.
 fn refused_writers() {
@@ -465,6 +642,9 @@ fn _ev_is(want) {
 fn main() {
     alloc_init();
     scale_odds();
+    default_creates_valid_state();
+    arousal_drops_during_sleep();
+    wake_up_anchors_car();
     age_pfc_maturation_curve();
     age_dopamine_decline();
     serde_interoceptive_state();
@@ -478,6 +658,9 @@ fn main() {
     lc_resting_tonic();
     round_trips();
     debug_text();
+    brain_layout();
+    brain_copies();
+    brain_sleep_methods();
     refused_writers();
     events();
     return assert_summary();

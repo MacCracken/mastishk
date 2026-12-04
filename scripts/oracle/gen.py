@@ -8110,7 +8110,7 @@ def brain_rows():
     """brain.rs (M6 part 2): the six leaf types — each Default, serde documents and Debug text; InteroceptiveState's
     update_from_autonomic (class C) and anxiety_contribution; AgeProfile's three readings (pfc_maturation class C);
     TdLearner's update and td_error; OpponentProcess's tick (class C), trigger and net_hedonic; scenarios (class T);
-    and the private scale_odds (class B) and lc_resting_tonic (class A)."""
+    the private scale_odds (class B) and lc_resting_tonic (class A); and BrainState's rows (M6 part 3a, bs_rows)."""
     br_check()
     m = g.Module("brain")
     rng = Rng(0x62726E31)  # "brn1"
@@ -8168,6 +8168,7 @@ def brain_rows():
         m.row("brain::scale_odds", "B", [f(lv), f(fa)], [f(br_scale_odds(lv, fa))])
     for st in list(range(5)) + [5, 6, -1, 99, 1 << 62]:
         m.row("brain::lc_resting_tonic", "A", [i(st)], [f(br_lc(st))])
+    bs_rows(m)
     return m
 
 
@@ -8181,6 +8182,192 @@ def brain_data():
         extra.append(f"const _MSK_BRAIN_LC_RESTING_TONIC_{st.upper()} = {cyr_value(v)};")
     return plain_data("brain", [(ty, prefix) for ty, _, prefix in BR_LEAVES], what="the six leaf types",
                       extra=extra)
+
+
+# ── brain (M6 part 3a: BrainState's struct, Default and small methods) ──
+#
+# The model holds a BrainState as a dict of its 28 fields' model states, in declaration order: the profile as its 49
+# flat words, the circuit as [populations, synapses], the pharmacology as a PState, and every other field as its list
+# of words (the sleep state's stage, cycles and flag as integers). A row writes it whole, in that order (bs_toks).
+
+# (field, Rust type, the model's kind): "nt", "circuit", "sleep", "hpa", "circadian", "coupling", "pharm", or a plain
+# state's type for its list of words.
+BS_LAYOUT = [
+    ("neurotransmitter", "NeurotransmitterProfile", "nt"), ("circuit", "Circuit", "circuit"),
+    ("sleep", "SleepState", "sleep"), ("hpa", "HpaState", "hpa"), ("dmn", "DmnState", "DmnState"),
+    ("circadian", "CircadianState", "circadian"), ("coupling", "CouplingParams", "coupling"),
+    ("pharmacology", "PharmacologyState", "pharm"), ("pfc", "PfcState", "PfcState"),
+    ("amygdala", "AmygdalaState", "AmygdalaState"), ("hippocampus", "HippocampusState", "HippocampusState"),
+    ("basal_ganglia", "BasalGangliaState", "BasalGangliaState"),
+    ("cerebellum", "CerebellumState", "CerebellumState"),
+    ("reward_circuit", "RewardCircuitState", "RewardCircuitState"), ("td_learner", "TdLearner", "TdLearner"),
+    ("opponent_process", "OpponentProcess", "OpponentProcess"), ("acc", "AccState", "AccState"),
+    ("insula", "InsulaState", "InsulaState"),
+    ("locus_coeruleus", "LocusCoeruleusState", "LocusCoeruleusState"), ("raphe", "RapheState", "RapheState"),
+    ("hormones", "SexHormoneState", "SexHormoneState"), ("inflammation", "InflammationState", "InflammationState"),
+    ("gut_brain", "GutBrainState", "GutBrainState"), ("autonomic", "AutonomicState", "AutonomicState"),
+    ("interoception", "InteroceptiveState", "InteroceptiveState"), ("eeg", "EegState", "EegState"),
+    ("age", "AgeProfile", "AgeProfile"), ("modulation", "AppliedModulation", "AppliedModulation"),
+]
+BS_FIELDS = [n for n, _, _ in BS_LAYOUT]
+BS_K = {n: k for k, n in enumerate(BS_FIELDS)}
+
+# The statements of BrainState's small methods, as brain.rs writes them (whitespace folded).
+BS_TEXTS = [
+    "pub fn wake_up(&mut self) { if self.sleep.is_asleep() { self.sleep.wake_up(); self.circadian.signal_wake(); } }",
+    "pub fn fall_asleep(&mut self) { self.sleep.fall_asleep(); }",
+    "pub fn administer_drug(&mut self, profile: DrugProfile, dose: f32) { self.pharmacology.administer(profile, dose); }",
+    "composite_arousal(&self.neurotransmitter, &self.circadian, &self.sleep)",
+    "composite_stress(&self.hpa, &self.dmn, &self.sleep)",
+]
+
+
+@functools.lru_cache(maxsize=None)
+def bs_check():
+    """BrainState's fields, types and serde attributes as the model and src/brain.cyr are written (the first seven
+    without attributes, the other 21 `#[serde(default)]`), its derived Default, and its small methods' text."""
+    src = br_src()
+    body = rs.block(src, r"pub struct BrainState\b[^{;]*\{")
+    types = [t.split("::")[-1] for t in re.findall(r"^\s*pub \w+: ([\w:]+),", body, re.M)]
+    cont, attrs = struct_serde("brain", "BrainState")
+    derive = re.search(r"#\[derive\(([^)]*)\)\]\s*pub struct BrainState\b", src)
+    if (rs.struct_names(src, "BrainState") != BS_FIELDS or types != [t for _, t, _ in BS_LAYOUT] or cont
+            or [a for _, a in attrs] != [""] * 7 + ["default,"] * 21 or not derive
+            or "Default" not in [d.strip() for d in derive.group(1).split(",")]):
+        raise SystemExit(f"gen: brain.rs's BrainState changed: {types} {attrs}")
+    flat = " ".join(src[: src.find("#[cfg(test)]")].split())
+    for text in BS_TEXTS:
+        if text not in flat:
+            raise SystemExit(f"gen: brain.rs changed: {text}")
+    return True
+
+
+def bs_default():
+    """BrainState::default(): each field's Default (the derive)."""
+    bs_check()
+    st = {}
+    for name, _, kind in BS_LAYOUT:
+        st[name] = {"nt": lambda: list(nt_default_flat()), "circuit": lambda: [[], []],
+                    "sleep": lambda: list(sl_literal()), "hpa": lambda: list(hpa_state_default()),
+                    "circadian": lambda: list(cs_default()), "coupling": lambda: list(cp_default()),
+                    "pharm": PState}.get(kind, lambda: list(plain_default(kind)))()
+    return st
+
+
+def bs_toks(st):
+    """A BrainState as row tokens, its fields in declaration order: the profile's 49 words, the circuit (named
+    populations, synapses), the sleep state, the pharmacology as its reader rows write it (receptors, ledger,
+    snapshot, PAM multiplier, each drug whole), every other field's words."""
+    out = []
+    for name, _, kind in BS_LAYOUT:
+        v = st[name]
+        if kind == "circuit":
+            out += ci_state_toks(v[0], v[1], named=True)
+        elif kind == "sleep":
+            out += sl_toks(v)
+        elif kind == "pharm":
+            out += ps_read_out(v)
+        else:
+            out += [f(x) for x in v]
+    return out
+
+
+def bs_arousal(st):
+    """composite_arousal of the profile (NE, glutamate and GABA levels: words 9, 17 and 13), the circadian state
+    (melatonin, temperature deviation) and the sleep state (stage, adenosine, debt)."""
+    nt, cs, sl = st["neurotransmitter"], st["circadian"], st["sleep"]
+    return cp_arousal(nt[9], nt[17], nt[13], cs[1], cs[3], sl[0], sl[1], sl[2])
+
+
+def bs_stress(st):
+    return cp_stress(st["hpa"][2], st["dmn"][3], st["sleep"][2])
+
+
+BS_OPS = {"set": 1, "pop": 2, "syn": 3, "drug": 4, "sleep": 5, "wake": 6}
+
+
+def bs_run(ops):
+    """A BrainState from its Default through `ops`: ("set", field, word, x) one word of a field held as words (an int
+    for the sleep state's integer words); ("pop", name, resting, tau, exc) a population added to the circuit; ("syn",
+    from, to, w) a synapse added (a refusal ends the row); ("drug", profile, dose) administer_drug; ("sleep",)
+    fall_asleep; ("wake",) wake_up. Returns (input tokens, output tokens): arousal, stress, then the whole state."""
+    st = bs_default()
+    ins = []
+    for op in ops:
+        ins.append(i(BS_OPS[op[0]]))
+        if op[0] == "set":
+            name, _, kind = BS_LAYOUT[op[1]]
+            if kind in ("circuit", "pharm"):
+                raise SystemExit("gen: bs_run sets words only")
+            x = op[3]
+            ins += [i(op[1]), i(op[2]), i(x) if isinstance(x, int) else f(x)]
+            st[name][op[2]] = x
+        elif op[0] == "pop":
+            ins += [g.s(op[1]), f(op[2]), f(op[3]), g.b(op[4])]
+            st["circuit"][0].append(pop_new(*op[1:]))
+        elif op[0] == "syn":
+            ins += [i(op[1]), i(op[2]), f(op[3])]
+            n = len(st["circuit"][0])
+            if not (ci_valid(op[1], n) and ci_valid(op[2], n)):
+                return ins, [g.err("InvalidCircuit")]
+            st["circuit"][1].append([op[1], op[2], op[3]])
+        elif op[0] == "drug":
+            ins += ph_dp_out(op[1]) + [f(op[2])]
+            ps_administer(st["pharmacology"], op[1], op[2])
+        elif op[0] == "sleep":
+            st["sleep"] = sl_fall_asleep(st["sleep"])
+        elif st["sleep"][0] != SL_WAKE:
+            st["sleep"] = sl_wake_up(st["sleep"])
+            st["circadian"][6] = st["circadian"][0]
+    return ins, [f(bs_arousal(st)), f(bs_stress(st))] + bs_toks(st)
+
+
+def bs_rows(m):
+    """BrainState (M6 part 3a): its Default whole (class A), and states built by the small methods and word sets, each
+    with its arousal and stress (class B): the three Rust tests that need no tick, every stage and one outside the
+    enum, Rust's test and bench circuits, its bench drugs and doses outside 0–1, and seeded states."""
+    bs_check()
+    m.row("brain::BrainState::default", "A", [], bs_toks(bs_default()))
+    pre = dict(ph_presets())
+    K, S, C = BS_K, BS_K["sleep"], BS_K["circadian"]
+    circuit = [("pop", "excitatory", 0.5, 0.1, True), ("pop", "inhibitory", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+               ("syn", 1, 0, -0.3)]
+    scenarios = [
+        [], [("set", S, 0, SL_NREM3)], [("set", C, 0, 5.25), ("sleep",), ("wake",)],
+        [("set", C, 0, 5.25), ("wake",)], [("sleep",), ("sleep",)], [("set", S, 0, SL_REM)],
+        [("set", S, 0, SL_NREM1)], [("set", S, 0, SL_NREM2)], [("set", S, 0, 7)], [("set", S, 0, 7), ("sleep",)],
+        [("set", S, 0, 7), ("set", C, 0, 3.0), ("wake",)], [("set", S, 0, -1)],
+        [("set", S, 0, SL_REM), ("set", S, 5, 3), ("set", C, 0, 6.5), ("wake",)],
+        circuit, [("pop", "exc", 0.5, 0.1, True), ("pop", "inh", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+                  ("drug", pre["ssri_fluoxetine"], 0.5), ("drug", pre["benzodiazepine_diazepam"], 0.3)],
+        [("drug", pre["stimulant_amphetamine"], 2.0), ("drug", pre["ssri_sertraline"], NAN),
+         ("drug", pre["ssri_fluoxetine"], -1.0)],
+        [("set", K["hpa"], 2, 0.9), ("set", K["dmn"], 3, 0.8), ("set", S, 2, 30.0)],
+        [("set", K["hpa"], 2, NAN)], [("set", S, 2, INF)], [("set", S, 2, -0.0), ("set", K["hpa"], 2, -0.0)],
+        [("set", K["neurotransmitter"], 9, 1.0), ("set", K["neurotransmitter"], 17, 1.0),
+         ("set", K["neurotransmitter"], 13, 0.0)],
+        [("set", K["neurotransmitter"], 9, NAN)], [("set", C, 1, 1.0), ("set", C, 3, -1.0)],
+        [("set", S, 1, 1.0), ("set", S, 2, 24.0)], [("syn", 0, 1, 0.5)],
+        [("pop", 'odd "name"\n', 0.3, 0.0, False), ("syn", 0, 0, -0.0), ("syn", 0, 1, 1.0)],
+    ]
+    rng = Rng(0x62726E33)  # "brn3"
+    words = [(k, len(bs_default()[n])) for k, (n, _, kind) in enumerate(BS_LAYOUT) if kind not in ("circuit", "pharm")]
+    for _ in range(30):
+        ops = []
+        for _ in range(8):
+            k, n = words[rng.int(0, len(words) - 1)]
+            j = rng.int(0, n - 1)
+            if k == S and j in (0, 5, 6):
+                x = rng.int(0, {0: 4, 5: 9, 6: 1}[j])
+            else:
+                x = rng.unit()
+            ops.append(("set", k, j, x))
+        if rng.int(0, 2) == 0:
+            ops.append(("sleep",) if rng.int(0, 1) == 0 else ("wake",))
+        scenarios.append(ops)
+    for ops in scenarios:
+        ins, outs = bs_run(ops)
+        m.row("brain::BrainState::run", "B", ins or [g.v(0)], outs)
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),

@@ -1,5 +1,6 @@
-# brain.cyr — the integrated brain state's parts (Rust 1.3.0's `brain.rs`). M6 part 2: its six leaf types, and the
-# two private helpers BrainState's tick calls; BrainState itself follows at M6 part 3.
+# brain.cyr — the integrated brain state (Rust 1.3.0's `brain.rs`). M6 part 2: its six leaf types, and the two private
+# helpers BrainState's tick calls. M6 part 3a: BrainState's struct, Default, Clone, drop and small methods; its tick
+# follows (part 3b), then its serde and Debug (part 3c).
 #
 # - AppliedModulation: the record of the parameter modulation a tick layered on the transmitter profile, so the next
 #   tick removes it exactly (opaque in Rust: its fields are private; serialized so a save resumes exactly).
@@ -586,4 +587,459 @@ fn msk_td_learner_debug(a, sb, alt, p: *MskTdLearner): Result {
 fn msk_opponent_process_debug(a, sb, alt, p: *MskOpponentProcess): Result {
     var e = _msk_dbg_f64_fields(a, sb, alt, 0, "OpponentProcess", p, 3, &_MSK_OPPONENT_PROCESS_FIELDS);
     return _msk_brain_dbg_result(e);
+}
+
+# ── BrainState (M6 part 3a: the struct, its Default, Clone and small methods; its tick follows) ──
+
+# The integrated brain state: every subsystem with its cross-module coupling parameters. Its tick (M6 part 3b)
+# advances them all in causal order, applying the couplings between them. The fields are Rust's 28 public fields in
+# declaration order: the transmitter profile, the circuit (owning its buffers), sleep, the HPA axis, the default mode
+# network, the circadian clock, the coupling parameters, the pharmacology (owning its buffers), the ten regions and
+# nuclei with the TD learner and the opponent process among them, the sex hormones, inflammation, the gut-brain axis,
+# the autonomic system, interoception, the EEG bands, the age profile and the modulation record. A field reads and
+# writes as `p.sleep.stage`; msk_brain_state_<field>(p) gives its address, to pass to its module's functions. A
+# BrainState owns buffers, so it is copied with msk_brain_state_clone and ended with msk_brain_state_drop (D8).
+struct MskBrainState {
+    neurotransmitter: MskNeurotransmitterProfile;
+    circuit: MskCircuit;
+    sleep: MskSleepState;
+    hpa: MskHpaState;
+    dmn: MskDmnState;
+    circadian: MskCircadianState;
+    coupling: MskCouplingParams;
+    pharmacology: MskPharmacologyState;
+    pfc: MskPfcState;
+    amygdala: MskAmygdalaState;
+    hippocampus: MskHippocampusState;
+    basal_ganglia: MskBasalGangliaState;
+    cerebellum: MskCerebellumState;
+    reward_circuit: MskRewardCircuitState;
+    td_learner: MskTdLearner;
+    opponent_process: MskOpponentProcess;
+    acc: MskAccState;
+    insula: MskInsulaState;
+    locus_coeruleus: MskLocusCoeruleusState;
+    raphe: MskRapheState;
+    hormones: MskSexHormoneState;
+    inflammation: MskInflammationState;
+    gut_brain: MskGutBrainState;
+    autonomic: MskAutonomicState;
+    interoception: MskInteroceptiveState;
+    eeg: MskEegState;
+    age: MskAgeProfile;
+    modulation: MskAppliedModulation;
+}
+
+# Byte offsets of BrainState's fields (a field's address cannot be taken, so a field is reached as the state's
+# address plus its offset, through an untyped local).
+const _MSK_BS_NEUROTRANSMITTER = 0;
+const _MSK_BS_CIRCUIT = 392;
+const _MSK_BS_SLEEP = 472;
+const _MSK_BS_HPA = 528;
+const _MSK_BS_DMN = 664;
+const _MSK_BS_CIRCADIAN = 696;
+const _MSK_BS_COUPLING = 752;
+const _MSK_BS_PHARMACOLOGY = 904;
+const _MSK_BS_PFC = 2168;
+const _MSK_BS_AMYGDALA = 2208;
+const _MSK_BS_HIPPOCAMPUS = 2248;
+const _MSK_BS_BASAL_GANGLIA = 2288;
+const _MSK_BS_CEREBELLUM = 2328;
+const _MSK_BS_REWARD_CIRCUIT = 2368;
+const _MSK_BS_TD_LEARNER = 2408;
+const _MSK_BS_OPPONENT_PROCESS = 2432;
+const _MSK_BS_ACC = 2456;
+const _MSK_BS_INSULA = 2480;
+const _MSK_BS_LOCUS_COERULEUS = 2512;
+const _MSK_BS_RAPHE = 2536;
+const _MSK_BS_HORMONES = 2552;
+const _MSK_BS_INFLAMMATION = 2568;
+const _MSK_BS_GUT_BRAIN = 2600;
+const _MSK_BS_AUTONOMIC = 2632;
+const _MSK_BS_INTEROCEPTION = 2656;
+const _MSK_BS_EEG = 2680;
+const _MSK_BS_AGE = 2720;
+const _MSK_BS_MODULATION = 2728;
+const _MSK_BS_SIZE = 2760;
+
+#assert _MSK_BS_CIRCUIT == _MSK_BS_NEUROTRANSMITTER + sizeof(MskNeurotransmitterProfile), "BrainState: circuit";
+#assert _MSK_BS_SLEEP == _MSK_BS_CIRCUIT + sizeof(MskCircuit), "BrainState: sleep";
+#assert _MSK_BS_HPA == _MSK_BS_SLEEP + sizeof(MskSleepState), "BrainState: hpa";
+#assert _MSK_BS_DMN == _MSK_BS_HPA + sizeof(MskHpaState), "BrainState: dmn";
+#assert _MSK_BS_CIRCADIAN == _MSK_BS_DMN + sizeof(MskDmnState), "BrainState: circadian";
+#assert _MSK_BS_COUPLING == _MSK_BS_CIRCADIAN + sizeof(MskCircadianState), "BrainState: coupling";
+#assert _MSK_BS_PHARMACOLOGY == _MSK_BS_COUPLING + sizeof(MskCouplingParams), "BrainState: pharmacology";
+#assert _MSK_BS_PFC == _MSK_BS_PHARMACOLOGY + sizeof(MskPharmacologyState), "BrainState: pfc";
+#assert _MSK_BS_AMYGDALA == _MSK_BS_PFC + sizeof(MskPfcState), "BrainState: amygdala";
+#assert _MSK_BS_HIPPOCAMPUS == _MSK_BS_AMYGDALA + sizeof(MskAmygdalaState), "BrainState: hippocampus";
+#assert _MSK_BS_BASAL_GANGLIA == _MSK_BS_HIPPOCAMPUS + sizeof(MskHippocampusState), "BrainState: basal_ganglia";
+#assert _MSK_BS_CEREBELLUM == _MSK_BS_BASAL_GANGLIA + sizeof(MskBasalGangliaState), "BrainState: cerebellum";
+#assert _MSK_BS_REWARD_CIRCUIT == _MSK_BS_CEREBELLUM + sizeof(MskCerebellumState), "BrainState: reward_circuit";
+#assert _MSK_BS_TD_LEARNER == _MSK_BS_REWARD_CIRCUIT + sizeof(MskRewardCircuitState), "BrainState: td_learner";
+#assert _MSK_BS_OPPONENT_PROCESS == _MSK_BS_TD_LEARNER + sizeof(MskTdLearner), "BrainState: opponent_process";
+#assert _MSK_BS_ACC == _MSK_BS_OPPONENT_PROCESS + sizeof(MskOpponentProcess), "BrainState: acc";
+#assert _MSK_BS_INSULA == _MSK_BS_ACC + sizeof(MskAccState), "BrainState: insula";
+#assert _MSK_BS_LOCUS_COERULEUS == _MSK_BS_INSULA + sizeof(MskInsulaState), "BrainState: locus_coeruleus";
+#assert _MSK_BS_RAPHE == _MSK_BS_LOCUS_COERULEUS + sizeof(MskLocusCoeruleusState), "BrainState: raphe";
+#assert _MSK_BS_HORMONES == _MSK_BS_RAPHE + sizeof(MskRapheState), "BrainState: hormones";
+#assert _MSK_BS_INFLAMMATION == _MSK_BS_HORMONES + sizeof(MskSexHormoneState), "BrainState: inflammation";
+#assert _MSK_BS_GUT_BRAIN == _MSK_BS_INFLAMMATION + sizeof(MskInflammationState), "BrainState: gut_brain";
+#assert _MSK_BS_AUTONOMIC == _MSK_BS_GUT_BRAIN + sizeof(MskGutBrainState), "BrainState: autonomic";
+#assert _MSK_BS_INTEROCEPTION == _MSK_BS_AUTONOMIC + sizeof(MskAutonomicState), "BrainState: interoception";
+#assert _MSK_BS_EEG == _MSK_BS_INTEROCEPTION + sizeof(MskInteroceptiveState), "BrainState: eeg";
+#assert _MSK_BS_AGE == _MSK_BS_EEG + sizeof(MskEegState), "BrainState: age";
+#assert _MSK_BS_MODULATION == _MSK_BS_AGE + sizeof(MskAgeProfile), "BrainState: modulation";
+#assert _MSK_BS_SIZE == _MSK_BS_MODULATION + sizeof(MskAppliedModulation), "BrainState: its size";
+#assert _MSK_BS_SIZE == sizeof(MskBrainState), "MskBrainState: 28 fields, 2760 bytes";
+
+# ── the fields' addresses (Rust's public fields, to pass to their modules' functions) ──
+
+# The brain's transmitter profile (`neurotransmitter`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_neurotransmitter(p: *MskBrainState): *MskNeurotransmitterProfile {
+    var w = p;
+    return w + _MSK_BS_NEUROTRANSMITTER;
+}
+
+# The brain's circuit (`circuit`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_circuit(p: *MskBrainState): *MskCircuit {
+    var w = p;
+    return w + _MSK_BS_CIRCUIT;
+}
+
+# The brain's sleep state (`sleep`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_sleep(p: *MskBrainState): *MskSleepState {
+    var w = p;
+    return w + _MSK_BS_SLEEP;
+}
+
+# The brain's HPA axis (`hpa`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_hpa(p: *MskBrainState): *MskHpaState {
+    var w = p;
+    return w + _MSK_BS_HPA;
+}
+
+# The brain's default mode network (`dmn`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_dmn(p: *MskBrainState): *MskDmnState {
+    var w = p;
+    return w + _MSK_BS_DMN;
+}
+
+# The brain's circadian clock (`circadian`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_circadian(p: *MskBrainState): *MskCircadianState {
+    var w = p;
+    return w + _MSK_BS_CIRCADIAN;
+}
+
+# The brain's coupling parameters (`coupling`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_coupling(p: *MskBrainState): *MskCouplingParams {
+    var w = p;
+    return w + _MSK_BS_COUPLING;
+}
+
+# The brain's pharmacology (`pharmacology`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_pharmacology(p: *MskBrainState): *MskPharmacologyState {
+    var w = p;
+    return w + _MSK_BS_PHARMACOLOGY;
+}
+
+# The brain's prefrontal cortex (`pfc`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_pfc(p: *MskBrainState): *MskPfcState {
+    var w = p;
+    return w + _MSK_BS_PFC;
+}
+
+# The brain's amygdala (`amygdala`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_amygdala(p: *MskBrainState): *MskAmygdalaState {
+    var w = p;
+    return w + _MSK_BS_AMYGDALA;
+}
+
+# The brain's hippocampus (`hippocampus`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_hippocampus(p: *MskBrainState): *MskHippocampusState {
+    var w = p;
+    return w + _MSK_BS_HIPPOCAMPUS;
+}
+
+# The brain's basal ganglia (`basal_ganglia`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_basal_ganglia(p: *MskBrainState): *MskBasalGangliaState {
+    var w = p;
+    return w + _MSK_BS_BASAL_GANGLIA;
+}
+
+# The brain's cerebellum (`cerebellum`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_cerebellum(p: *MskBrainState): *MskCerebellumState {
+    var w = p;
+    return w + _MSK_BS_CEREBELLUM;
+}
+
+# The brain's VTA / nucleus accumbens reward circuit (`reward_circuit`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_reward_circuit(p: *MskBrainState): *MskRewardCircuitState {
+    var w = p;
+    return w + _MSK_BS_REWARD_CIRCUIT;
+}
+
+# The brain's TD learner (`td_learner`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_td_learner(p: *MskBrainState): *MskTdLearner {
+    var w = p;
+    return w + _MSK_BS_TD_LEARNER;
+}
+
+# The brain's opponent process (`opponent_process`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_opponent_process(p: *MskBrainState): *MskOpponentProcess {
+    var w = p;
+    return w + _MSK_BS_OPPONENT_PROCESS;
+}
+
+# The brain's anterior cingulate cortex (`acc`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_acc(p: *MskBrainState): *MskAccState {
+    var w = p;
+    return w + _MSK_BS_ACC;
+}
+
+# The brain's insula (`insula`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_insula(p: *MskBrainState): *MskInsulaState {
+    var w = p;
+    return w + _MSK_BS_INSULA;
+}
+
+# The brain's locus coeruleus (`locus_coeruleus`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_locus_coeruleus(p: *MskBrainState): *MskLocusCoeruleusState {
+    var w = p;
+    return w + _MSK_BS_LOCUS_COERULEUS;
+}
+
+# The brain's raphe nuclei (`raphe`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_raphe(p: *MskBrainState): *MskRapheState {
+    var w = p;
+    return w + _MSK_BS_RAPHE;
+}
+
+# The brain's sex hormone levels (`hormones`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_hormones(p: *MskBrainState): *MskSexHormoneState {
+    var w = p;
+    return w + _MSK_BS_HORMONES;
+}
+
+# The brain's neuroinflammation state (`inflammation`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_inflammation(p: *MskBrainState): *MskInflammationState {
+    var w = p;
+    return w + _MSK_BS_INFLAMMATION;
+}
+
+# The brain's gut-brain axis (`gut_brain`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_gut_brain(p: *MskBrainState): *MskGutBrainState {
+    var w = p;
+    return w + _MSK_BS_GUT_BRAIN;
+}
+
+# The brain's autonomic nervous system (`autonomic`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_autonomic(p: *MskBrainState): *MskAutonomicState {
+    var w = p;
+    return w + _MSK_BS_AUTONOMIC;
+}
+
+# The brain's interoceptive inference state (`interoception`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_interoception(p: *MskBrainState): *MskInteroceptiveState {
+    var w = p;
+    return w + _MSK_BS_INTEROCEPTION;
+}
+
+# The brain's EEG band powers (`eeg`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_eeg(p: *MskBrainState): *MskEegState {
+    var w = p;
+    return w + _MSK_BS_EEG;
+}
+
+# The brain's age profile (`age`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_age(p: *MskBrainState): *MskAgeProfile {
+    var w = p;
+    return w + _MSK_BS_AGE;
+}
+
+# The brain's modulation record (`modulation`), a pointer into *p.
+#must_use
+#pure
+fn msk_brain_state_modulation(p: *MskBrainState): *MskAppliedModulation {
+    var w = p;
+    return w + _MSK_BS_MODULATION;
+}
+
+# ── Default, Clone, drop ──
+
+# Fills *out with Rust's BrainState::default(), the derive's: every field's Default, the circuit's and pharmacology's
+# buffers on allocator `owner`. Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched: the pharmacology's
+# absorption cache, the Default's one allocation, was refused (Rust aborts there).
+#must_use
+fn msk_brain_state_default_a(owner, out: *MskBrainState): Result {
+    var w = out;
+    var t, v = msk_pharmacology_state_default_a(owner, w + _MSK_BS_PHARMACOLOGY);
+    if (is_err_result(t) == 1) { return Err(v); }
+    msk_neurotransmitter_profile_default(w + _MSK_BS_NEUROTRANSMITTER);
+    msk_circuit_new_a(owner, w + _MSK_BS_CIRCUIT);
+    msk_sleep_state_default(w + _MSK_BS_SLEEP);
+    msk_hpa_state_default(w + _MSK_BS_HPA);
+    msk_dmn_state_default(w + _MSK_BS_DMN);
+    msk_circadian_state_default(w + _MSK_BS_CIRCADIAN);
+    msk_coupling_params_default(w + _MSK_BS_COUPLING);
+    msk_pfc_state_default(w + _MSK_BS_PFC);
+    msk_amygdala_state_default(w + _MSK_BS_AMYGDALA);
+    msk_hippocampus_state_default(w + _MSK_BS_HIPPOCAMPUS);
+    msk_basal_ganglia_state_default(w + _MSK_BS_BASAL_GANGLIA);
+    msk_cerebellum_state_default(w + _MSK_BS_CEREBELLUM);
+    msk_reward_circuit_state_default(w + _MSK_BS_REWARD_CIRCUIT);
+    msk_td_learner_default(w + _MSK_BS_TD_LEARNER);
+    msk_opponent_process_default(w + _MSK_BS_OPPONENT_PROCESS);
+    msk_acc_state_default(w + _MSK_BS_ACC);
+    msk_insula_state_default(w + _MSK_BS_INSULA);
+    msk_locus_coeruleus_state_default(w + _MSK_BS_LOCUS_COERULEUS);
+    msk_raphe_state_default(w + _MSK_BS_RAPHE);
+    msk_sex_hormone_state_default(w + _MSK_BS_HORMONES);
+    msk_inflammation_state_default(w + _MSK_BS_INFLAMMATION);
+    msk_gut_brain_state_default(w + _MSK_BS_GUT_BRAIN);
+    msk_autonomic_state_default(w + _MSK_BS_AUTONOMIC);
+    msk_interoceptive_state_default(w + _MSK_BS_INTEROCEPTION);
+    msk_eeg_state_default(w + _MSK_BS_EEG);
+    msk_age_profile_default(w + _MSK_BS_AGE);
+    msk_applied_modulation_default(w + _MSK_BS_MODULATION);
+    return Ok(0);
+}
+
+# msk_brain_state_default_a on the freelist (msk_freelist_alloc). Mirrors `BrainState::default`.
+#must_use
+fn msk_brain_state_default(out: *MskBrainState): Result {
+    return msk_brain_state_default_a(msk_freelist_alloc(), out);
+}
+
+# Fills *dst with a deep copy of the brain at `src`: every field's words, its circuit and pharmacology copied on
+# their own allocators. Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped.
+# Mirrors the derived `Clone`.
+#must_use
+fn msk_brain_state_clone(dst: *MskBrainState, src: *MskBrainState): Result {
+    var sw = src;
+    var c: MskCircuit;
+    var t, v = msk_circuit_clone(&c, sw + _MSK_BS_CIRCUIT);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var ps[1264];
+    var t2, v2 = msk_pharmacology_state_clone(&ps, sw + _MSK_BS_PHARMACOLOGY);
+    if (is_err_result(t2) == 1) {
+        msk_circuit_drop(&c);
+        return Err(v2);
+    }
+    var dw = dst;
+    _msk_copy(dw, sw, _MSK_BS_SIZE);
+    _msk_copy(dw + _MSK_BS_CIRCUIT, &c, _MSK_CI_SIZE);
+    _msk_copy(dw + _MSK_BS_PHARMACOLOGY, &ps, _MSK_PS_SIZE);
+    return Ok(0);
+}
+
+# Frees the brain's circuit and pharmacology buffers and empties both (a second drop does nothing).
+fn msk_brain_state_drop(p: *MskBrainState) {
+    var w = p;
+    msk_circuit_drop(w + _MSK_BS_CIRCUIT);
+    msk_pharmacology_state_drop(w + _MSK_BS_PHARMACOLOGY);
+    return 0;
+}
+
+# ── the small methods ──
+
+# Wakes the brain: ends sleep and anchors the cortisol awakening response to now (the sleep state's wake_up, then
+# the circadian clock's signal_wake), only while asleep. Calling the sleep state's wake_up alone leaves the CAR at the
+# last signalled wake time (07:00 by default). Mirrors `BrainState::wake_up`.
+fn msk_brain_state_wake_up(p: *MskBrainState) {
+    var w = p;
+    if (msk_sleep_state_is_asleep(w + _MSK_BS_SLEEP) == 1) {
+        msk_sleep_state_wake_up(w + _MSK_BS_SLEEP);
+        msk_circadian_state_signal_wake(w + _MSK_BS_CIRCADIAN);
+    }
+    return 0;
+}
+
+# Falls asleep (Wake → NREM1), as the sleep state's fall_asleep. Mirrors `BrainState::fall_asleep`.
+fn msk_brain_state_fall_asleep(p: *MskBrainState) {
+    var w = p;
+    msk_sleep_state_fall_asleep(w + _MSK_BS_SLEEP);
+    return 0;
+}
+
+# Administers the drug with profile `profile` at normalized dose `dose` (0.0–1.0), as the pharmacology's administer:
+# the new ActiveDrug takes over the profile (*profile is left empty). Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with the
+# brain and *profile unchanged (Rust aborts there). Mirrors `BrainState::administer_drug`.
+#must_use
+fn msk_brain_state_administer_drug(p: *MskBrainState, profile: *MskDrugProfile, dose: f64): Result {
+    var w = p;
+    return msk_pharmacology_state_administer(w + _MSK_BS_PHARMACOLOGY, profile, dose);
+}
+
+# The composite arousal (0.0–1.0) of the brain's transmitters, circadian clock and sleep state. Mirrors
+# `BrainState::arousal`.
+#must_use
+#pure
+fn msk_brain_state_arousal(p: *MskBrainState): f64 {
+    var w = p;
+    var r: f64 = msk_composite_arousal(w + _MSK_BS_NEUROTRANSMITTER, w + _MSK_BS_CIRCADIAN, w + _MSK_BS_SLEEP);
+    return r;
+}
+
+# The composite stress (0.0–1.0) of the brain's HPA cortisol, DMN rumination and sleep debt. Mirrors
+# `BrainState::stress`.
+#must_use
+#pure
+fn msk_brain_state_stress(p: *MskBrainState): f64 {
+    var w = p;
+    var r: f64 = msk_composite_stress(w + _MSK_BS_HPA, w + _MSK_BS_DMN, w + _MSK_BS_SLEEP);
+    return r;
 }

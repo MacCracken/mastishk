@@ -50,7 +50,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | **M5** | **done 2026-12-03** |
 | M6 part 1: coupling | done 2026-12-03 |
 | M6 part 2: brain's leaf types | done 2026-12-03 |
-| M6 part 3 onward: BrainState | next |
+| M6 part 3a: BrainState's struct, Default, Clone and small methods | done 2026-12-03 |
+| M6 part 3b onward: BrainState's tick, then its serde and Debug | next |
 | M7–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -573,6 +574,22 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 - **Gates:** `scripts/gates.sh` exits 0 in 402 s on its first run: 110,368 rows ok and 16 accepted on four targets,
   one parity summary, warning-free; function coverage 99% (519 of 522); P5 zero growth; surface parity 0 missing.
 
+**M6 part 3a, 2026-12-03 (BrainState's struct and small methods):**
+- **`src/brain.cyr`:** MskBrainState, Rust's 28 fields as nested states by value (2,760 bytes, each offset checked at
+  compile time); `msk_brain_state_<field>(p)` for a field's address (ADR 002 row 22); the derived Default, a deep
+  Clone and drop (D8), Default and Clone refusing with their destination untouched; `wake_up`, `fall_asleep`,
+  `administer_drug`, `arousal`, `stress`.
+- **Rows:** 57 more (brain 3,855: C 1,921, B 1,646, A 273, T 15), all ok: the Default whole, and 56 states built by
+  the small methods and word sets, each with its arousal and stress.
+- **Tests:** `tests/brain.tcyr`, 84 assertions (23 new): the three BrainState tests that need no tick, the layout,
+  Clone, drop, refusals, and the sleep methods' guards. The ledger reads 270 of 325.
+- **Surface parity:** BrainState carries its name; brain counted now has 47 of 51 (missing `tick`, serde, Debug).
+- **Benches** (no Rust twins; medians of three, `hpa_tick` at 337–342 ns): a BrainState's clone and drop 3.31 µs,
+  with two drugs 3.96 µs.
+- **Gates:** `scripts/gates.sh` exits 0 in 390 s: 110,425 rows ok and 16 accepted on four targets, one parity
+  summary, warning-free; function coverage 99% (556 of 559, after the accessors' fix; the first run passed at
+  95%); P5 zero growth; surface parity 0 missing.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -588,30 +605,30 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
     `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
-    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr` and `src/brain.cyr` (its leaf types;
-    their data generated),
+    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr` and `src/brain.cyr` (its leaf types and
+    BrainState's struct; their data generated),
     with `src/spike_heap.cyr` (std's BinaryHeap, ledger L5);
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 110,384 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 110,441 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
   inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
-  5,210, coupling 15,555, brain 3,798): 110,368 ok and 16 accepted (ADR 004) on three targets.
+  5,210, coupling 15,555, brain 3,855): 110,425 ok and 16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 61; the smoke
+  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 84; the smoke
   suite 2.
-- **Rust test ledger:** 267 of 325 (289 unit, 36 integration). None is due unported.
+- **Rust test ledger:** 270 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
   part 4 states', the region states', DmnState's, the EEG types', the circuit types' and the spiking types'
   codecs, SpikingNetwork's reader, each accepted network then ticked, its set_inputs and set_input, the three
-  coupling parameter structs' readers and brain's six leaf-type readers). **Benches:** 57 in `tests/mastishk.bcyr`,
+  coupling parameter structs' readers and brain's six leaf-type readers). **Benches:** 59 in `tests/mastishk.bcyr`,
   eleven Rust twins. **Probes:** P5's network soak is gated.
 
 ## Dependencies
@@ -628,9 +645,7 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M6 part 3 onward, `BrainState` (brain.rs's leaf types landed in part 2), in pieces:
-- the struct: 28 fields composing every module (it owns buffers through its Circuit and PharmacologyState, so it
-  gets a deep clone and a drop), its Default, `wake_up` / `fall_asleep`, `administer_drug`, `arousal` / `stress`;
+M6 part 3b onward, `BrainState` (its struct, Default, Clone and small methods landed in part 3a), in pieces:
 - its tick: `remove_modulation` / `apply_modulation` on the AppliedModulation ledger, the 24-step causal order, and
   sub-stepping by `max_step_seconds` with the 1,209,600 cap (ADR 002 row 15's saturating `as u64`);
 - its codecs (every `#[serde(default)]` field, a 1.2 save without `modulation`) and Debug.

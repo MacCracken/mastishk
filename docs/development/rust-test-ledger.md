@@ -6,13 +6,13 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 267 ported; 35 at M6, 23 at M7.
+**325 Rust tests:** 270 ported; 32 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
 | `src/autonomic.rs` | 3 | 3 | 0 | — |
 | `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
-| `src/brain.rs` | 24 | 1 | 0 | 23 (M6) |
+| `src/brain.rs` | 24 | 4 | 0 | 20 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
 | `src/circuit.rs` | 16 | 16 | 0 | — |
@@ -30,7 +30,7 @@
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 32 | 0 | — |
 | `tests/integration.rs` | 36 | 23 | 0 | 12 (M6), 1 (M7) |
-| **Total** | **325** | **267** | **0** | |
+| **Total** | **325** | **270** | **0** | |
 
 ## Where each is ported
 
@@ -39,7 +39,10 @@
 | `src/autonomic.rs` `test_default_parasympathetic_dominant` | `tests/autonomic.tcyr` `default_parasympathetic_dominant` |
 | `src/autonomic.rs` `test_hrv_reflects_balance` | `tests/autonomic.tcyr` `hrv_reflects_balance` |
 | `src/autonomic.rs` `test_serde_roundtrip` | `tests/autonomic.tcyr` `serde_roundtrip` |
+| `src/brain.rs` `test_arousal_drops_during_sleep` | `tests/brain.tcyr` `arousal_drops_during_sleep` |
+| `src/brain.rs` `test_default_creates_valid_state` | `tests/brain.tcyr` `default_creates_valid_state` |
 | `src/brain.rs` `test_scale_odds` | `tests/brain.tcyr` `scale_odds` |
+| `src/brain.rs` `test_wake_up_anchors_car` | `tests/brain.tcyr` `wake_up_anchors_car` |
 | `src/chronobiology.rs` `test_alertness` | `tests/chronobiology.tcyr` `alertness` |
 | `src/chronobiology.rs` `test_car_follows_wake_time` | `tests/chronobiology.tcyr` `car_follows_wake_time` |
 | `src/chronobiology.rs` `test_car_rise_and_timing` | `tests/chronobiology.tcyr` `car_rise_and_timing` |

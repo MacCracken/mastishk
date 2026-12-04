@@ -100,6 +100,7 @@ TYPES = {
     "AgeProfile": ("MskAgeProfile", "age_profile"),
     "TdLearner": ("MskTdLearner", "td_learner"),
     "OpponentProcess": ("MskOpponentProcess", "opponent_process"),
+    "BrainState": ("MskBrainState", "brain_state"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {

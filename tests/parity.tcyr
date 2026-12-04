@@ -1582,6 +1582,15 @@ fn _par_pharm_state_read(fp, fl): i64 {
         _par_got_err(v);
         return 1;
     }
+    _par_ps_got_read(ps);
+    msk_pharmacology_state_drop(ps);
+    return 1;
+}
+
+# The PharmacologyState at `ps` as the reader rows write one: the receptors' 114 words, the ledger (its flag, 12
+# offsets, 12 multipliers), the snapshot (its flag, then its 12 rates when present), the PAM multiplier, and each drug
+# whole (its profile, then concentration, time and dose).
+fn _par_ps_got_read(ps) {
     _par_got_words(ps, 114);
     _par_got_i(load64(ps + _MSK_PS_APPLIED));
     _par_got_words(ps + _MSK_PS_APPLIED + 8, 24);
@@ -1598,8 +1607,7 @@ fn _par_pharm_state_read(fp, fl): i64 {
         _par_got_words(d + _MSK_DP_SIZE, 3);
         i = i + 1;
     }
-    msk_pharmacology_state_drop(ps);
-    return 1;
+    return 0;
 }
 
 # The DrugProfile and ActiveDrug serde and Debug rows.
@@ -4428,13 +4436,170 @@ fn _par_coupling(fp, fl): i64 {
     return 0;
 }
 
-# ── brain (M6 part 2: the leaf types) ──
-# src/brain.cyr: the two private helpers (scale_odds's level and factor; lc_resting_tonic's stage, i:), then the six
-# leaf types through the plain-state dispatcher, kinds 23–28.
+# ── brain (M6 part 2: the leaf types; part 3a: BrainState) ──
+# src/brain.cyr: the two private helpers (scale_odds's level and factor; lc_resting_tonic's stage, i:), the six leaf
+# types through the plain-state dispatcher, kinds 23–28, and BrainState's rows. A BrainState's row form is its fields
+# in declaration order: the profile's 49 words, the circuit (named populations, synapses), the sleep state, the HPA,
+# DMN, circadian and coupling words, the pharmacology as its reader rows write it, and the 74 words after it.
+
+var _par_bs_w = 0;
+
+# The 2760-byte BrainState of the brain rows, allocated once (on the heap: the harness's static data stays under the
+# compiler's advisory).
+fn _par_bs_buf(): i64 {
+    if (_par_bs_w == 0) { _par_bs_w = alloc(2760); }
+    return _par_bs_w;
+}
+
+# The BrainState at `b` in row form, each field through its accessor (so every row checks the 28 addresses against
+# the model's field order).
+fn _par_bs_got(b) {
+    _par_got_words(msk_brain_state_neurotransmitter(b), 49);
+    _par_ci_got(msk_brain_state_circuit(b), 1);
+    _par_sl_got(msk_brain_state_sleep(b));
+    _par_got_words(msk_brain_state_hpa(b), 17);
+    _par_got_words(msk_brain_state_dmn(b), 4);
+    _par_got_words(msk_brain_state_circadian(b), 7);
+    _par_got_words(msk_brain_state_coupling(b), 19);
+    _par_ps_got_read(msk_brain_state_pharmacology(b));
+    _par_got_words(msk_brain_state_pfc(b), 5);
+    _par_got_words(msk_brain_state_amygdala(b), 5);
+    _par_got_words(msk_brain_state_hippocampus(b), 5);
+    _par_got_words(msk_brain_state_basal_ganglia(b), 5);
+    _par_got_words(msk_brain_state_cerebellum(b), 5);
+    _par_got_words(msk_brain_state_reward_circuit(b), 5);
+    _par_got_words(msk_brain_state_td_learner(b), 3);
+    _par_got_words(msk_brain_state_opponent_process(b), 3);
+    _par_got_words(msk_brain_state_acc(b), 3);
+    _par_got_words(msk_brain_state_insula(b), 4);
+    _par_got_words(msk_brain_state_locus_coeruleus(b), 3);
+    _par_got_words(msk_brain_state_raphe(b), 2);
+    _par_got_words(msk_brain_state_hormones(b), 2);
+    _par_got_words(msk_brain_state_inflammation(b), 4);
+    _par_got_words(msk_brain_state_gut_brain(b), 4);
+    _par_got_words(msk_brain_state_autonomic(b), 3);
+    _par_got_words(msk_brain_state_interoception(b), 3);
+    _par_got_words(msk_brain_state_eeg(b), 5);
+    _par_got_words(msk_brain_state_age(b), 1);
+    _par_got_words(msk_brain_state_modulation(b), 4);
+    return 0;
+}
+
+# The byte offset of BrainState field `k` (declaration order) when the rows may set its words, or -1 (the circuit,
+# the pharmacology, or no field).
+fn _par_bs_field_off(k): i64 {
+    if (k == 0) { return _MSK_BS_NEUROTRANSMITTER; }
+    if (k == 2) { return _MSK_BS_SLEEP; }
+    if (k == 3) { return _MSK_BS_HPA; }
+    if (k == 4) { return _MSK_BS_DMN; }
+    if (k == 5) { return _MSK_BS_CIRCADIAN; }
+    if (k == 6) { return _MSK_BS_COUPLING; }
+    if (k >= 8 && k <= 13) { return _MSK_BS_PFC + 40 * (k - 8); }
+    if (k == 14) { return _MSK_BS_TD_LEARNER; }
+    if (k == 15) { return _MSK_BS_OPPONENT_PROCESS; }
+    if (k == 16) { return _MSK_BS_ACC; }
+    if (k == 17) { return _MSK_BS_INSULA; }
+    if (k == 18) { return _MSK_BS_LOCUS_COERULEUS; }
+    if (k == 19) { return _MSK_BS_RAPHE; }
+    if (k == 20) { return _MSK_BS_HORMONES; }
+    if (k == 21) { return _MSK_BS_INFLAMMATION; }
+    if (k == 22) { return _MSK_BS_GUT_BRAIN; }
+    if (k == 23) { return _MSK_BS_AUTONOMIC; }
+    if (k == 24) { return _MSK_BS_INTEROCEPTION; }
+    if (k == 25) { return _MSK_BS_EEG; }
+    if (k == 26) { return _MSK_BS_AGE; }
+    if (k == 27) { return _MSK_BS_MODULATION; }
+    return 0 - 1;
+}
+
+# A BrainState from its Default through the row's ops — 1 set word j of field k to x; 2 add a population (name,
+# resting rate, tau, flag); 3 add a synapse (from, to, weight); 4 administer a drug (a profile's tokens, then the
+# dose); 5 fall_asleep; 6 wake_up — then its arousal, its stress and the whole state. A refused synapse ends the row
+# with its error. A lone `v:0` is no op.
+fn _par_bs_run(b): i64 {
+    var t, v = msk_brain_state_default(b);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var n = _par_in_n;
+    if (n == 1 && load64(_par_in_k) == 118) { n = 0; }
+    var k = 0;
+    while (k < n) {
+        var op = _par_in(k);
+        if (op == 1) {
+            var off = _par_bs_field_off(_par_in(k + 1));
+            if (off < 0) {
+                msk_brain_state_drop(b);
+                return 0 - 1;
+            }
+            store64(b + off + 8 * _par_in(k + 2), _par_in(k + 3));
+            k = k + 4;
+        } elif (op == 2) {
+            var pop: MskNeuralPopulation;
+            var lw[8];
+            var nm = _par_in_bytes(k + 1, &lw);
+            var rest: f64 = _par_in(k + 2);
+            var tau: f64 = _par_in(k + 3);
+            var t1, v1 = msk_neural_population_new(&pop, nm, load64(&lw), rest, tau, _par_in(k + 4));
+            var t2, v2 = msk_circuit_add_population(msk_brain_state_circuit(b), &pop);
+            if (is_err_result(t1) == 1 || is_err_result(t2) == 1) {
+                msk_brain_state_drop(b);
+                return 0 - 1;
+            }
+            k = k + 5;
+        } elif (op == 3) {
+            var w: f64 = _par_in(k + 3);
+            var t3, v3 = msk_circuit_add_synapse(msk_brain_state_circuit(b), _par_in(k + 1), _par_in(k + 2), w);
+            if (is_err_result(t3) == 1) {
+                _par_got_err(v3);
+                msk_brain_state_drop(b);
+                return 1;
+            }
+            k = k + 4;
+        } elif (op == 4) {
+            var dp[88];
+            var end = _par_load_profile(&dp, k + 1);
+            if (end < 0) {
+                msk_brain_state_drop(b);
+                return 0 - 1;
+            }
+            var dose: f64 = _par_in(end);
+            var t4, v4 = msk_brain_state_administer_drug(b, &dp, dose);
+            if (is_err_result(t4) == 1) {
+                msk_brain_state_drop(b);
+                return 0 - 1;
+            }
+            k = end + 1;
+        } elif (op == 5) {
+            msk_brain_state_fall_asleep(b);
+            k = k + 1;
+        } elif (op == 6) {
+            msk_brain_state_wake_up(b);
+            k = k + 1;
+        } else {
+            msk_brain_state_drop(b);
+            return 0 - 1;
+        }
+    }
+    var ar: f64 = msk_brain_state_arousal(b);
+    var st: f64 = msk_brain_state_stress(b);
+    _par_got_f(ar);
+    _par_got_f(st);
+    _par_bs_got(b);
+    msk_brain_state_drop(b);
+    return 1;
+}
 
 # The brain rows.
 fn _par_brain(fp, fl): i64 {
     var n = _par_in_n;
+    if (_par_eq(fp, fl, "brain::BrainState::default") == 1 && n == 0) {
+        var b = _par_bs_buf();
+        var t, v = msk_brain_state_default(b);
+        if (is_err_result(t) == 1) { return 0 - 1; }
+        _par_bs_got(b);
+        msk_brain_state_drop(b);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "brain::BrainState::run") == 1) { return _par_bs_run(_par_bs_buf()); }
     if (_par_eq(fp, fl, "brain::scale_odds") == 1 && n == 2) {
         var lv: f64 = _par_in(0);
         var fa: f64 = _par_in(1);

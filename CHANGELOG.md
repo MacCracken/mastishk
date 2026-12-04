@@ -89,6 +89,30 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **brain, BrainState's struct and small methods** (M6 part 3a) — in `src/brain.cyr`:
+  - `MskBrainState`: Rust's 28 fields as nested states by value, in declaration order (2,760 bytes; each offset
+    checked against the sizes at compile time). A field reads and writes as `p.sleep.stage`, and
+    `msk_brain_state_<field>(p)` gives a field's address to pass to its module's functions (ADR 002 row 22);
+  - `msk_brain_state_default(_a)`, the derive's Default, and `msk_brain_state_clone` / `msk_brain_state_drop`
+    (D8). Default and Clone return Err(MSK_ERR_OUT_OF_MEMORY) with their destination untouched when an allocation
+    is refused;
+  - `msk_brain_state_wake_up` (sleep's wake_up, then the CAR's anchor, only while asleep), `fall_asleep`,
+    `administer_drug` (the profile taken over), `arousal` and `stress`.
+- **The BrainState rows** — 57 golden rows, all ok: the Default whole (313 values, class A), and 56 states built by
+  the small methods and word sets, each with its arousal and stress (class B): the three Rust tests that need no
+  tick, every stage and two outside the enum, Rust's test and bench circuits, its bench's two drugs, doses outside
+  0–1, a refused synapse, and 30 seeded states. A state's row form is every field in order, each read through its
+  accessor (the pharmacology as its reader rows write it).
+- **`tests/brain.tcyr`** (84 assertions, 23 new) — brain.rs's `test_default_creates_valid_state`,
+  `test_arousal_drops_during_sleep` and `test_wake_up_anchors_car`. Added: the accessors' offsets and nested stores
+  two levels down, a deep Clone (separate buffers, the original kept), a double drop, Default and Clone refused by
+  the allocator, and wake_up / fall_asleep's guards (an outside stage wakes).
+- **Surface parity:** BrainState carries its name; counted now, brain has 47 of 51 items (missing: `tick`, and its
+  serde and Debug writers). The ledger reads 270 of 325.
+- **Benchmarks** (no Rust twins), medians of three at a load of 2.4–3.8 (the `hpa_tick` control at 337–342 ns):
+  a BrainState's clone and drop, Rust's test brain 3.31 µs and with its bench's two drugs 3.96 µs. Each copies
+  about 5.6 KB (the state, the 1,544-byte absorption cache, the pharmacology's staging copy) and makes 5–9
+  allocations that the drop frees; Rust's `brain_state_tick` twins (part 3b) pay one each iteration.
 - **brain, the leaf types** (M6 part 2) — `src/brain.cyr`, the first part of `brain.rs`'s port:
   - `MskAppliedModulation` (the tick's record of the modulation it layered on the profile), `MskSexHormoneState`,
     `MskInteroceptiveState`, `MskAgeProfile`, `MskTdLearner` and `MskOpponentProcess`, with their Defaults, serde
