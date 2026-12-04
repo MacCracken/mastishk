@@ -89,6 +89,39 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **brain, BrainState's tick** (M6 part 3b) — `msk_brain_state_tick` in `src/brain.cyr`:
+  - the step transcribed in the source's causal order: the last step's modulation and drug effects removed, then
+    the circadian clock, circadian → HPA, sleep → transmitters, the locus coeruleus (gated by the sleep stage) and
+    raphe, pharmacology, the brain-level modulation, the transmitters' tick and the RPE its phasic decay delivers,
+    testosterone → amygdala, the region, amygdala → HPA, DMN → HPA and cytokine → HPA couplings, the HPA tick, the
+    microbiome's microglial dampening, inflammation and gut-brain, the basal ganglia and cerebellum couplings, the
+    region ticks with TD learning, the opponent process, the ACC and insula, the autonomic coupling and tick,
+    interoception, arousal → circuit, sleep and the EEG;
+  - `remove_modulation` / `apply_modulation` on the AppliedModulation record, so modifiers never compound per step;
+  - sub-stepping: a dt longer than `max_step_seconds` splits into ceil(dt / max_step) equal steps, capped at
+    1,209,600 (the saturating cast, ADR 002 row 15); the two TRACE events;
+  - the EEG's sleep-stage targets are generated (`src/brain_data.cyr`); a stage that is no SleepStage targets
+    0.0 (ADR 002 row 9).
+- **The tick rows** — 217 golden rows, class T, all ok at 0 ulp: 20 states (every stage and one outside the enum,
+  drugs, stress, inflammation, hormones, NaN fields, a modulation record set by hand) × 9 dts including the
+  refusals; the sub-step split at max_step and one ulp past it, sub-stepping off (0, −1, NaN, inf), fractional
+  max_steps and a huge dt; the Rust tests' runs of up to an hour (3,600 one-second steps); and the dt-independence
+  scenario (rumination, infection, threat, methylphenidate) over 600 s at 0.1, 1, 60 and 600 s steps.
+- **`tests/brain.tcyr`** (160 assertions, 76 new) — brain.rs's 16 tick tests (the day-long and 21-day SSRI runs
+  among them) and tests/integration.rs's 11 BrainState tests, as written. Added: each refused dt leaves every word of
+  the brain unchanged, and the TRACE events' text. Still to come: the four serde tests (part 3c), and
+  `test_outputs_independent_of_tick_rate` and the integration bridge test, which call `bridge::brain_mood_modifiers`
+  (M7).
+- **Surface parity:** counted now, brain has 48 of 51 items (missing: its serde and Debug writers). The ledger reads
+  297 of 325.
+- **Benchmarks** — Rust's five BrainState twins, medians of three at a load of 2.5–3.3 (the `hpa_tick` control at
+  335–339 ns): `brain_state_tick` 9.94 µs against 534 ns (18.6×), `brain_state_tick_with_drugs` 12.66 µs against
+  786 ns (16.1×), `brain_state_tick_inplace` 6.42 µs against 458 ns (14.0×), `brain_state_tick_with_drugs_inplace`
+  8.71 µs against 652 ns (13.4×) and `brain_state_tick_60s_substepped` 390 µs against 27.0 µs (14.4×). A 16 ms
+  step makes 79 correctly rounded `exp` calls with 31 distinct arguments, about 3.6 µs of its 6.4 µs.
+- **Tooling:** gen.py's model takes 200 µs a step (from 3.9 ms): NeurotransmitterProfile's field list is cached
+  (each split and join re-read the Rust source), and the transmitters' `exp` goes through the memo. The whole corpus
+  now generates in 17 s instead of 60. Every other row is unchanged (`gen.py --check`).
 - **brain, BrainState's struct and small methods** (M6 part 3a) — in `src/brain.cyr`:
   - `MskBrainState`: Rust's 28 fields as nested states by value, in declaration order (2,760 bytes; each offset
     checked against the sizes at compile time). A field reads and writes as `p.sleep.stage`, and
@@ -627,6 +660,10 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   reuse and each helper's edges. The JSON readers join the fuzz harness, and their benches join the bench file.
 
 ### Fixed
+- **Eleven test suites ran their assertions twice** (M6 part 3b). From M3 part 3 on, `tests/sleep.tcyr` through
+  `tests/brain.tcyr` ended with `var exit_code = main();` and no exit, so the program fell through and ran `main` a
+  second time (the issue the probes' `sys_exit_group` guards against). Each now ends as `tests/error.tcyr` does,
+  with the exit: each suite runs once, in half the time, and the totals it prints are its own.
 - **The Rust-test ledger checks spiking's and coupling's tests as due** (M6 part 2). Its list of ported modules
   stopped at circuit, so a spiking or coupling test left unported would not have failed the gate. Adding both turned up
   one: tests/integration.rs's `test_serde_coupling_params`, due at M6 part 1, is now ported in `tests/coupling.tcyr`

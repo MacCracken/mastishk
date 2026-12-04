@@ -1060,14 +1060,15 @@ NT_TRANSMITTERS = ["serotonin", "dopamine", "norepinephrine", "gaba", "glutamate
 TS_FIELDS = ["level", "baseline", "synthesis_rate", "clearance_rate"]
 
 
+@functools.lru_cache(maxsize=None)
 def nt_profile_fields():
-    """NeurotransmitterProfile's fields in declaration order: (name, kind), kind "ts" or "f64"."""
+    """NeurotransmitterProfile's fields in declaration order: (name, kind), kind "ts" or "f64" (a tuple: cached)."""
     src = rs.module_src("neurotransmitter")
     names = rs.struct_names(src, "NeurotransmitterProfile")
     want = NT_TRANSMITTERS[:2] + ["dopamine_phasic"] + NT_TRANSMITTERS[2:]
     if names != want:
         raise SystemExit(f"gen: NeurotransmitterProfile's fields changed: {names}")
-    return [(n, "f64" if n == "dopamine_phasic" else "ts") for n in names]
+    return tuple((n, "f64" if n == "dopamine_phasic" else "ts") for n in names)
 
 
 def nt_serde_defaults():
@@ -1140,7 +1141,7 @@ def ts_tick_unchecked(s, dt):
     level, baseline, synth, clear = s
     diff = baseline - level
     rate = synth if diff > 0.0 else clear
-    level = level + diff * (1.0 - mpfr_ref.exp(-rate * dt))
+    level = level + diff * (1.0 - hpa_exp(-rate * dt))
     return [rclamp(level, 0.0, 1.0), baseline, synth, clear]
 
 
@@ -1181,7 +1182,7 @@ def nt_tick_all(flat, dt):
     prof = nt_split(flat)
     for f in NT_TRANSMITTERS:
         prof[f] = ts_tick_unchecked(prof[f], dt)
-    prof["dopamine_phasic"] = prof["dopamine_phasic"] * mpfr_ref.exp(-dt / 0.5)
+    prof["dopamine_phasic"] = prof["dopamine_phasic"] * hpa_exp(-dt / 0.5)
     return nt_join(prof)
 
 
@@ -1526,7 +1527,7 @@ def rc_relax(a0, b, lam, drive, t):
         return b
     if lam > 0.0:
         fixed = b + fdiv(drive, lam)
-        return fixed + (a0 - fixed) * mpfr_ref.exp(-lam * t)
+        return fixed + (a0 - fixed) * hpa_exp(-lam * t)
     return a0 + drive * t
 
 
@@ -1542,7 +1543,7 @@ def rc_time_to_reach(a0, b, lam, drive):
 
 def rc_ema_alpha(dt):
     """occupancy_ema_alpha: 1 − exp(−dt / 300)."""
-    return 1.0 - mpfr_ref.exp(fdiv(-dt, 300.0))
+    return 1.0 - hpa_exp(fdiv(-dt, 300.0))
 
 
 def rc_tick_alpha(s, occ, dt, alpha):
@@ -3396,11 +3397,12 @@ _HPA_EXP = {}
 
 
 def hpa_exp(x):
-    """exp, memoized by the argument's bits (a fixed `dt` repeats each tick's arguments)."""
-    k = bits(x)
-    if k not in _HPA_EXP:
-        _HPA_EXP[k] = mpfr_ref.exp(x)
-    return _HPA_EXP[k]
+    """exp, memoized by the argument (a fixed `dt` repeats each tick's arguments): MPFR's value, as mpfr_ref.exp's.
+    The key is the float itself: −0 and +0 share one (exp gives 1 for both), and a NaN never matches one."""
+    r = _HPA_EXP.get(x)
+    if r is None:
+        r = _HPA_EXP[x] = mpfr_ref.exp(x)
+    return r
 
 
 def hpa_per_second(d):
@@ -8180,6 +8182,11 @@ def brain_data():
              "# MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC)"]
     for st, (_, v) in zip(sl_stages()[1:], br_lc_arms()[1:]):
         extra.append(f"const _MSK_BRAIN_LC_RESTING_TONIC_{st.upper()} = {cyr_value(v)};")
+    extra += ["", "# Rust: BrainState::step's EEG targets for the four sleep stages (Wake's is computed from the PFC, DMN",
+              "# and amygdala)"]
+    for st, vals in zip(sl_stages()[1:], bs_eeg_targets()):
+        for band, v in zip(("DELTA", "THETA", "ALPHA", "BETA", "GAMMA"), vals):
+            extra.append(f"const _MSK_BRAIN_EEG_{st.upper()}_{band} = {cyr_value(v)};")
     return plain_data("brain", [(ty, prefix) for ty, _, prefix in BR_LEAVES], what="the six leaf types",
                       extra=extra)
 
@@ -8283,18 +8290,42 @@ def bs_stress(st):
     return cp_stress(st["hpa"][2], st["dmn"][3], st["sleep"][2])
 
 
-BS_OPS = {"set": 1, "pop": 2, "syn": 3, "drug": 4, "sleep": 5, "wake": 6}
+BS_OPS = {"set": 1, "pop": 2, "syn": 3, "drug": 4, "sleep": 5, "wake": 6, "tick": 7, "infect": 8, "threat": 9,
+          "burst": 10, "photo": 11}
 
 
 def bs_run(ops):
     """A BrainState from its Default through `ops`: ("set", field, word, x) one word of a field held as words (an int
     for the sleep state's integer words); ("pop", name, resting, tau, exc) a population added to the circuit; ("syn",
     from, to, w) a synapse added (a refusal ends the row); ("drug", profile, dose) administer_drug; ("sleep",)
-    fall_asleep; ("wake",) wake_up. Returns (input tokens, output tokens): arousal, stress, then the whole state."""
+    fall_asleep; ("wake",) wake_up; ("tick", dt, n) n ticks (part 3b; a refusal ends the row); ("infect", x)
+    inflammation.infect; ("threat", x) amygdala.perceive_threat; ("burst", x) neurotransmitter.fire_dopamine_burst;
+    ("photo", x) circadian.set_photoperiod. Returns (input tokens, output tokens): arousal, stress, then the whole
+    state."""
     st = bs_default()
     ins = []
     for op in ops:
         ins.append(i(BS_OPS[op[0]]))
+        if op[0] == "tick":
+            ins += [f(op[1]), i(op[2])]
+            for _ in range(op[2]):
+                err = bs_tick(st, op[1])
+                if err:
+                    return ins, [g.err(err)]
+            continue
+        if op[0] in ("infect", "threat", "burst", "photo"):
+            x = op[1]
+            ins.append(f(x))
+            if op[0] == "infect":
+                st["inflammation"] = if_infect(st["inflammation"], x)
+            elif op[0] == "threat":
+                st["amygdala"] = amy_threat(st["amygdala"], x)
+            elif op[0] == "burst":
+                k = NTW["phasic"]
+                st["neurotransmitter"][k] = rclamp(st["neurotransmitter"][k] + x, -1.0, 1.0)
+            else:
+                st["circadian"][5] = rclamp(x, 6.0, 18.0)
+            continue
         if op[0] == "set":
             name, _, kind = BS_LAYOUT[op[1]]
             if kind in ("circuit", "pharm"):
@@ -8368,6 +8399,351 @@ def bs_rows(m):
     for ops in scenarios:
         ins, outs = bs_run(ops)
         m.row("brain::BrainState::run", "B", ins or [g.v(0)], outs)
+    bs_tick_rows(m)
+
+
+def bs_tick_rows(m):
+    """BrainState's tick (M6 part 3b), class T: single ticks over states × dts, with the sub-step split either side of
+    max_step_seconds and with sub-stepping disabled; the Rust tests' runs of up to an hour; and the dt-independence
+    scenario (rumination, infection, threat and methylphenidate) over 600 s at 0.1, 1, 60 and 600 s steps."""
+    pre = dict(ph_presets())
+    K, S, C, CP = BS_K, BS_K["sleep"], BS_K["circadian"], BS_K["coupling"]
+    circuit = [("pop", "excitatory", 0.5, 0.1, True), ("pop", "inhibitory", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+               ("syn", 1, 0, -0.3)]
+    drugs = [("pop", "exc", 0.5, 0.1, True), ("pop", "inh", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+             ("drug", pre["ssri_fluoxetine"], 0.5), ("drug", pre["benzodiazepine_diazepam"], 0.3)]
+    states = [
+        [], circuit, drugs, [("set", S, 0, SL_REM), ("set", S, 5, 3)], [("set", S, 0, SL_NREM3)],
+        [("set", S, 0, SL_NREM1)], [("set", S, 0, SL_NREM2)], [("set", S, 0, 7)],
+        [("set", K["hpa"], 2, 0.9), ("set", K["dmn"], 3, 0.8), ("set", S, 2, 30.0)], [("infect", 0.8)],
+        [("set", K["hormones"], 0, 0.9), ("set", K["hormones"], 1, 0.1)],
+        [("set", K["inflammation"], 3, 0.7), ("set", K["inflammation"], 1, 0.5), ("set", K["gut_brain"], 2, 0.9)],
+        [("burst", 0.5), ("threat", 0.9)], [("set", K["amygdala"], 0, NAN)],
+        [("set", K["neurotransmitter"], NTW["serotonin"] + 2, 0.0)], [("photo", 8.0), ("set", C, 0, 23.9)],
+        [("set", K["modulation"], 1, 2.0), ("set", K["modulation"], 2, -0.1), ("set", K["modulation"], 3, 0.05)],
+        [("set", K["modulation"], 1, -1.0), ("set", K["modulation"], 2, NAN)], [("set", K["age"], 0, 75.0)],
+        [("set", K["eeg"], 0, NAN)],
+    ]
+    dts = [0.0, -0.0, 0.016, 1.0, 2.5, -1.0, NAN, INF, SUB]
+    for pre_ops in states:
+        for dt in dts:
+            ins, outs = bs_run(pre_ops + [("tick", dt, 1)])
+            m.row("brain::BrainState::run", "T", ins, outs)
+    # The sub-step split: dt at max_step and one ulp past it, sub-stepping disabled (0, −1, NaN, inf), a fractional
+    # max_step, and a huge dt with sub-stepping off.
+    for mx, dt in [(1.0, 1.0), (1.0, next_up(1.0)), (1.0, 60.0), (0.0, 60.0), (-1.0, 60.0), (NAN, 60.0),
+                   (INF, 60.0), (0.75, 3.0), (0.3, 1.0), (10.0, 25.0), (0.0, MAX), (0.0, 1e7), (1e6, 1e7),
+                   (SUB, 0.0), (1.0, 1.0 + 2 ** -40)]:
+        ins, outs = bs_run(circuit + [("set", CP, 18, mx), ("tick", dt, 1)])
+        m.row("brain::BrainState::run", "T", ins, outs)
+    runs = [
+        circuit + [("tick", 1.0, 1), ("tick", 0.016, 1), ("tick", 60.0, 1)],
+        circuit + [("tick", 0.0, 1)], [("tick", -1.0, 1)], [("tick", NAN, 1)], [("tick", INF, 1)],
+        [("set", C, 0, 8.0), ("tick", 1.0, 100)], [("set", S, 0, SL_REM), ("tick", 1.0, 100)],
+        [("set", K["dmn"], 3, 0.8), ("tick", 1.0, 50)],
+        [("set", S, 0, SL_REM), ("set", S, 5, 3), ("tick", 1.0, 120)],
+        [("threat", 0.9), ("tick", 60.0, 1)], [("set", CP, 18, 0.0), ("threat", 0.9), ("tick", 60.0, 1)],
+        [("threat", 0.9), ("tick", 1.0, 60)],
+        [("burst", 0.5), ("tick", 0.016, 625)], [("burst", 0.5), ("tick", 0.25, 40)], [("burst", 0.5), ("tick", 1.0, 10)],
+        circuit + [("drug", pre["ssri_fluoxetine"], 0.5), ("set", K["dmn"], 3, 0.6), ("set", S, 0, SL_REM),
+                   ("tick", 1.0, 3600)],
+        [("set", C, 0, 5.25), ("sleep",), ("tick", 1.0, 30), ("wake",), ("tick", 60.0, 10)],
+        [("tick", 1.0, 3), ("tick", -1.0, 1)],
+    ]
+    for ops in runs:
+        ins, outs = bs_run(ops)
+        m.row("brain::BrainState::run", "T", ins, outs)
+    for dt in (0.1, 1.0, 60.0, 600.0):
+        ops = circuit + [("set", K["dmn"], 3, 0.5), ("infect", 0.5), ("threat", 0.8),
+                         ("drug", pre["stimulant_methylphenidate"], 0.5), ("tick", dt, round(600.0 / dt))]
+        ins, outs = bs_run(ops)
+        m.row("brain::BrainState::run", "T", ins, outs)
+
+
+# ── brain (M6 part 3b: BrainState's tick) ──
+#
+# The tick composes every module's model in the source's causal order (BS_TICK_TEXTS pins the statements the brain
+# itself computes), with the modulation ledger removed first and reapplied before the profile's tick, and splits a
+# long dt into equal sub-steps by max_step_seconds, capped at MAX_SUBSTEPS.
+
+BS_TICK_TEXTS = [
+    "validate_dt(dt)?; let max_step = self.coupling.max_step_seconds; if max_step.is_finite() && max_step > 0.0 && "
+    "dt > max_step {",
+    "let steps = ((dt / max_step).ceil() as u64).clamp(1, MAX_SUBSTEPS); let step = dt / steps as f32;",
+    "for _ in 0..steps { self.step(step)?; } Ok(()) } else { self.step(dt) }",
+    "let dt_hours = dt / 3600.0;",
+    "self.remove_modulation(); self.pharmacology.remove_effects(&mut self.neurotransmitter);",
+    "self.circadian.tick(dt_hours)?;",
+    "apply_circadian_hpa_coupling( &self.circadian, &mut self.hpa, self.coupling.circadian_hpa_smoothing, dt, )?;",
+    "apply_sleep_neurotransmitter_coupling( self.sleep.stage, &mut self.neurotransmitter, "
+    "self.coupling.sleep_nt_smoothing, dt, )?;",
+    "self.locus_coeruleus .tick_toward(lc_resting_tonic(self.sleep.stage), dt)?; "
+    "self.neurotransmitter.norepinephrine.baseline = self.locus_coeruleus.ne_output().clamp(0.02, 0.9);",
+    "self.raphe.tick_with_autoreceptor( self.neurotransmitter.serotonin.level, "
+    "self.pharmacology.receptors.ht1a.availability, dt, )?;",
+    "self.pharmacology.tick(dt, &mut self.neurotransmitter)?;", "self.apply_modulation(dt);",
+    "let phasic_before = self.neurotransmitter.dopamine_phasic; self.neurotransmitter.tick_all(dt)?; "
+    "let rpe_delivered = phasic_before - self.neurotransmitter.dopamine_phasic;",
+    "let alpha = 1.0 - (-0.01 * dt).exp(); let testosterone_boost = (self.hormones.testosterone - 0.5) * 0.05; "
+    "self.amygdala.activation = (self.amygdala.activation + testosterone_boost * alpha).clamp(0.0, 1.0);",
+    "apply_nt_amygdala_coupling( &self.neurotransmitter, &mut self.amygdala, &self.pfc, &self.coupling.region, dt, )?;",
+    "apply_nt_hippocampus_coupling( &self.neurotransmitter, &mut self.hippocampus, &self.amygdala, &self.sleep, "
+    "&self.coupling.region, dt, )?;",
+    "apply_nt_pfc_coupling_with_maturation( &self.neurotransmitter, &mut self.pfc, &self.hpa, &self.sleep, "
+    "&self.amygdala, self.age.pfc_maturation(), dt, )?;",
+    "apply_amygdala_hpa_coupling( &self.amygdala, &mut self.hpa, self.coupling.region.amygdala_hpa_gain, dt, )?;",
+    "apply_dmn_hpa_coupling(&self.dmn, &mut self.hpa, &self.coupling, dt)?;",
+    "if self.inflammation.cytokine_level > 0.1 { self.hpa .stress(self.inflammation.cytokine_level * "
+    "CYTOKINE_HPA_GAIN * dt); }",
+    "self.hpa.tick(dt)?;",
+    "let rate = self.gut_brain.microbiome_diversity.max(0.0) / GUT_DAMPENING_TAU; "
+    "let mg = &mut self.inflammation.microglial_activation; "
+    "*mg = RESTING_ACTIVATION + (*mg - RESTING_ACTIVATION) * (-rate * dt).exp();",
+    "self.inflammation.tick(dt)?; self.gut_brain.tick(dt)?;",
+    "apply_nt_basal_ganglia_coupling( &self.neurotransmitter, &mut self.basal_ganglia, &self.pfc, "
+    "&self.hippocampus, &self.coupling.region, dt, )?;",
+    "apply_nt_cerebellum_coupling( &self.neurotransmitter, &mut self.cerebellum, &self.sleep, dt, )?;",
+    "self.amygdala.tick(dt)?; self.hippocampus.tick(dt)?; self.pfc.tick(dt)?; self.basal_ganglia.tick(dt)?; "
+    "self.cerebellum.tick(dt)?; self.reward_circuit.tick(dt)?; self.dmn.tick(dt)?;",
+    "self.td_learner.update(rpe_delivered);", "self.opponent_process.tick(dt); self.acc.tick(dt)?;",
+    "self.insula.update_from_body( self.autonomic.sympathetic, self.inflammation.sickness_behavior, dt, ); "
+    "self.insula.tick(dt)?;",
+    "let alpha = 1.0 - (-0.1 * dt).exp();",
+    "let sym_drive = self.neurotransmitter.norepinephrine.level * 0.3 + self.hpa.cortisol * 0.2 + "
+    "self.amygdala.threat_response() * 0.25; "
+    "self.autonomic.sympathetic = (self.autonomic.sympathetic + sym_drive * alpha).min(1.0);",
+    "let para_drive = self.gut_brain.vagal_tone * 0.3; self.autonomic.parasympathetic = "
+    "(self.autonomic.parasympathetic + para_drive * alpha).min(1.0);",
+    "self.autonomic.tick(dt)?;", "self.interoception .update_from_autonomic(self.autonomic.balance(), dt);",
+    "apply_arousal_circuit_coupling( &self.neurotransmitter, &mut self.circuit, &self.coupling.circuit_gain, "
+    "self.pharmacology.gaba_pam_multiplier(), dt, )?;",
+    "self.sleep.tick_adenosine(dt_hours)?; self.sleep.tick_stage_transitions(dt_hours);",
+    "SleepStage::Wake => { let focus = self.pfc.executive_control; let meditation = self.dmn.meditation_depth; "
+    "EegState { delta: 0.05, theta: 0.1 + meditation * 0.3, alpha: 0.4 * (1.0 - focus) + meditation * 0.2, "
+    "beta: 0.3 * focus + 0.1, gamma: 0.1 + self.amygdala.activation * 0.2, } } }; "
+    "self.eeg.tick_toward(&target, dt)?;",
+    "if m.serotonin_synthesis_applied > 0.0 && m.serotonin_synthesis_applied != 1.0 { "
+    "nt.serotonin.synthesis_rate /= m.serotonin_synthesis_applied; } m.serotonin_synthesis_applied = 1.0; "
+    "if m.dopamine_baseline_offset != 0.0 { nt.dopamine.baseline = (nt.dopamine.baseline - "
+    "m.dopamine_baseline_offset).clamp(0.0, 1.0); } m.dopamine_baseline_offset = 0.0; "
+    "if m.serotonin_baseline_offset != 0.0 { nt.serotonin.baseline = (nt.serotonin.baseline - "
+    "m.serotonin_baseline_offset).clamp(0.0, 1.0); } m.serotonin_baseline_offset = 0.0;",
+    "let target = self.raphe.serotonin_synthesis_modifier() * self.gut_brain.central_serotonin_modifier() * "
+    "self.circadian.serotonin_photoperiod_modifier() * (1.0 - self.inflammation.tryptophan_depletion()) * "
+    "(1.0 + (self.hormones.estradiol - 0.5) * ESTRADIOL_SEROTONIN_GAIN);",
+    "let alpha = 1.0 - (-SEROTONIN_MODULATION_RATE * dt).exp(); m.serotonin_synthesis_multiplier += "
+    "(target.max(0.0) - m.serotonin_synthesis_multiplier) * alpha;",
+    "let underlying = serotonin.synthesis_rate; if underlying > 0.0 { let (lo, hi) = SEROTONIN_SYNTHESIS_RANGE; "
+    "let modulated = (underlying * m.serotonin_synthesis_multiplier).clamp(lo, hi); "
+    "m.serotonin_synthesis_applied = modulated / underlying; serotonin.synthesis_rate = modulated; }",
+    "let underlying = serotonin.baseline; let shifted = scale_odds(underlying, m.serotonin_synthesis_multiplier); "
+    "m.serotonin_baseline_offset = shifted - underlying; serotonin.baseline = shifted;",
+    "let sickness = self.inflammation.sickness_behavior.clamp(0.0, 1.0); let underlying = dopamine.baseline; "
+    "let reduced = (underlying * (1.0 - SICKNESS_DOPAMINE_REDUCTION * sickness)).clamp(0.0, 1.0); "
+    "m.dopamine_baseline_offset = reduced - underlying; dopamine.baseline = reduced;",
+]
+
+
+@functools.lru_cache(maxsize=None)
+def bs_tick_check():
+    src = br_src()
+    flat = " ".join(src[: src.find("#[cfg(test)]")].split())
+    for text in BS_TICK_TEXTS:
+        if text not in flat:
+            raise SystemExit(f"gen: brain.rs's tick changed: {text}")
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def bs_eeg_targets():
+    """The step's EEG target arms for the four sleep stages, in stage order (NREM1, NREM2, NREM3, REM): each an
+    `EegState { delta, theta, alpha, beta, gamma }` literal."""
+    body = " ".join(rs.fn_body(br_src(), "step").split())
+    arms = {}
+    for st, lit in re.findall(r"SleepStage::(\w+) => EegState \{ ([^}]*) \}", body):
+        vals = dict((k.strip(), float(rs.eval_const(v.strip(), {}))) for k, v in
+                    (kv.split(":") for kv in lit.strip(" ,").split(",")))
+        if list(vals) != ["delta", "theta", "alpha", "beta", "gamma"]:
+            raise SystemExit(f"gen: brain.rs's EEG target for {st} changed")
+        arms[st] = [vals[b] for b in ("delta", "theta", "alpha", "beta", "gamma")]
+    if sorted(arms) != ["Nrem1", "Nrem2", "Nrem3", "Rem"]:
+        raise SystemExit(f"gen: brain.rs's EEG targets changed: {sorted(arms)}")
+    return [arms[n] for n in ("Nrem1", "Nrem2", "Nrem3", "Rem")]
+
+
+def bs_k(name):
+    return module_consts("brain")[name]
+
+
+def bs_ntw():
+    """The flat profile's word index of each transmitter's level (its baseline the next word, its synthesis rate the
+    one after), and of the phasic burst, from the profile's field list."""
+    out, k = {}, 0
+    for name, kind in nt_profile_fields():
+        out["phasic" if kind == "f64" else name] = k
+        k += 1 if kind == "f64" else 4
+    return out
+
+
+NTW = bs_ntw()
+
+
+def bs_remove_modulation(st):
+    m, nt = st["modulation"], st["neurotransmitter"]
+    s5, d5 = NTW["serotonin"], NTW["dopamine"]
+    if m[1] > 0.0 and m[1] != 1.0:
+        nt[s5 + 2] = nt[s5 + 2] / m[1]
+    m[1] = 1.0
+    if m[2] != 0.0:
+        nt[d5 + 1] = rclamp(nt[d5 + 1] - m[2], 0.0, 1.0)
+    m[2] = 0.0
+    if m[3] != 0.0:
+        nt[s5 + 1] = rclamp(nt[s5 + 1] - m[3], 0.0, 1.0)
+    m[3] = 0.0
+
+
+def bs_apply_modulation(st, dt):
+    m, nt = st["modulation"], st["neurotransmitter"]
+    s5, d5 = NTW["serotonin"], NTW["dopamine"]
+    target = ((0.5 + st["raphe"][0]) * (0.8 + st["gut_brain"][0] * 0.4) * cs_photoperiod_modifier(st["circadian"][5])
+              * (1.0 - if_tryptophan(st["inflammation"][2]))
+              * (1.0 + (st["hormones"][0] - 0.5) * bs_k("ESTRADIOL_SEROTONIN_GAIN")))
+    alpha = 1.0 - hpa_exp(-bs_k("SEROTONIN_MODULATION_RATE") * dt)
+    m[0] = m[0] + (rmax(target, 0.0) - m[0]) * alpha
+    underlying = nt[s5 + 2]
+    if underlying > 0.0:
+        lo, hi = bs_k("SEROTONIN_SYNTHESIS_RANGE")
+        modulated = rclamp(underlying * m[0], lo, hi)
+        m[1] = modulated / underlying
+        nt[s5 + 2] = modulated
+    underlying = nt[s5 + 1]
+    shifted = br_scale_odds(underlying, m[0])
+    m[3] = shifted - underlying
+    nt[s5 + 1] = shifted
+    sickness = rclamp(st["inflammation"][3], 0.0, 1.0)
+    underlying = nt[d5 + 1]
+    reduced = rclamp(underlying * (1.0 - bs_k("SICKNESS_DOPAMINE_REDUCTION") * sickness), 0.0, 1.0)
+    m[2] = reduced - underlying
+    nt[d5 + 1] = reduced
+
+
+@functools.lru_cache(maxsize=None)
+def bs_ht1a():
+    return 6 * rc_map_fields().index("ht1a")
+
+
+def bs_step(st, dt):
+    """One integration step of `dt` seconds (already validated), in the source's order. Every nested tick takes this
+    valid dt (or dt / 3600), so none refuses."""
+    dt_hours = dt / 3600.0
+    nt = st["neurotransmitter"]
+    bs_remove_modulation(st)
+    prof = nt_split(nt)
+    ps_remove_effects(st["pharmacology"], prof)
+    nt[:] = nt_join(prof)
+    st["circadian"] = cs_tick(st["circadian"], dt_hours)
+    cp = st["coupling"]
+    rp = cp[11:18]
+    st["hpa"][3] = cp_circadian_hpa(st["circadian"][2], st["hpa"][3], cp[1], dt)
+    idx = [NTW[n] + 1 for n in ("acetylcholine", "serotonin", "norepinephrine", "histamine", "orexin")]
+    base = cp_sleep_nt(st["sleep"][0], [nt[k] for k in idx], cp[0], dt)
+    for k, x in zip(idx, base):
+        nt[k] = x
+    st["locus_coeruleus"] = lc_tick_toward(st["locus_coeruleus"], br_lc(st["sleep"][0]), dt)
+    lc = st["locus_coeruleus"]
+    nt[NTW["norepinephrine"] + 1] = rclamp(rclamp(lc[0] + lc[1] * 0.5, 0.0, 1.0), 0.02, 0.9)
+    st["raphe"] = raphe_twa(st["raphe"], nt[NTW["serotonin"]], st["pharmacology"].rc[bs_ht1a()], dt)
+    prof = nt_split(nt)
+    ps_tick(st["pharmacology"], dt, prof)
+    nt[:] = nt_join(prof)
+    bs_apply_modulation(st, dt)
+    phasic_before = nt[NTW["phasic"]]
+    nt[:] = nt_tick_all(nt, dt)
+    rpe = phasic_before - nt[NTW["phasic"]]
+    amy = st["amygdala"]
+    alpha = 1.0 - hpa_exp(-0.01 * dt)
+    boost = (st["hormones"][1] - 0.5) * 0.05
+    amy[0] = rclamp(amy[0] + boost * alpha, 0.0, 1.0)
+    lv = lambda n: nt[NTW[n]]  # noqa: E731
+    st["amygdala"] = cp_amygdala(lv("norepinephrine"), lv("serotonin"), lv("gaba"), st["amygdala"], st["pfc"], rp, dt)
+    st["hippocampus"] = cp_hippocampus(lv("acetylcholine"), lv("bdnf"), st["hippocampus"], st["amygdala"],
+                                       st["sleep"][0], rp, dt)
+    st["pfc"] = cp_pfc(lv("dopamine"), lv("serotonin"), st["pfc"], st["hpa"][2], st["sleep"][2], st["amygdala"],
+                       ag_pfc(st["age"]), dt)
+    st["hpa"] = cp_amygdala_hpa(st["amygdala"], st["hpa"], rp[3], dt)
+    st["hpa"] = cp_dmn_hpa(st["dmn"][3], st["hpa"], cp[2:7], dt)
+    if st["inflammation"][1] > 0.1:
+        st["hpa"], _ = hs_stress(st["hpa"], st["inflammation"][1] * bs_k("CYTOKINE_HPA_GAIN") * dt)
+    st["hpa"] = hs_tick(st["hpa"], dt)
+    rest = module_consts("inflammation")["RESTING_ACTIVATION"]
+    rate = rmax(st["gut_brain"][2], 0.0) / bs_k("GUT_DAMPENING_TAU")
+    inf = st["inflammation"]
+    inf[0] = rest + (inf[0] - rest) * hpa_exp(-rate * dt)
+    st["inflammation"] = if_tick(inf, dt)
+    st["gut_brain"] = gb_tick(st["gut_brain"], dt)
+    st["basal_ganglia"] = cp_bg(lv("dopamine"), nt[NTW["phasic"]], st["basal_ganglia"], st["pfc"], st["hippocampus"], rp, dt)
+    st["cerebellum"] = cp_cerebellum(lv("bdnf"), lv("norepinephrine"), st["cerebellum"], st["sleep"][2], dt)
+    st["amygdala"] = amy_tick(st["amygdala"], dt)
+    st["hippocampus"] = hip_tick(st["hippocampus"], dt)
+    st["pfc"] = pfc_tick(st["pfc"], dt)
+    st["basal_ganglia"] = bg_tick(st["basal_ganglia"], dt)
+    st["cerebellum"] = cb_tick(st["cerebellum"], dt)
+    st["reward_circuit"] = rwd_tick(st["reward_circuit"], dt)
+    st["dmn"] = dmn_tick(st["dmn"], dt)
+    st["td_learner"] = td_update(st["td_learner"], rpe)
+    st["opponent_process"] = op_tick(st["opponent_process"], dt)
+    st["acc"] = acc_tick(st["acc"], dt)
+    st["insula"] = ins_update_from_body(st["insula"], st["autonomic"][0], st["inflammation"][3], dt)
+    st["insula"] = ins_tick(st["insula"], dt)
+    au = st["autonomic"]
+    alpha = 1.0 - hpa_exp(-0.1 * dt)
+    sym = lv("norepinephrine") * 0.3 + st["hpa"][2] * 0.2 + region_reading("AmygdalaState", "threat_response")(
+        st["amygdala"]) * 0.25
+    au[0] = rmin(au[0] + sym * alpha, 1.0)
+    para = st["gut_brain"][1] * 0.3
+    au[1] = rmin(au[1] + para * alpha, 1.0)
+    st["autonomic"] = au_tick(au, dt)
+    au = st["autonomic"]
+    st["interoception"] = is_update(st["interoception"], au_balance(au[0], au[1]), dt)
+    gain = cp_gain(lv("norepinephrine"), lv("glutamate"), lv("gaba"), st["pharmacology"].pam, cp[7:11])
+    st["circuit"] = [ci_propagate(st["circuit"][0], st["circuit"][1], gain, dt), st["circuit"][1]]
+    st["sleep"] = sl_tick_adenosine(st["sleep"], dt_hours)
+    st["sleep"], _ = sl_transitions(st["sleep"], dt_hours)
+    stage = st["sleep"][0]
+    if stage == SL_WAKE:
+        focus, med = st["pfc"][0], st["dmn"][2]
+        target = [0.05, 0.1 + med * 0.3, 0.4 * (1.0 - focus) + med * 0.2, 0.3 * focus + 0.1,
+                  0.1 + st["amygdala"][0] * 0.2]
+    elif 1 <= stage <= 4:
+        target = bs_eeg_targets()[stage - 1]
+    else:
+        target = [0.0] * 5
+    st["eeg"] = eeg_toward(st["eeg"], *target, dt)
+
+
+def bs_substeps(dt, max_step):
+    """BrainState::tick's split: (steps, step) when it sub-steps, else None."""
+    if math.isfinite(max_step) and max_step > 0.0 and dt > max_step:
+        c = rceil(dt / max_step)
+        n = 0 if c != c else (2 ** 63 - 1 if c >= 2.0 ** 63 else max(int(c), 0))
+        n = min(max(n, 1), int(module_consts("brain")["MAX_SUBSTEPS"]))
+        return n, dt / float(n)
+    return None
+
+
+def bs_tick(st, dt):
+    """BrainState::tick: None, or the refusal's variant name (the state untouched)."""
+    bs_tick_check()
+    err = validate_dt(dt)
+    if err:
+        return err
+    sub = bs_substeps(dt, st["coupling"][18])
+    if sub:
+        for _ in range(sub[0]):
+            bs_step(st, sub[1])
+    else:
+        bs_step(st, dt)
+    return None
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),

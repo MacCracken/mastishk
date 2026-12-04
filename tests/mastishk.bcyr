@@ -28,7 +28,10 @@
 # benches brain.rs only as the BrainState tick, M6 part 3): the leaf types' steps at dt 1 s, the interoceptive update
 # and the opponent process's tick (two `exp` calls each), and PFC maturation (one). Part 3a (no Rust twins): a
 # BrainState's clone and drop, Rust's test brain (two populations, two synapses) and with its bench's two drugs; Rust's
-# `brain_state_tick` twins (part 3b) clone one each iteration.
+# `brain_state_tick` twins (part 3b) clone one each iteration. Part 3b: Rust's five BrainState tick twins: a clone
+# and one 16 ms tick of the test brain and of the bench's drugged brain; in place, the default brain and the drugged
+# brain (settled through 2 h at 60 s steps); and a 60 s tick of the default brain, sub-stepped into 60 one-second steps
+# (1,000 iterations).
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -1131,6 +1134,127 @@ fn main(): i64 {
     bench_batch_stop(b, m);
     bench_report(b);
     msk_brain_state_drop(&bbs);
+
+    # Rust's BrainState tick twins. `brain_state_tick`: Rust's test brain cloned and ticked 16 ms each iteration.
+    var btk: MskBrainState;
+    var tbk, vbk = msk_brain_state_default(&btk);
+    var bkc: *MskCircuit = msk_brain_state_circuit(&btk);
+    var bke: MskNeuralPopulation;
+    var tke, vke = msk_neural_population_new(&bke, "excitatory", 10, 0.5, 0.1, 1);
+    var tka, vka = msk_circuit_add_population(bkc, &bke);
+    var bki: MskNeuralPopulation;
+    var tki, vki = msk_neural_population_new(&bki, "inhibitory", 10, 0.2, 0.2, 0);
+    var tkb, vkb = msk_circuit_add_population(bkc, &bki);
+    var tks, vks = msk_circuit_add_synapse(bkc, 0, 1, 0.5);
+    var tkt, vkt = msk_circuit_add_synapse(bkc, 1, 0, -0.3);
+    b = bench_new("brain_state_tick (Rust 534.23 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tc3, vc3 = msk_brain_state_clone(&bcl, &btk);
+        var tt3, vt3 = msk_brain_state_tick(&bcl, 0.016);
+        msk_brain_state_drop(&bcl);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_brain_state_drop(&btk);
+    # `brain_state_tick_with_drugs`: exc → inh, fluoxetine 0.5 and diazepam 0.3, 7,200 one-second ticks past onset,
+    # then cloned and ticked 16 ms each iteration.
+    var bwd: MskBrainState;
+    var twd, vwd = msk_brain_state_default(&bwd);
+    var bwc: *MskCircuit = msk_brain_state_circuit(&bwd);
+    var bwe: MskNeuralPopulation;
+    var twe, vwe = msk_neural_population_new(&bwe, "exc", 3, 0.5, 0.1, 1);
+    var twa, vwa = msk_circuit_add_population(bwc, &bwe);
+    var bwi: MskNeuralPopulation;
+    var twi, vwi = msk_neural_population_new(&bwi, "inh", 3, 0.2, 0.2, 0);
+    var twb, vwb = msk_circuit_add_population(bwc, &bwi);
+    var tws, vws = msk_circuit_add_synapse(bwc, 0, 1, 0.5);
+    var bwf: MskDrugProfile;
+    var twf, vwf = msk_drug_profile_ssri_fluoxetine(&bwf);
+    var twg, vwg = msk_brain_state_administer_drug(&bwd, &bwf, 0.5);
+    var bwz: MskDrugProfile;
+    var twz, vwz = msk_drug_profile_benzodiazepine_diazepam(&bwz);
+    var twh, vwh = msk_brain_state_administer_drug(&bwd, &bwz, 0.3);
+    i = 0;
+    while (i < 7200) {
+        var tw1, vw1 = msk_brain_state_tick(&bwd, 1.0);
+        i = i + 1;
+    }
+    b = bench_new("brain_state_tick_with_drugs (Rust 785.70 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tc4, vc4 = msk_brain_state_clone(&bcl, &bwd);
+        var tt4, vt4 = msk_brain_state_tick(&bcl, 0.016);
+        msk_brain_state_drop(&bcl);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_brain_state_drop(&bwd);
+    # `brain_state_tick_inplace`: the default brain ticked 16 ms in place.
+    var bip: MskBrainState;
+    var tip, vip = msk_brain_state_default(&bip);
+    b = bench_new("brain_state_tick_inplace (Rust 458.33 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tt5, vt5 = msk_brain_state_tick(&bip, 0.016);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_brain_state_drop(&bip);
+    # `brain_state_tick_with_drugs_inplace`: Rust's brain_with_drugs() (exc → inh, fluoxetine 0.5 and diazepam 0.3,
+    # 120 ticks of 60 s at max_step 60, max_step back to 1 s), ticked 16 ms in place.
+    var bdi: MskBrainState;
+    var tdi, vdi = msk_brain_state_default(&bdi);
+    var bdc: *MskCircuit = msk_brain_state_circuit(&bdi);
+    var bde: MskNeuralPopulation;
+    var tde, vde = msk_neural_population_new(&bde, "exc", 3, 0.5, 0.1, 1);
+    var tda, vda = msk_circuit_add_population(bdc, &bde);
+    var bdn: MskNeuralPopulation;
+    var tdn, vdn = msk_neural_population_new(&bdn, "inh", 3, 0.2, 0.2, 0);
+    var tdb, vdb = msk_circuit_add_population(bdc, &bdn);
+    var tdsy, vdsy = msk_circuit_add_synapse(bdc, 0, 1, 0.5);
+    var bxf: MskDrugProfile;
+    var tdf2, vdf2 = msk_drug_profile_ssri_fluoxetine(&bxf);
+    var tdg, vdg = msk_brain_state_administer_drug(&bdi, &bxf, 0.5);
+    var bdz: MskDrugProfile;
+    var tdz, vdz = msk_drug_profile_benzodiazepine_diazepam(&bdz);
+    var tdh, vdh = msk_brain_state_administer_drug(&bdi, &bdz, 0.3);
+    bdi.coupling.max_step_seconds = 60.0;
+    i = 0;
+    while (i < 120) {
+        var td1, vd1 = msk_brain_state_tick(&bdi, 60.0);
+        i = i + 1;
+    }
+    bdi.coupling.max_step_seconds = 1.0;
+    b = bench_new("brain_state_tick_with_drugs_inplace (Rust 651.72 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tt6, vt6 = msk_brain_state_tick(&bdi, 0.016);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_brain_state_drop(&bdi);
+    # `brain_state_tick_60s_substepped`: the default brain ticked 60 s in place, 60 one-second sub-steps each.
+    var bss: MskBrainState;
+    var tss, vss = msk_brain_state_default(&bss);
+    b = bench_new("brain_state_tick_60s_substepped (Rust 27,045 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < 1000) {
+        var tt7, vt7 = msk_brain_state_tick(&bss, 60.0);
+        i = i + 1;
+    }
+    bench_batch_stop(b, 1000);
+    bench_report(b);
+    msk_brain_state_drop(&bss);
     return 0;
 }
 

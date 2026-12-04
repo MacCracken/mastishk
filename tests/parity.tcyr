@@ -4514,8 +4514,10 @@ fn _par_bs_field_off(k): i64 {
 
 # A BrainState from its Default through the row's ops — 1 set word j of field k to x; 2 add a population (name,
 # resting rate, tau, flag); 3 add a synapse (from, to, weight); 4 administer a drug (a profile's tokens, then the
-# dose); 5 fall_asleep; 6 wake_up — then its arousal, its stress and the whole state. A refused synapse ends the row
-# with its error. A lone `v:0` is no op.
+# dose); 5 fall_asleep; 6 wake_up; 7 n ticks at dt (part 3b); 8 inflammation.infect(x); 9
+# amygdala.perceive_threat(x); 10 neurotransmitter.fire_dopamine_burst(x); 11 circadian.set_photoperiod(x) — then its
+# arousal, its stress and the whole state. A refused synapse or tick ends the row with its error. A lone `v:0` is no
+# op.
 fn _par_bs_run(b): i64 {
     var t, v = msk_brain_state_default(b);
     if (is_err_result(t) == 1) { return 0 - 1; }
@@ -4574,6 +4576,27 @@ fn _par_bs_run(b): i64 {
         } elif (op == 6) {
             msk_brain_state_wake_up(b);
             k = k + 1;
+        } elif (op == 7) {
+            var dt: f64 = _par_in(k + 1);
+            var reps = _par_in(k + 2);
+            var j = 0;
+            while (j < reps) {
+                var t7, v7 = msk_brain_state_tick(b, dt);
+                if (is_err_result(t7) == 1) {
+                    _par_got_err(v7);
+                    msk_brain_state_drop(b);
+                    return 1;
+                }
+                j = j + 1;
+            }
+            k = k + 3;
+        } elif (op >= 8 && op <= 11) {
+            var x: f64 = _par_in(k + 1);
+            if (op == 8) { msk_inflammation_state_infect(msk_brain_state_inflammation(b), x); }
+            if (op == 9) { msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(b), x); }
+            if (op == 10) { msk_neurotransmitter_profile_fire_dopamine_burst(msk_brain_state_neurotransmitter(b), x); }
+            if (op == 11) { msk_circadian_state_set_photoperiod(msk_brain_state_circadian(b), x); }
+            k = k + 2;
         } else {
             msk_brain_state_drop(b);
             return 0 - 1;

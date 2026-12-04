@@ -1070,3 +1070,49 @@ every row).
 - **Gates:** `scripts/gates.sh` exits 0 in 390 s on the final tree: 110,425 rows ok and 16 accepted on ELF,
   `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (556 of 559); P5
   on ELF with 0 allocations attempted; surface parity 0 missing, the ledger 270 of 325 with every due test ported.
+
+### 4.26 BrainState's tick (M6 part 3b, 2026-12-03)
+
+- **The step** is transcribed stage by stage from `BrainState::step`; the model (`bs_step`) composes the modules'
+  own models in the same order, and `BS_TICK_TEXTS` pins the 43 statement groups the brain computes itself (the
+  modulation ledger, the inline couplings, the EEG targets, the sub-step split). Each nested tick takes the checked dt
+  (or dt / 3600), so none refuses; a large circuit's first tick could still refuse its scratch buffer, and that error
+  would end the step as Rust's `?` does.
+- **Rows:** 217, class T, all ok at 0 ulp on the first run.
+  - **Single ticks:** 20 states × 9 dts (0, −0, 16 ms, 1 s, 2.5 s split in three, −1, NaN, inf, a subnormal). The
+    states: the default and test brains, the drugged bench brain, each sleep stage and 7 outside the enum, high
+    stress, an infection, estradiol 0.9 with testosterone 0.1, sickness with cytokines and a diverse microbiome, a
+    burst with a threat, a NaN amygdala, a zero synthesis rate (apply_modulation's `underlying > 0` false), winter
+    near midnight, a modulation record set by hand (applied ratio 2 and −1, offsets including NaN: the removal's
+    guards), an age of 75 and a NaN EEG band.
+  - **The split:** dt at max_step (one step) and one ulp past it (two), a split into 1 + 2⁻⁴⁰, 60 s at 1 s,
+    sub-stepping off at max_step 0, −1, NaN and inf, max_steps of 0.75, 0.3 (ceil(3.33) = 4) and 10, a dt of
+    10⁷ split into 10, and MAX as one step with sub-stepping off. The cap itself (1,209,600 steps) is P1's (§2b),
+    not a row: a capped tick is 1.2 M model steps.
+  - **Runs:** the Rust tests' runs up to an hour (circadian → HPA, REM, rumination, the sub-stepping test's three
+    brains, the TD burst at 16 ms, 0.25 s and 1 s, an hour of REM with fluoxetine), a night (fall asleep, 30 s, wake,
+    10 min), and the dt-independence scenario of `test_outputs_independent_of_tick_rate` over 600 s at 0.1, 1, 60 and
+    600 s.
+- **The model's speed:** a step took 3.9 ms, 98% of it re-reading neurotransmitter.rs (each split and join of the
+  profile called `nt_profile_fields`). Cached, and with the transmitters' `exp` through the memo (MPFR's value, keyed
+  by the argument), a step takes 200 µs, and the whole corpus generates in 17 s instead of 60. No other row changed.
+- **Tests:** brain.rs's 16 tick tests and the integration file's 11 BrainState tests, as written, with the day-long
+  runs (six of 86,400 steps) and the 21-day SSRI course: the suite takes 5.3 s. Seven more assertions: each refused
+  dt (NaN, ±inf, −1, −SUB) leaves every word of the brain unchanged, and the sub-step and step TRACE events.
+- **Fixed:** eleven suites ran `main` twice (no exit after the first run); each now runs once.
+- **Still to port:** brain.rs's three serde tests and the integration round trip (part 3c), and the two tests that
+  call `bridge::brain_mood_modifiers` (M7; state.md asks the maintainer).
+- **Surface parity:** brain counted now has 48 of 51 items; the 3 missing are the serde and Debug writers.
+- **Benches** (Rust's five twins; medians of three at a load of 2.5–3.3, the `hpa_tick` control at 335–339 ns):
+  `brain_state_tick` 9,936 ns against 534.23 ns (18.6×), `brain_state_tick_with_drugs` 12,657 ns against 785.70 ns
+  (16.1×), `brain_state_tick_inplace` 6,422 ns against 458.33 ns (14.0×), `brain_state_tick_with_drugs_inplace`
+  8,713 ns against 651.72 ns (13.4×), `brain_state_tick_60s_substepped` 390,224 ns against 27,045 ns (14.4×). The
+  clone (3.27 µs, 3.89 µs with drugs) is a third of the cloned twins. A 16 ms step makes 79 correctly rounded `exp`
+  calls, 31 distinct (60 calls share 12 arguments), about 3.6 µs at ~45 ns each; the rest is ~25 nested ticks and
+  couplings, each a call with its own dt check, where Rust inlines f32 arithmetic. The exp cache (state.md) is the
+  measured lever.
+- **Gates:** `scripts/gates.sh` exits 0 in 428 s on its first run: 110,642 rows ok and 16 accepted on ELF,
+  `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (557 of 560); P5
+  on ELF with 0 allocations attempted; surface parity 0 missing, the ledger 297 of 325 with every due test ported.
+  gen.py's two runs took 17 s each (31 before); `cyrius test --aarch64` 73 s (28 before), the day-long tests under
+  emulation.

@@ -6,13 +6,13 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 270 ported; 32 at M6, 23 at M7.
+**325 Rust tests:** 297 ported; 5 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
 | `src/autonomic.rs` | 3 | 3 | 0 | — |
 | `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
-| `src/brain.rs` | 24 | 4 | 0 | 20 (M6) |
+| `src/brain.rs` | 24 | 20 | 0 | 4 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
 | `src/circuit.rs` | 16 | 16 | 0 | — |
@@ -29,8 +29,8 @@
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 32 | 0 | — |
-| `tests/integration.rs` | 36 | 23 | 0 | 12 (M6), 1 (M7) |
-| **Total** | **325** | **270** | **0** | |
+| `tests/integration.rs` | 36 | 34 | 0 | 1 (M6), 1 (M7) |
+| **Total** | **325** | **297** | **0** | |
 
 ## Where each is ported
 
@@ -39,9 +39,25 @@
 | `src/autonomic.rs` `test_default_parasympathetic_dominant` | `tests/autonomic.tcyr` `default_parasympathetic_dominant` |
 | `src/autonomic.rs` `test_hrv_reflects_balance` | `tests/autonomic.tcyr` `hrv_reflects_balance` |
 | `src/autonomic.rs` `test_serde_roundtrip` | `tests/autonomic.tcyr` `serde_roundtrip` |
+| `src/brain.rs` `test_all_values_finite_after_extended_simulation` | `tests/brain.tcyr` `all_values_finite_after_extended_simulation` |
 | `src/brain.rs` `test_arousal_drops_during_sleep` | `tests/brain.tcyr` `arousal_drops_during_sleep` |
+| `src/brain.rs` `test_circadian_drives_hpa_baseline` | `tests/brain.tcyr` `circadian_drives_hpa_baseline` |
+| `src/brain.rs` `test_consumer_baseline_preserved` | `tests/brain.tcyr` `consumer_baseline_preserved` |
 | `src/brain.rs` `test_default_creates_valid_state` | `tests/brain.tcyr` `default_creates_valid_state` |
+| `src/brain.rs` `test_full_day_cycle` | `tests/brain.tcyr` `full_day_cycle` |
+| `src/brain.rs` `test_rem_silences_norepinephrine` | `tests/brain.tcyr` `rem_silences_norepinephrine` |
+| `src/brain.rs` `test_rumination_drives_cortisol` | `tests/brain.tcyr` `rumination_drives_cortisol` |
 | `src/brain.rs` `test_scale_odds` | `tests/brain.tcyr` `scale_odds` |
+| `src/brain.rs` `test_serotonin_synthesis_does_not_collapse` | `tests/brain.tcyr` `serotonin_synthesis_does_not_collapse` |
+| `src/brain.rs` `test_sleep_rem_drives_ach_baseline` | `tests/brain.tcyr` `sleep_rem_drives_ach_baseline` |
+| `src/brain.rs` `test_ssri_therapeutic_lag` | `tests/brain.tcyr` `ssri_therapeutic_lag` |
+| `src/brain.rs` `test_stimulant_washout_restores_dopamine` | `tests/brain.tcyr` `stimulant_washout_restores_dopamine` |
+| `src/brain.rs` `test_substepping_can_be_disabled` | `tests/brain.tcyr` `substepping_can_be_disabled` |
+| `src/brain.rs` `test_synthesis_modifiers_move_steady_state` | `tests/brain.tcyr` `synthesis_modifiers_move_steady_state` |
+| `src/brain.rs` `test_td_update_per_burst_independent_of_tick_rate` | `tests/brain.tcyr` `td_update_per_burst_independent_of_tick_rate` |
+| `src/brain.rs` `test_tick_negative_dt_rejected` | `tests/brain.tcyr` `tick_negative_dt_rejected` |
+| `src/brain.rs` `test_tick_no_panic` | `tests/brain.tcyr` `tick_no_panic` |
+| `src/brain.rs` `test_tick_zero_dt` | `tests/brain.tcyr` `tick_zero_dt` |
 | `src/brain.rs` `test_wake_up_anchors_car` | `tests/brain.tcyr` `wake_up_anchors_car` |
 | `src/chronobiology.rs` `test_alertness` | `tests/chronobiology.tcyr` `alertness` |
 | `src/chronobiology.rs` `test_car_follows_wake_time` | `tests/chronobiology.tcyr` `car_follows_wake_time` |
@@ -285,16 +301,24 @@
 | `src/spiking.rs` `test_zero_delay_spike_is_delivered` | `tests/spiking.tcyr` `zero_delay_spike_is_delivered` |
 | `tests/integration.rs` `test_age_dopamine_decline` | `tests/brain.tcyr` `age_dopamine_decline` |
 | `tests/integration.rs` `test_age_pfc_maturation_curve` | `tests/brain.tcyr` `age_pfc_maturation_curve` |
+| `tests/integration.rs` `test_autonomic_responds_to_threat_in_brain` | `tests/brain.tcyr` `autonomic_responds_to_threat_in_brain` |
+| `tests/integration.rs` `test_benzodiazepine_amplifies_gaba_in_circuit` | `tests/brain.tcyr` `benzodiazepine_amplifies_gaba_in_circuit` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_circuit_serde_roundtrip` | `tests/circuit.tcyr` `circuit_serde_roundtrip` |
 | `tests/integration.rs` `test_dmn_state_serde_roundtrip` | `tests/dmn.tcyr` `serde_roundtrip` |
+| `tests/integration.rs` `test_drug_with_brain_state_stability_24hr` | `tests/brain.tcyr` `drug_with_brain_state_stability_24hr` |
+| `tests/integration.rs` `test_eeg_delta_dominant_during_nrem3` | `tests/brain.tcyr` `eeg_delta_dominant_during_nrem3` |
 | `tests/integration.rs` `test_error_display_invalid_circuit` | `tests/error.tcyr` `display_invalid_circuit` |
 | `tests/integration.rs` `test_error_display_invalid_sleep_transition` | `tests/error.tcyr` `display_invalid_sleep_transition` |
 | `tests/integration.rs` `test_error_display_level_out_of_range` | `tests/error.tcyr` `display_level_out_of_range` |
 | `tests/integration.rs` `test_error_display_negative_time_delta` | `tests/error.tcyr` `display_negative_time_delta` |
+| `tests/integration.rs` `test_full_day_subsystem_coherence` | `tests/brain.tcyr` `full_day_subsystem_coherence` |
+| `tests/integration.rs` `test_full_system_24hr_stability_with_all_subsystems` | `tests/brain.tcyr` `full_system_24hr_stability_with_all_subsystems` |
 | `tests/integration.rs` `test_hpa_state_serde_roundtrip` | `tests/hpa.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_hpa_stress_cascade_propagates` | `tests/hpa.tcyr` `hpa_stress_cascade_propagates` |
+| `tests/integration.rs` `test_inflammation_drives_sickness_in_brain` | `tests/brain.tcyr` `inflammation_drives_sickness_in_brain` |
 | `tests/integration.rs` `test_neurotransmitter_profile_serde_roundtrip` | `tests/neurotransmitter.tcyr` `profile_serde_roundtrip` |
+| `tests/integration.rs` `test_photoperiod_winter_reduces_serotonin_modifier` | `tests/brain.tcyr` `photoperiod_winter_reduces_serotonin_modifier` |
 | `tests/integration.rs` `test_serde_age_profile` | `tests/brain.tcyr` `serde_age_profile` |
 | `tests/integration.rs` `test_serde_bcm_rule` | `tests/spiking.tcyr` `serde_rules` |
 | `tests/integration.rs` `test_serde_coupling_params` | `tests/coupling.tcyr` `serde_coupling_params` |
@@ -302,7 +326,10 @@
 | `tests/integration.rs` `test_serde_interoceptive_state` | `tests/brain.tcyr` `serde_interoceptive_state` |
 | `tests/integration.rs` `test_serde_sex_hormone_state` | `tests/brain.tcyr` `serde_sex_hormone_state` |
 | `tests/integration.rs` `test_serde_stdp_rule` | `tests/spiking.tcyr` `serde_rules` |
+| `tests/integration.rs` `test_sleep_deprivation_cascade` | `tests/brain.tcyr` `sleep_deprivation_cascade` |
 | `tests/integration.rs` `test_sleep_pressure_rises_during_wake` | `tests/sleep.tcyr` `sleep_pressure_rises` |
 | `tests/integration.rs` `test_sleep_state_serde_roundtrip` | `tests/sleep.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_spiking_standalone_simulation` | `tests/spiking.tcyr` `spiking_standalone_simulation` |
+| `tests/integration.rs` `test_ssri_raises_serotonin_over_time` | `tests/brain.tcyr` `ssri_raises_serotonin_over_time` |
 | `tests/integration.rs` `test_stress_raises_arousal` | `tests/neurotransmitter.tcyr` `stress_raises_arousal` |
+| `tests/integration.rs` `test_stress_rumination_feedback` | `tests/brain.tcyr` `stress_rumination_feedback` |

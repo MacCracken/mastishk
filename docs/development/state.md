@@ -51,7 +51,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M6 part 1: coupling | done 2026-12-03 |
 | M6 part 2: brain's leaf types | done 2026-12-03 |
 | M6 part 3a: BrainState's struct, Default, Clone and small methods | done 2026-12-03 |
-| M6 part 3b onward: BrainState's tick, then its serde and Debug | next |
+| M6 part 3b: BrainState's tick | done 2026-12-03 |
+| M6 part 3c onward: BrainState's serde and Debug, then the long sessions and P5 | next |
 | M7–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -590,6 +591,25 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   summary, warning-free; function coverage 99% (556 of 559, after the accessors' fix; the first run passed at
   95%); P5 zero growth; surface parity 0 missing.
 
+**M6 part 3b, 2026-12-03 (BrainState's tick):**
+- **`src/brain.cyr`:** `msk_brain_state_tick`, the step in the source's causal order (24 stages), the modulation
+  ledger removed and reapplied, sub-stepping by `max_step_seconds` capped at 1,209,600; the EEG's stage targets
+  generated, an outside stage's all 0.0 (ADR 002 row 9).
+- **Rows:** 217 more (brain 4,072: C 1,921, B 1,646, A 273, T 232), all ok at 0 ulp: single ticks over 20 states × 9
+  dts, the sub-step split at its boundaries, the Rust tests' runs of up to an hour, and dt-independence over 600 s.
+- **Tests:** `tests/brain.tcyr`, 160 assertions (76 new): brain.rs's 16 tick tests and the integration file's 11
+  BrainState tests, refusals leaving every word unchanged, the TRACE events. The ledger reads 297 of 325.
+- **Fixed:** eleven suites (sleep onward) ran `main` twice; each now exits after one run.
+- **Tooling:** the model's step went from 3.9 ms to 200 µs (a cached field list, the transmitters' `exp` memoized);
+  `gen.py --write` takes 17 s instead of 60.
+- **Surface parity:** brain counted now has 48 of 51 (missing its serde and Debug).
+- **Benches** (medians of three, `hpa_tick` at 335–339 ns): `brain_state_tick` 9.94 µs against Rust's 534 ns
+  (18.6×), `_with_drugs` 12.66 µs (16.1×), `_inplace` 6.42 µs (14.0×), `_with_drugs_inplace` 8.71 µs (13.4×),
+  `_60s_substepped` 390 µs (14.4×).
+- **Gates:** `scripts/gates.sh` exits 0 in 428 s on its first run: 110,642 rows ok and 16 accepted on four targets,
+  one parity summary, warning-free; function coverage 99% (557 of 560); P5 zero growth; surface parity 0 missing.
+  gen.py's two runs dropped 31 → 17 s each; the longer brain suite added 45 s under aarch64's emulation.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -605,31 +625,31 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
     `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
-    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr` and `src/brain.cyr` (its leaf types and
-    BrainState's struct; their data generated),
+    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr` and `src/brain.cyr` (its leaf types, and
+    BrainState but its serde and Debug; their data generated),
     with `src/spike_heap.cyr` (std's BinaryHeap, ledger L5);
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 110,441 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 110,658 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
   inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
-  5,210, coupling 15,555, brain 3,855): 110,425 ok and 16 accepted (ADR 004) on three targets.
+  5,210, coupling 15,555, brain 4,072): 110,642 ok and 16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 84; the smoke
+  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 160; the smoke
   suite 2.
-- **Rust test ledger:** 270 of 325 (289 unit, 36 integration). None is due unported.
+- **Rust test ledger:** 297 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
   part 4 states', the region states', DmnState's, the EEG types', the circuit types' and the spiking types'
   codecs, SpikingNetwork's reader, each accepted network then ticked, its set_inputs and set_input, the three
-  coupling parameter structs' readers and brain's six leaf-type readers). **Benches:** 59 in `tests/mastishk.bcyr`,
-  eleven Rust twins. **Probes:** P5's network soak is gated.
+  coupling parameter structs' readers and brain's six leaf-type readers). **Benches:** 64 in `tests/mastishk.bcyr`,
+  sixteen Rust twins. **Probes:** P5's network soak is gated.
 
 ## Dependencies
 
@@ -645,18 +665,25 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M6 part 3b onward, `BrainState` (its struct, Default, Clone and small methods landed in part 3a), in pieces:
-- its tick: `remove_modulation` / `apply_modulation` on the AppliedModulation ledger, the 24-step causal order, and
-  sub-stepping by `max_step_seconds` with the 1,209,600 cap (ADR 002 row 15's saturating `as u64`);
-- its codecs (every `#[serde(default)]` field, a 1.2 save without `modulation`) and Debug.
+M6 part 3c: BrainState's serde (28 fields, the 21 `#[serde(default)]` ones; a 1.2 save without `modulation` and with
+no `max_step_seconds`) and Debug, nesting every module's writers and readers; brain.rs's three serde tests and the
+integration round trip.
 
-Rows: `dt`-independence from 0.016 to 600 s (class T), day, night, stress and drug-course sessions, the 60 s
-sub-stepped tick. brain.rs's 24 tests and tests/integration.rs's brain tests, five more benchmark twins, and P5's
-BrainState half (10⁶ ticks with three drugs).
+M6 part 3d: the reference sessions (plan §6.2) as rows: day and night at 1 s and 60 s, the stress, inflammation and
+21-day SSRI courses (~290,000 model steps, ~1 min of gen.py); P5's BrainState half (10⁶ ticks with three drugs, zero
+growth); the M6 close-out.
 
-Open: the `exp` cache. On the quiet figures, four twins are past 12×: `circuit_tick_4pop_5syn` 12.2×,
-`pharmacology_tick_3drugs` 14.4×, `spiking_network_100n_300syn_tick_0_5ms` 15.4× and
-`circuit_tick_32pop_64syn_inplace` 18.0×. The circuit's tick makes 32 correctly rounded `exp` calls, of which 31 share
-one argument; the spiking network's 40 LIF neurons share one argument a tick (~1.7 µs of their 40 calls).
+Open for the maintainer:
+- `test_outputs_independent_of_tick_rate` (brain.rs) compares `bridge::brain_mood_modifiers` at four tick rates, and
+  `test_brain_mood_modifiers_all_fields_finite` (integration) calls it too. The bridge is M7. Either the two tests
+  wait for M7 (brain.rs's other tests are ported, so the ledger would list one due test unported when brain is marked
+  done), or `brain_mood_modifiers` and `BrainMoodEffect` move forward into M6 part 3d.
+- The `exp` cache. A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments (60 of
+  the calls share 12), and at a fixed dt nearly every argument repeats from step to step; the calls are about 3.6 µs of the in-place
+  tick's 6.4 µs (14.0× Rust's). On the quiet
+  figures before this part, four twins were past 12×: `circuit_tick_4pop_5syn` 12.2×, `pharmacology_tick_3drugs`
+  14.4×, `spiking_network_100n_300syn_tick_0_5ms` 15.4× and `circuit_tick_32pop_64syn_inplace` 18.0×. The circuit's
+  tick makes 32 `exp` calls, of which 31 share one argument; the spiking network's 40 LIF neurons share one argument a
+  tick (~1.7 µs of their 40 calls).
 
-**P5**: the network half runs in the gates (M5b part 2); BrainState's half comes with BrainState.
+**P5**: the network half runs in the gates (M5b part 2); BrainState's half comes at M6 part 3d.

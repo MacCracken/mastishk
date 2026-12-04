@@ -17379,6 +17379,29 @@ const _MSK_BRAIN_LC_RESTING_TONIC_NREM2 = 0.15;
 const _MSK_BRAIN_LC_RESTING_TONIC_NREM3 = 0.1;
 const _MSK_BRAIN_LC_RESTING_TONIC_REM = 0.02;
 
+# Rust: BrainState::step's EEG targets for the four sleep stages (Wake's is computed from the PFC, DMN
+# and amygdala)
+const _MSK_BRAIN_EEG_NREM1_DELTA = 0.2;
+const _MSK_BRAIN_EEG_NREM1_THETA = 0.4;
+const _MSK_BRAIN_EEG_NREM1_ALPHA = 0.2;
+const _MSK_BRAIN_EEG_NREM1_BETA = 0.1;
+const _MSK_BRAIN_EEG_NREM1_GAMMA = 0.05;
+const _MSK_BRAIN_EEG_NREM2_DELTA = 0.4;
+const _MSK_BRAIN_EEG_NREM2_THETA = 0.3;
+const _MSK_BRAIN_EEG_NREM2_ALPHA = 0.1;
+const _MSK_BRAIN_EEG_NREM2_BETA = 0.05;
+const _MSK_BRAIN_EEG_NREM2_GAMMA = 0.02;
+const _MSK_BRAIN_EEG_NREM3_DELTA = 0.8;
+const _MSK_BRAIN_EEG_NREM3_THETA = 0.1;
+const _MSK_BRAIN_EEG_NREM3_ALPHA = 0.02;
+const _MSK_BRAIN_EEG_NREM3_BETA = 0.02;
+const _MSK_BRAIN_EEG_NREM3_GAMMA = 0.01;
+const _MSK_BRAIN_EEG_REM_DELTA = 0.1;
+const _MSK_BRAIN_EEG_REM_THETA = 0.3;
+const _MSK_BRAIN_EEG_REM_ALPHA = 0.1;
+const _MSK_BRAIN_EEG_REM_BETA = 0.3;
+const _MSK_BRAIN_EEG_REM_GAMMA = 0.2;
+
 # --- brain.cyr ---
 
 # brain.cyr — the integrated brain state (Rust 1.3.0's `brain.rs`). M6 part 2: its six leaf types, and the two private
@@ -18425,4 +18448,371 @@ fn msk_brain_state_stress(p: *MskBrainState): f64 {
     var w = p;
     var r: f64 = msk_composite_stress(w + _MSK_BS_HPA, w + _MSK_BS_DMN, w + _MSK_BS_SLEEP);
     return r;
+}
+
+# ── the tick (M6 part 3b) ──
+
+# Removes the modulation the last tick applied (Self::remove_modulation, in reverse order of application): the
+# serotonin synthesis rate divided by the ratio applied (when it is positive and not 1), then the dopamine and
+# serotonin baseline offsets subtracted, each clamped to 0–1; the record is reset to nothing applied. Values set
+# directly on the profile stay underneath.
+fn _msk_brain_remove_modulation(p: *MskBrainState) {
+    var applied: f64 = p.modulation.serotonin_synthesis_applied;
+    if (applied > 0.0 && applied != 1.0) {
+        var sr: f64 = p.neurotransmitter.serotonin.synthesis_rate;
+        var q: f64 = sr / applied;
+        p.neurotransmitter.serotonin.synthesis_rate = q;
+    }
+    p.modulation.serotonin_synthesis_applied = 1.0;
+    var dof: f64 = p.modulation.dopamine_baseline_offset;
+    if (dof != 0.0) {
+        var db: f64 = p.neurotransmitter.dopamine.baseline;
+        var d0: f64 = db - dof;
+        var dc: f64 = _msk_clamp(d0, 0.0, 1.0);
+        p.neurotransmitter.dopamine.baseline = dc;
+    }
+    p.modulation.dopamine_baseline_offset = 0.0;
+    var sof: f64 = p.modulation.serotonin_baseline_offset;
+    if (sof != 0.0) {
+        var sb: f64 = p.neurotransmitter.serotonin.baseline;
+        var s0: f64 = sb - sof;
+        var sc: f64 = _msk_clamp(s0, 0.0, 1.0);
+        p.neurotransmitter.serotonin.baseline = sc;
+    }
+    p.modulation.serotonin_baseline_offset = 0.0;
+    return 0;
+}
+
+# Layers the brain-level modulation onto the profile and records what it applied (Self::apply_modulation). One
+# smoothed serotonin synthesis multiplier combines raphe autoreceptor feedback, gut serotonin, photoperiod (Lambert
+# 2002), IDO tryptophan depletion and estradiol: it moves toward max(target, 0) by 1 − exp(−0.02 · dt), scales the
+# synthesis rate (clamped to 0.005–0.1, when the rate is positive) and shifts the baseline in odds space. Sickness
+# behavior lowers the dopamine baseline by up to 30%.
+fn _msk_brain_apply_modulation(p: *MskBrainState, dt: f64) {
+    var w = p;
+    var rm: f64 = msk_raphe_state_serotonin_synthesis_modifier(w + _MSK_BS_RAPHE);
+    var gm: f64 = msk_gut_brain_state_central_serotonin_modifier(w + _MSK_BS_GUT_BRAIN);
+    var pm: f64 = msk_circadian_state_serotonin_photoperiod_modifier(w + _MSK_BS_CIRCADIAN);
+    var td: f64 = msk_inflammation_state_tryptophan_depletion(w + _MSK_BS_INFLAMMATION);
+    var es: f64 = p.hormones.estradiol;
+    var e5: f64 = es - 0.5;
+    var eg: f64 = e5 * _MSK_BRAIN_ESTRADIOL_SEROTONIN_GAIN;
+    var ef: f64 = 1.0 + eg;
+    var t1: f64 = rm * gm;
+    var t2: f64 = t1 * pm;
+    var omt: f64 = 1.0 - td;
+    var t3: f64 = t2 * omt;
+    var target: f64 = t3 * ef;
+    var rate: f64 = _MSK_BRAIN_SEROTONIN_MODULATION_RATE;
+    var k: f64 = -rate;
+    var q: f64 = k * dt;
+    var e: f64 = _msk_km_cr_exp(q);
+    var alpha: f64 = 1.0 - e;
+    var tm: f64 = _msk_max(target, 0.0);
+    var mult: f64 = p.modulation.serotonin_synthesis_multiplier;
+    var dm: f64 = tm - mult;
+    var im: f64 = dm * alpha;
+    var m1: f64 = mult + im;
+    p.modulation.serotonin_synthesis_multiplier = m1;
+    var under: f64 = p.neurotransmitter.serotonin.synthesis_rate;
+    if (under > 0.0) {
+        var um: f64 = under * m1;
+        var lo: f64 = _MSK_BRAIN_SEROTONIN_SYNTHESIS_RANGE_0;
+        var hi: f64 = _MSK_BRAIN_SEROTONIN_SYNTHESIS_RANGE_1;
+        var md: f64 = _msk_clamp(um, lo, hi);
+        var ap: f64 = md / under;
+        p.modulation.serotonin_synthesis_applied = ap;
+        p.neurotransmitter.serotonin.synthesis_rate = md;
+    }
+    # Production also moves the steady state: levels relax to the baseline, so production scales in odds space.
+    var ub: f64 = p.neurotransmitter.serotonin.baseline;
+    var sh: f64 = _msk_brain_scale_odds(ub, m1);
+    var so: f64 = sh - ub;
+    p.modulation.serotonin_baseline_offset = so;
+    p.neurotransmitter.serotonin.baseline = sh;
+    var sick: f64 = p.inflammation.sickness_behavior;
+    var sk: f64 = _msk_clamp(sick, 0.0, 1.0);
+    var ud: f64 = p.neurotransmitter.dopamine.baseline;
+    var red: f64 = _MSK_BRAIN_SICKNESS_DOPAMINE_REDUCTION;
+    var rs: f64 = red * sk;
+    var om: f64 = 1.0 - rs;
+    var ur: f64 = ud * om;
+    var rd: f64 = _msk_clamp(ur, 0.0, 1.0);
+    var dof: f64 = rd - ud;
+    p.modulation.dopamine_baseline_offset = dof;
+    p.neurotransmitter.dopamine.baseline = rd;
+    return 0;
+}
+
+# The step's EEG target for the brain's sleep stage, into *t: awake, delta 0.05, theta 0.1 + 0.3 · meditation, alpha
+# 0.4 · (1 − focus) + 0.2 · meditation, beta 0.3 · focus + 0.1 and gamma 0.1 + 0.2 · amygdala activation (focus the
+# PFC's executive control, meditation the DMN's depth); each sleep stage its own fixed band powers
+# (src/brain_data.cyr); a stage that is no SleepStage, all 0.0 (ADR 002 row 9).
+fn _msk_brain_eeg_target(p: *MskBrainState, t: *MskEegState) {
+    var z: f64 = 0.0;
+    t.delta = z;
+    t.theta = z;
+    t.alpha = z;
+    t.beta = z;
+    t.gamma = z;
+    var stage = p.sleep.stage;
+    if (stage == MSK_SLEEP_STAGE_WAKE) {
+        var focus: f64 = p.pfc.executive_control;
+        var med: f64 = p.dmn.meditation_depth;
+        t.delta = 0.05;
+        var m3: f64 = med * 0.3;
+        var th: f64 = 0.1 + m3;
+        t.theta = th;
+        var of: f64 = 1.0 - focus;
+        var a4: f64 = 0.4 * of;
+        var m2: f64 = med * 0.2;
+        var al: f64 = a4 + m2;
+        t.alpha = al;
+        var f3: f64 = 0.3 * focus;
+        var be: f64 = f3 + 0.1;
+        t.beta = be;
+        var act: f64 = p.amygdala.activation;
+        var a2: f64 = act * 0.2;
+        var ga: f64 = 0.1 + a2;
+        t.gamma = ga;
+    } elif (stage == MSK_SLEEP_STAGE_NREM1) {
+        t.delta = _MSK_BRAIN_EEG_NREM1_DELTA;
+        t.theta = _MSK_BRAIN_EEG_NREM1_THETA;
+        t.alpha = _MSK_BRAIN_EEG_NREM1_ALPHA;
+        t.beta = _MSK_BRAIN_EEG_NREM1_BETA;
+        t.gamma = _MSK_BRAIN_EEG_NREM1_GAMMA;
+    } elif (stage == MSK_SLEEP_STAGE_NREM2) {
+        t.delta = _MSK_BRAIN_EEG_NREM2_DELTA;
+        t.theta = _MSK_BRAIN_EEG_NREM2_THETA;
+        t.alpha = _MSK_BRAIN_EEG_NREM2_ALPHA;
+        t.beta = _MSK_BRAIN_EEG_NREM2_BETA;
+        t.gamma = _MSK_BRAIN_EEG_NREM2_GAMMA;
+    } elif (stage == MSK_SLEEP_STAGE_NREM3) {
+        t.delta = _MSK_BRAIN_EEG_NREM3_DELTA;
+        t.theta = _MSK_BRAIN_EEG_NREM3_THETA;
+        t.alpha = _MSK_BRAIN_EEG_NREM3_ALPHA;
+        t.beta = _MSK_BRAIN_EEG_NREM3_BETA;
+        t.gamma = _MSK_BRAIN_EEG_NREM3_GAMMA;
+    } elif (stage == MSK_SLEEP_STAGE_REM) {
+        t.delta = _MSK_BRAIN_EEG_REM_DELTA;
+        t.theta = _MSK_BRAIN_EEG_REM_THETA;
+        t.alpha = _MSK_BRAIN_EEG_REM_ALPHA;
+        t.beta = _MSK_BRAIN_EEG_REM_BETA;
+        t.gamma = _MSK_BRAIN_EEG_REM_GAMMA;
+    }
+    return 0;
+}
+
+# One integration step of dt seconds (already checked), in the source's causal order (Self::step): 0 the last tick's
+# modulation and drug effects removed; 1 the circadian clock; 2 circadian → HPA; 3 sleep → transmitters; 4 the source
+# nuclei (the LC, gated by the sleep stage, sets the NE baseline; the raphe tracks 5-HT); 5 pharmacology; 6 the
+# brain-level modulation; 7 the transmitters' tick, the phasic dopamine its decay consumed being the RPE; 7.5
+# testosterone → amygdala; 8–12 the region couplings, amygdala → HPA and DMN → HPA; 12.5 cytokines → HPA; 13 the HPA
+# tick; 14 the microbiome's microglial dampening; 15 inflammation and gut-brain; 16–17 the basal ganglia and
+# cerebellum couplings; 18 the region ticks, TD learning, the opponent process, the ACC and insula; 19–20 the
+# autonomic coupling and tick; 21 interoception; 22 arousal → circuit; 23 sleep; 24 the EEG. Ok(0), or the first
+# refusal of a nested tick (none refuses a checked dt; a large circuit's first tick can refuse its scratch buffer).
+#must_use
+fn _msk_brain_state_step(p: *MskBrainState, dt: f64): Result {
+    var w = p;
+    var dt_hours: f64 = dt / 3600.0;
+    if (_msk_trace_on() == 1) { _msk_trace_f2("mastishk::brain", "brain state tick", "dt", dt, "dt_hours", dt_hours); }
+    var nt = w + _MSK_BS_NEUROTRANSMITTER;
+    var region = w + _MSK_BS_COUPLING + _MSK_CP_REGION;
+    # 0. Remove last tick's modulations, so every coupling below sees the underlying parameters.
+    _msk_brain_remove_modulation(p);
+    msk_pharmacology_state_remove_effects(w + _MSK_BS_PHARMACOLOGY, nt);
+    # 1–3. The circadian clock; circadian → HPA; sleep → transmitters.
+    var t1, v1 = msk_circadian_state_tick(w + _MSK_BS_CIRCADIAN, dt_hours);
+    if (is_err_result(t1) == 1) { return Err(v1); }
+    var chs: f64 = p.coupling.circadian_hpa_smoothing;
+    var t2, v2 = msk_apply_circadian_hpa_coupling(w + _MSK_BS_CIRCADIAN, w + _MSK_BS_HPA, chs, dt);
+    if (is_err_result(t2) == 1) { return Err(v2); }
+    var sns: f64 = p.coupling.sleep_nt_smoothing;
+    var t3, v3 = msk_apply_sleep_neurotransmitter_coupling(p.sleep.stage, nt, sns, dt);
+    if (is_err_result(t3) == 1) { return Err(v3); }
+    # 4. The source nuclei, before pharmacology, so drug effects on NE layer on top.
+    var rest: f64 = _msk_brain_lc_resting_tonic(p.sleep.stage);
+    var t4, v4 = msk_locus_coeruleus_state_tick_toward(w + _MSK_BS_LOCUS_COERULEUS, rest, dt);
+    if (is_err_result(t4) == 1) { return Err(v4); }
+    var neo: f64 = msk_locus_coeruleus_state_ne_output(w + _MSK_BS_LOCUS_COERULEUS);
+    var neb: f64 = _msk_clamp(neo, 0.02, 0.9);
+    p.neurotransmitter.norepinephrine.baseline = neb;
+    var ser: f64 = p.neurotransmitter.serotonin.level;
+    var ht: *MskReceptorState = msk_receptor_map_get(w + _MSK_BS_PHARMACOLOGY, MSK_RECEPTOR_SUBTYPE_HT1A);
+    var hta: f64 = ht.availability;
+    var t5, v5 = msk_raphe_state_tick_with_autoreceptor(w + _MSK_BS_RAPHE, ser, hta, dt);
+    if (is_err_result(t5) == 1) { return Err(v5); }
+    # 5–7. Pharmacology, the brain-level modulation, the transmitters' tick and the RPE it delivers.
+    var t6, v6 = msk_pharmacology_state_tick(w + _MSK_BS_PHARMACOLOGY, dt, nt);
+    if (is_err_result(t6) == 1) { return Err(v6); }
+    _msk_brain_apply_modulation(p, dt);
+    var before: f64 = p.neurotransmitter.dopamine_phasic;
+    var t7, v7 = msk_neurotransmitter_profile_tick_all(nt, dt);
+    if (is_err_result(t7) == 1) { return Err(v7); }
+    var after: f64 = p.neurotransmitter.dopamine_phasic;
+    var rpe: f64 = before - after;
+    # 7.5. Testosterone → amygdala activation (risk-taking, reactivity).
+    var kt: f64 = -0.01;
+    var qt: f64 = kt * dt;
+    var et: f64 = _msk_km_cr_exp(qt);
+    var at: f64 = 1.0 - et;
+    var tes: f64 = p.hormones.testosterone;
+    var t50: f64 = tes - 0.5;
+    var tb: f64 = t50 * 0.05;
+    var tba: f64 = tb * at;
+    var ac0: f64 = p.amygdala.activation + tba;
+    var acc: f64 = _msk_clamp(ac0, 0.0, 1.0);
+    p.amygdala.activation = acc;
+    # 8–12. Transmitters → amygdala, hippocampus and PFC; amygdala → HPA; DMN → HPA.
+    var t8, v8 = msk_apply_nt_amygdala_coupling(nt, w + _MSK_BS_AMYGDALA, w + _MSK_BS_PFC, region, dt);
+    if (is_err_result(t8) == 1) { return Err(v8); }
+    var t9, v9 = msk_apply_nt_hippocampus_coupling(nt, w + _MSK_BS_HIPPOCAMPUS, w + _MSK_BS_AMYGDALA,
+      w + _MSK_BS_SLEEP, region, dt);
+    if (is_err_result(t9) == 1) { return Err(v9); }
+    var mat: f64 = msk_age_profile_pfc_maturation(w + _MSK_BS_AGE);
+    var t10, v10 = msk_apply_nt_pfc_coupling_with_maturation(nt, w + _MSK_BS_PFC, w + _MSK_BS_HPA,
+      w + _MSK_BS_SLEEP, w + _MSK_BS_AMYGDALA, mat, dt);
+    if (is_err_result(t10) == 1) { return Err(v10); }
+    var gain: f64 = p.coupling.region.amygdala_hpa_gain;
+    var t11, v11 = msk_apply_amygdala_hpa_coupling(w + _MSK_BS_AMYGDALA, w + _MSK_BS_HPA, gain, dt);
+    if (is_err_result(t11) == 1) { return Err(v11); }
+    var t12, v12 = msk_apply_dmn_hpa_coupling(w + _MSK_BS_DMN, w + _MSK_BS_HPA, w + _MSK_BS_COUPLING, dt);
+    if (is_err_result(t12) == 1) { return Err(v12); }
+    # 12.5. Cytokines as a sustained stressor (IL-6 activates the HPA axis).
+    var cyt: f64 = p.inflammation.cytokine_level;
+    if (cyt > 0.1) {
+        var cg: f64 = cyt * _MSK_BRAIN_CYTOKINE_HPA_GAIN;
+        var ci: f64 = cg * dt;
+        msk_hpa_state_stress(w + _MSK_BS_HPA, ci);
+    }
+    # 13. The HPA tick.
+    var t13, v13 = msk_hpa_state_tick(w + _MSK_BS_HPA, dt);
+    if (is_err_result(t13) == 1) { return Err(v13); }
+    # 14. A diverse microbiome speeds microglial return to the surveillant state.
+    var div: f64 = p.gut_brain.microbiome_diversity;
+    var dvm: f64 = _msk_max(div, 0.0);
+    var mrate: f64 = dvm / _MSK_BRAIN_GUT_DAMPENING_TAU;
+    var nmr: f64 = -mrate;
+    var qm: f64 = nmr * dt;
+    var em: f64 = _msk_km_cr_exp(qm);
+    var resting: f64 = MSK_INFLAMMATION_RESTING_ACTIVATION;
+    var mg: f64 = p.inflammation.microglial_activation;
+    var dmg: f64 = mg - resting;
+    var xm: f64 = dmg * em;
+    var mg2: f64 = resting + xm;
+    p.inflammation.microglial_activation = mg2;
+    # 15. Inflammation and gut-brain (their transmitter effects apply in step 6 of the next tick).
+    var t15, v15 = msk_inflammation_state_tick(w + _MSK_BS_INFLAMMATION, dt);
+    if (is_err_result(t15) == 1) { return Err(v15); }
+    var t16, v16 = msk_gut_brain_state_tick(w + _MSK_BS_GUT_BRAIN, dt);
+    if (is_err_result(t16) == 1) { return Err(v16); }
+    # 16–17. Transmitters → basal ganglia and cerebellum.
+    var t17, v17 = msk_apply_nt_basal_ganglia_coupling(nt, w + _MSK_BS_BASAL_GANGLIA, w + _MSK_BS_PFC,
+      w + _MSK_BS_HIPPOCAMPUS, region, dt);
+    if (is_err_result(t17) == 1) { return Err(v17); }
+    var t18, v18 = msk_apply_nt_cerebellum_coupling(nt, w + _MSK_BS_CEREBELLUM, w + _MSK_BS_SLEEP, dt);
+    if (is_err_result(t18) == 1) { return Err(v18); }
+    # 18. The region ticks, TD learning, the opponent process, the ACC and the insula.
+    var t19, v19 = msk_amygdala_state_tick(w + _MSK_BS_AMYGDALA, dt);
+    if (is_err_result(t19) == 1) { return Err(v19); }
+    var t20, v20 = msk_hippocampus_state_tick(w + _MSK_BS_HIPPOCAMPUS, dt);
+    if (is_err_result(t20) == 1) { return Err(v20); }
+    var t21, v21 = msk_pfc_state_tick(w + _MSK_BS_PFC, dt);
+    if (is_err_result(t21) == 1) { return Err(v21); }
+    var t22, v22 = msk_basal_ganglia_state_tick(w + _MSK_BS_BASAL_GANGLIA, dt);
+    if (is_err_result(t22) == 1) { return Err(v22); }
+    var t23, v23 = msk_cerebellum_state_tick(w + _MSK_BS_CEREBELLUM, dt);
+    if (is_err_result(t23) == 1) { return Err(v23); }
+    var t24, v24 = msk_reward_circuit_state_tick(w + _MSK_BS_REWARD_CIRCUIT, dt);
+    if (is_err_result(t24) == 1) { return Err(v24); }
+    var t25, v25 = msk_dmn_state_tick(w + _MSK_BS_DMN, dt);
+    if (is_err_result(t25) == 1) { return Err(v25); }
+    msk_td_learner_update(w + _MSK_BS_TD_LEARNER, rpe);
+    msk_opponent_process_tick(w + _MSK_BS_OPPONENT_PROCESS, dt);
+    var t26, v26 = msk_acc_state_tick(w + _MSK_BS_ACC, dt);
+    if (is_err_result(t26) == 1) { return Err(v26); }
+    var sym0: f64 = p.autonomic.sympathetic;
+    var sick: f64 = p.inflammation.sickness_behavior;
+    msk_insula_state_update_from_body(w + _MSK_BS_INSULA, sym0, sick, dt);
+    var t27, v27 = msk_insula_state_tick(w + _MSK_BS_INSULA, dt);
+    if (is_err_result(t27) == 1) { return Err(v27); }
+    # 19–20. The autonomic coupling (NE, cortisol and threat → sympathetic; vagal tone → parasympathetic), its tick.
+    var ka: f64 = -0.1;
+    var qa: f64 = ka * dt;
+    var ea: f64 = _msk_km_cr_exp(qa);
+    var alpha: f64 = 1.0 - ea;
+    var nel: f64 = p.neurotransmitter.norepinephrine.level;
+    var s1: f64 = nel * 0.3;
+    var cort: f64 = p.hpa.cortisol;
+    var s2: f64 = cort * 0.2;
+    var thr: f64 = msk_amygdala_state_threat_response(w + _MSK_BS_AMYGDALA);
+    var s3: f64 = thr * 0.25;
+    var s12: f64 = s1 + s2;
+    var sym: f64 = s12 + s3;
+    var sa: f64 = sym * alpha;
+    var sy0: f64 = p.autonomic.sympathetic + sa;
+    var syc: f64 = _msk_min(sy0, 1.0);
+    p.autonomic.sympathetic = syc;
+    var vt: f64 = p.gut_brain.vagal_tone;
+    var para: f64 = vt * 0.3;
+    var pa: f64 = para * alpha;
+    var pp0: f64 = p.autonomic.parasympathetic + pa;
+    var ppc: f64 = _msk_min(pp0, 1.0);
+    p.autonomic.parasympathetic = ppc;
+    var t28, v28 = msk_autonomic_state_tick(w + _MSK_BS_AUTONOMIC, dt);
+    if (is_err_result(t28) == 1) { return Err(v28); }
+    # 21. Interoception: the prediction error of the autonomic balance.
+    var bal: f64 = msk_autonomic_state_balance(w + _MSK_BS_AUTONOMIC);
+    msk_interoceptive_state_update_from_autonomic(w + _MSK_BS_INTEROCEPTION, bal, dt);
+    # 22. Arousal → circuit.
+    var pam: f64 = msk_pharmacology_state_gaba_pam_multiplier(w + _MSK_BS_PHARMACOLOGY);
+    var t29, v29 = msk_apply_arousal_circuit_coupling(nt, w + _MSK_BS_CIRCUIT,
+      w + _MSK_BS_COUPLING + _MSK_CP_CIRCUIT_GAIN, pam, dt);
+    if (is_err_result(t29) == 1) { return Err(v29); }
+    # 23. Sleep: adenosine, then the stage transitions.
+    var t30, v30 = msk_sleep_state_tick_adenosine(w + _MSK_BS_SLEEP, dt_hours);
+    if (is_err_result(t30) == 1) { return Err(v30); }
+    msk_sleep_state_tick_stage_transitions(w + _MSK_BS_SLEEP, dt_hours);
+    # 24. The EEG moves toward its stage's target.
+    var tg: MskEegState;
+    _msk_brain_eeg_target(p, &tg);
+    var t31, v31 = msk_eeg_state_tick_toward(w + _MSK_BS_EEG, &tg, dt);
+    if (is_err_result(t31) == 1) { return Err(v31); }
+    return Ok(0);
+}
+
+# Advances every subsystem by dt seconds, applying the cross-module couplings in causal order (each step's order as
+# _msk_brain_state_step gives it). Drug effects and parameter modulations are recomputed every step and replace the
+# previous step's, so results do not depend on tick rate. A dt longer than `coupling.max_step_seconds` (when that is
+# finite and positive; 1 s by default) is split into ceil(dt / max_step) equal sub-steps, at most MAX_SUBSTEPS
+# (1,209,600; past that the step grows), so a 60 s tick costs about 60 fine ticks. Ok(0), or
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the brain unchanged. Mirrors
+# `BrainState::tick`, and its TRACE events.
+#must_use
+fn msk_brain_state_tick(p: *MskBrainState, dt: f64): Result {
+    var t, v = _msk_validate_dt(dt);
+    if (is_err_result(t) == 1) { return Err(v); }
+    var mx: f64 = p.coupling.max_step_seconds;
+    if (_msk_is_finite(mx) == 1 && mx > 0.0 && dt > mx) {
+        # Float-to-int `as` saturates; the cap bounds the work for a huge dt.
+        var q: f64 = dt / mx;
+        var c: f64 = f64_ceil(q);
+        var steps = _msk_f64_to_u64(c);
+        if (steps < 1) { steps = 1; }
+        if (steps > MSK_BRAIN_MAX_SUBSTEPS) { steps = MSK_BRAIN_MAX_SUBSTEPS; }
+        var sf: f64 = f64_from(steps);
+        var step: f64 = dt / sf;
+        if (_msk_trace_on() == 1) {
+            _msk_trace_f3("mastishk::brain", "brain state sub-stepping", "dt", dt, "steps", sf, "step", step);
+        }
+        var k = 0;
+        while (k < steps) {
+            var ts, vs = _msk_brain_state_step(p, step);
+            if (is_err_result(ts) == 1) { return Err(vs); }
+            k = k + 1;
+        }
+        return Ok(0);
+    }
+    return _msk_brain_state_step(p, dt);
 }

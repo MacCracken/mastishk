@@ -200,3 +200,5 @@ fn main() {
 }
 
 var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

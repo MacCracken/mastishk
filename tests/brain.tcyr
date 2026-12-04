@@ -218,6 +218,536 @@ fn wake_up_anchors_car() {
     return 0;
 }
 
+# Rust's test helper `run(brain, dt, secs)`: (secs / dt).round() ticks of dt. 1 when every tick was Ok.
+fn run(b: *MskBrainState, dt: f64, secs: f64): i64 {
+    var q: f64 = secs / dt;
+    var h: f64 = q + 0.5;
+    var r: f64 = f64_floor(h);
+    return ticks(b, dt, _msk_f64_to_u64(r));
+}
+
+# `n` ticks of dt. 1 when every tick was Ok.
+fn ticks(b: *MskBrainState, dt: f64, n): i64 {
+    var all = 1;
+    var k = 0;
+    while (k < n) {
+        var t, v = msk_brain_state_tick(b, dt);
+        if (is_err_result(t) == 1) { all = 0; }
+        k = k + 1;
+    }
+    return all;
+}
+
+# 1 when 0 <= x <= 1.
+fn unit(x: f64): i64 {
+    if (x >= 0.0 && x <= 1.0) { return 1; }
+    return 0;
+}
+
+# 1 when x is finite.
+fn finite(x: f64): i64 {
+    return _msk_is_finite(x);
+}
+
+# Administers preset `which` (1 fluoxetine, 2 sertraline, 3 amphetamine, 4 methylphenidate, 5 diazepam) at `dose`.
+fn give(b: *MskBrainState, which, dose: f64): i64 {
+    var dp: MskDrugProfile;
+    if (which == 1) { var t1, v1 = msk_drug_profile_ssri_fluoxetine(&dp); }
+    if (which == 2) { var t2, v2 = msk_drug_profile_ssri_sertraline(&dp); }
+    if (which == 3) { var t3, v3 = msk_drug_profile_stimulant_amphetamine(&dp); }
+    if (which == 4) { var t4, v4 = msk_drug_profile_stimulant_methylphenidate(&dp); }
+    if (which == 5) { var t5, v5 = msk_drug_profile_benzodiazepine_diazepam(&dp); }
+    var t, v = msk_brain_state_administer_drug(b, &dp, dose);
+    return ok(t);
+}
+
+# Rust's two-population test circuit with the names the integration tests give (`exc`, `inh`), the inhibitory one at
+# `inh_rest`, and one synapse exc → inh.
+fn brain_exc_inh(b: *MskBrainState, inh_rest: f64) {
+    var t, v = msk_brain_state_default(b);
+    var c: *MskCircuit = msk_brain_state_circuit(b);
+    var pe: MskNeuralPopulation;
+    var t1, v1 = msk_neural_population_new(&pe, "exc", 3, 0.5, 0.1, 1);
+    var ta, a = msk_circuit_add_population(c, &pe);
+    var pi: MskNeuralPopulation;
+    var t2, v2 = msk_neural_population_new(&pi, "inh", 3, inh_rest, 0.2, 0);
+    var tb, bi = msk_circuit_add_population(c, &pi);
+    var t3, v3 = msk_circuit_add_synapse(c, a, bi, 0.5);
+    return 0;
+}
+
+# rust src/brain.rs: test_tick_no_panic
+fn tick_no_panic() {
+    test_group("brain: test_tick_no_panic");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    var t1, v1 = msk_brain_state_tick(&b, 1.0);
+    var t2, v2 = msk_brain_state_tick(&b, 0.016);
+    var t3, v3 = msk_brain_state_tick(&b, 60.0);
+    assert_eq(ok(t1) == 1 && ok(t2) == 1 && ok(t3) == 1, 1, "1 s, 16 ms and 60 s ticks are Ok");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_tick_negative_dt_rejected
+fn tick_negative_dt_rejected() {
+    test_group("brain: test_tick_negative_dt_rejected");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    var t, v = msk_brain_state_tick(&b, -1.0);
+    assert_eq(is_err_result(t), 1, "tick(-1) is an error");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_tick_zero_dt
+fn tick_zero_dt() {
+    test_group("brain: test_tick_zero_dt");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    var t, v = msk_brain_state_tick(&b, 0.0);
+    assert_eq(ok(t), 1, "tick(0) is Ok");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_circadian_drives_hpa_baseline
+fn circadian_drives_hpa_baseline() {
+    test_group("brain: test_circadian_drives_hpa_baseline");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.circadian.phase_hours = 8.0;
+    var initial: f64 = b.hpa.cortisol_baseline;
+    assert_eq(ticks(&b, 1.0, 100), 1, "100 ticks");
+    var d1: f64 = b.hpa.cortisol_baseline - b.circadian.cortisol_circadian;
+    var d0: f64 = initial - b.circadian.cortisol_circadian;
+    var a1: f64 = f64_abs(d1);
+    var a0: f64 = f64_abs(d0);
+    assert_eq(a1 < a0, 1, "the HPA baseline moved toward the circadian cortisol");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_sleep_rem_drives_ach_baseline
+fn sleep_rem_drives_ach_baseline() {
+    test_group("brain: test_sleep_rem_drives_ach_baseline");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.sleep.stage = MSK_SLEEP_STAGE_REM;
+    assert_eq(ticks(&b, 1.0, 100), 1, "100 ticks");
+    assert_eq(b.neurotransmitter.acetylcholine.baseline > 0.6, 1, "ACh baseline rises toward 0.9");
+    assert_eq(b.neurotransmitter.serotonin.baseline < 0.3, 1, "serotonin baseline drops toward 0.05");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_rumination_drives_cortisol
+fn rumination_drives_cortisol() {
+    test_group("brain: test_rumination_drives_cortisol");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.dmn.rumination = 0.8;
+    var initial: f64 = b.hpa.cortisol;
+    assert_eq(ticks(&b, 1.0, 50), 1, "50 ticks");
+    assert_eq(b.hpa.cortisol > initial, 1, "cortisol rises");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_full_day_cycle
+fn full_day_cycle() {
+    test_group("brain: test_full_day_cycle");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    b.circadian.phase_hours = 0.0;
+    assert_eq(ticks(&b, 60.0, 1440), 1, "24 h in 1-minute ticks");
+    var ph: f64 = b.circadian.phase_hours;
+    assert_eq(ph < 1.0 || ph > 23.0, 1, "the phase is back near midnight");
+    var ar: f64 = msk_brain_state_arousal(&b);
+    var st: f64 = msk_brain_state_stress(&b);
+    assert_eq(unit(ar) == 1 && unit(st) == 1, 1, "arousal and stress in 0–1");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_serotonin_synthesis_does_not_collapse
+fn serotonin_synthesis_does_not_collapse() {
+    test_group("brain: test_serotonin_synthesis_does_not_collapse");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    assert_eq(run(&b, 60.0, 86400.0), 1, "a day in 1-minute ticks");
+    var rate: f64 = b.neurotransmitter.serotonin.synthesis_rate;
+    assert_eq(rate > 0.01 && rate < 0.03, 1, "the synthesis rate stays near its baseline");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_stimulant_washout_restores_dopamine
+fn stimulant_washout_restores_dopamine() {
+    test_group("brain: test_stimulant_washout_restores_dopamine");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    var before: f64 = b.neurotransmitter.dopamine.baseline;
+    assert_eq(give(&b, 3, 0.5), 1, "amphetamine 0.5");
+    assert_eq(run(&b, 60.0, 7200.0), 1, "2 h");
+    var on: f64 = b.neurotransmitter.dopamine.baseline;
+    var bp: f64 = before + 0.1;
+    assert_eq(on > bp, 1, "the dopamine baseline rises more than 0.1");
+    b.coupling.max_step_seconds = 600.0;
+    assert_eq(run(&b, 600.0, 2592000.0), 1, "30 days in 10-minute steps");
+    assert_eq(b.pharmacology.n_active_drugs, 0, "washed out");
+    var d: f64 = b.neurotransmitter.dopamine.baseline - before;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < 0.02, 1, "the baseline is back within 0.02");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_consumer_baseline_preserved
+fn consumer_baseline_preserved() {
+    test_group("brain: test_consumer_baseline_preserved");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.neurotransmitter.dopamine.baseline = 0.65;
+    msk_inflammation_state_infect(msk_brain_state_inflammation(&b), 0.6);
+    assert_eq(run(&b, 60.0, 21600.0), 1, "6 h");
+    assert_eq(b.neurotransmitter.dopamine.baseline < 0.65, 1, "sickness lowers the baseline");
+    msk_inflammation_state_default(msk_brain_state_inflammation(&b));
+    b.inflammation.sickness_behavior = 0.0;
+    b.inflammation.neuroinflammation = 0.0;
+    assert_eq(run(&b, 1.0, 600.0), 1, "10 min");
+    var d: f64 = b.neurotransmitter.dopamine.baseline - 0.65;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < 0.01, 1, "the trait baseline of 0.65 is back");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_td_update_per_burst_independent_of_tick_rate
+fn td_update_per_burst_independent_of_tick_rate() {
+    test_group("brain: test_td_update_per_burst_independent_of_tick_rate");
+    var dts[24];
+    var w: f64 = 0.016;
+    store64(&dts, w);
+    w = 0.25;
+    store64(&dts + 8, w);
+    w = 1.0;
+    store64(&dts + 16, w);
+    var bad = 0;
+    var k = 0;
+    while (k < 3) {
+        var dt: f64 = load64(&dts + 8 * k);
+        var b: MskBrainState;
+        var t0, v0 = msk_brain_state_default(&b);
+        var v0e: f64 = b.td_learner.value_estimate;
+        msk_neurotransmitter_profile_fire_dopamine_burst(msk_brain_state_neurotransmitter(&b), 0.5);
+        if (run(&b, dt, 10.0) == 0) { bad = bad + 1; }
+        var dv: f64 = b.td_learner.value_estimate - v0e;
+        var expected: f64 = b.td_learner.learning_rate * 0.5;
+        var e: f64 = dv - expected;
+        var ae: f64 = f64_abs(e);
+        if (ae >= 0.001) { bad = bad + 1; }
+        msk_brain_state_drop(&b);
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "a burst of 0.5 moves the estimate by 0.05 at 16 ms, 0.25 s and 1 s");
+    return 0;
+}
+
+# rust src/brain.rs: test_rem_silences_norepinephrine
+fn rem_silences_norepinephrine() {
+    test_group("brain: test_rem_silences_norepinephrine");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.sleep.stage = MSK_SLEEP_STAGE_REM;
+    b.sleep.cycles_completed = 3;
+    assert_eq(run(&b, 1.0, 120.0), 1, "2 min");
+    assert_eq(b.neurotransmitter.norepinephrine.baseline < 0.1, 1, "the NE baseline falls below 0.1 in REM");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_substepping_can_be_disabled
+fn substepping_can_be_disabled() {
+    test_group("brain: test_substepping_can_be_disabled");
+    var stepped: MskBrainState;
+    var single: MskBrainState;
+    var manual: MskBrainState;
+    var t1, v1 = msk_brain_state_default(&stepped);
+    var t2, v2 = msk_brain_state_default(&single);
+    var t3, v3 = msk_brain_state_default(&manual);
+    single.coupling.max_step_seconds = 0.0;
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&stepped), 0.9);
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&single), 0.9);
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&manual), 0.9);
+    var t4, v4 = msk_brain_state_tick(&stepped, 60.0);
+    var t5, v5 = msk_brain_state_tick(&single, 60.0);
+    assert_eq(run(&manual, 1.0, 60.0), 1, "60 one-second ticks");
+    var d1: f64 = stepped.autonomic.sympathetic - manual.autonomic.sympathetic;
+    var d2: f64 = single.autonomic.sympathetic - manual.autonomic.sympathetic;
+    var a1: f64 = f64_abs(d1);
+    var a2: f64 = f64_abs(d2);
+    assert_eq(a1 < 0.00001, 1, "a sub-stepped 60 s tick matches 60 one-second ticks");
+    assert_eq(a2 > 0.001, 1, "with sub-stepping off it does not");
+    msk_brain_state_drop(&stepped);
+    msk_brain_state_drop(&single);
+    msk_brain_state_drop(&manual);
+    return 0;
+}
+
+# The serotonin level after a day at 60 s ticks (max_step 10 s) with `setup`: 0 none, 1 winter photoperiod, 2
+# estradiol 0.9 (test_synthesis_modifiers_move_steady_state's level_after_day).
+fn level_after_day(setup): f64 {
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    if (setup == 1) { msk_circadian_state_set_photoperiod(msk_brain_state_circadian(&b), 8.0); }
+    if (setup == 2) { b.hormones.estradiol = 0.9; }
+    b.coupling.max_step_seconds = 10.0;
+    var r = run(&b, 60.0, 86400.0);
+    var level: f64 = b.neurotransmitter.serotonin.level;
+    msk_brain_state_drop(&b);
+    return level;
+}
+
+# rust src/brain.rs: test_synthesis_modifiers_move_steady_state
+fn synthesis_modifiers_move_steady_state() {
+    test_group("brain: test_synthesis_modifiers_move_steady_state");
+    var normal: f64 = level_after_day(0);
+    var winter: f64 = level_after_day(1);
+    var estrogen: f64 = level_after_day(2);
+    var lo: f64 = normal - 0.02;
+    var hi: f64 = normal + 0.02;
+    assert_eq(winter < lo, 1, "a winter photoperiod lowers steady-state serotonin");
+    assert_eq(estrogen > hi, 1, "estradiol raises it");
+    return 0;
+}
+
+# rust src/brain.rs: test_ssri_therapeutic_lag
+fn ssri_therapeutic_lag() {
+    test_group("brain: test_ssri_therapeutic_lag");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.coupling.max_step_seconds = 60.0;
+    var day1: f64 = 0.0;
+    var ht1: f64 = 0.0;
+    var day21: f64 = 0.0;
+    var ht21: f64 = 0.0;
+    var all = 1;
+    var d = 0;
+    while (d < 21) {
+        if (give(&b, 2, 0.6) == 0) { all = 0; }
+        if (run(&b, 600.0, 86400.0) == 0) { all = 0; }
+        var rmap = msk_brain_state_pharmacology(&b);
+        var ht: *MskReceptorState = msk_receptor_map_get(rmap, MSK_RECEPTOR_SUBTYPE_HT1A);
+        if (d == 0) {
+            day1 = b.neurotransmitter.serotonin.level;
+            ht1 = ht.availability;
+        }
+        if (d == 20) {
+            day21 = b.neurotransmitter.serotonin.level;
+            ht21 = ht.availability;
+        }
+        d = d + 1;
+    }
+    assert_eq(all, 1, "21 daily doses, every tick Ok");
+    var hlim: f64 = ht1 - 0.2;
+    var slim: f64 = day1 + 0.02;
+    assert_eq(ht21 < hlim, 1, "5-HT1A autoreceptors desensitize by more than 0.2");
+    assert_eq(day21 > slim, 1, "waking serotonin keeps rising after the first day");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/brain.rs: test_all_values_finite_after_extended_simulation
+fn all_values_finite_after_extended_simulation() {
+    test_group("brain: test_all_values_finite_after_extended_simulation");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    assert_eq(give(&b, 1, 0.5), 1, "fluoxetine 0.5");
+    b.dmn.rumination = 0.6;
+    b.sleep.stage = MSK_SLEEP_STAGE_REM;
+    assert_eq(ticks(&b, 1.0, 3600), 1, "an hour in 1-second ticks");
+    var bad = 0;
+    if (finite(b.neurotransmitter.serotonin.level) == 0 || finite(b.neurotransmitter.dopamine.level) == 0) {
+        bad = bad + 1;
+    }
+    if (finite(b.hpa.cortisol) == 0 || finite(b.hpa.allostatic_load) == 0) { bad = bad + 1; }
+    if (finite(b.circadian.melatonin) == 0) { bad = bad + 1; }
+    var ar: f64 = msk_brain_state_arousal(&b);
+    var st: f64 = msk_brain_state_stress(&b);
+    var pam: f64 = msk_pharmacology_state_gaba_pam_multiplier(msk_brain_state_pharmacology(&b));
+    if (finite(ar) == 0 || finite(st) == 0 || finite(pam) == 0) { bad = bad + 1; }
+    assert_eq(bad, 0, "every subsystem finite");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_sleep_deprivation_cascade
+fn sleep_deprivation_cascade() {
+    test_group("brain: tests/integration.rs test_sleep_deprivation_cascade");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    assert_eq(ticks(&b, 60.0, 1440), 1, "24 h awake in 1-minute ticks");
+    var pr: f64 = msk_sleep_state_sleep_pressure(msk_brain_state_sleep(&b));
+    assert_eq(b.sleep.adenosine > 0.8 && pr > 0.5, 1, "adenosine above 0.8, sleep pressure above 0.5");
+    assert_eq(b.sleep.sleep_debt > 1.0, 1, "sleep debt accumulated");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_stress_rumination_feedback
+fn stress_rumination_feedback() {
+    test_group("brain: tests/integration.rs test_stress_rumination_feedback");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    b.dmn.rumination = 0.8;
+    var initial: f64 = b.hpa.cortisol;
+    assert_eq(ticks(&b, 60.0, 120), 1, "2 h");
+    assert_eq(b.hpa.cortisol > initial && b.hpa.allostatic_load > 0.0, 1, "cortisol up, allostatic load building");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_full_day_subsystem_coherence
+fn full_day_subsystem_coherence() {
+    test_group("brain: tests/integration.rs test_full_day_subsystem_coherence");
+    var b: MskBrainState;
+    brain_exc_inh(&b, 0.2);
+    b.circadian.phase_hours = 6.0;
+    assert_eq(ticks(&b, 300.0, 288), 1, "24 h in 5-minute ticks");
+    var ar: f64 = msk_brain_state_arousal(&b);
+    var st: f64 = msk_brain_state_stress(&b);
+    assert_eq(unit(ar) == 1 && unit(st) == 1 && unit(b.neurotransmitter.serotonin.level) == 1, 1,
+      "arousal, stress and serotonin in 0–1");
+    assert_eq(unit(b.hpa.cortisol) == 1 && unit(b.circadian.melatonin) == 1, 1, "cortisol and melatonin in 0–1");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_ssri_raises_serotonin_over_time
+fn ssri_raises_serotonin_over_time() {
+    test_group("brain: tests/integration.rs test_ssri_raises_serotonin_over_time");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    assert_eq(give(&b, 1, 0.8), 1, "fluoxetine 0.8");
+    assert_eq(ticks(&b, 1.0, 7200), 1, "2 h");
+    var dflt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&dflt);
+    assert_eq(b.neurotransmitter.serotonin.clearance_rate < dflt.serotonin.clearance_rate, 1, "clearance reduced");
+    var c: MskBrainState;
+    var t1, v1 = msk_brain_state_default(&c);
+    assert_eq(ticks(&c, 1.0, 7200), 1, "the control, 2 h");
+    var lim: f64 = c.neurotransmitter.serotonin.level + 0.05;
+    assert_eq(b.neurotransmitter.serotonin.level > lim, 1, "the steady-state level rises by more than 0.05");
+    msk_brain_state_drop(&b);
+    msk_brain_state_drop(&c);
+    return 0;
+}
+
+# rust tests/integration.rs: test_benzodiazepine_amplifies_gaba_in_circuit
+fn benzodiazepine_amplifies_gaba_in_circuit() {
+    test_group("brain: tests/integration.rs test_benzodiazepine_amplifies_gaba_in_circuit");
+    var b: MskBrainState;
+    brain_exc_inh(&b, 0.3);
+    assert_eq(give(&b, 5, 0.7), 1, "diazepam 0.7");
+    assert_eq(ticks(&b, 1.0, 3600), 1, "an hour");
+    var pam: f64 = msk_pharmacology_state_gaba_pam_multiplier(msk_brain_state_pharmacology(&b));
+    assert_eq(pam > 1.0, 1, "the GABA-A PAM multiplier above 1");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_drug_with_brain_state_stability_24hr
+fn drug_with_brain_state_stability_24hr() {
+    test_group("brain: tests/integration.rs test_drug_with_brain_state_stability_24hr");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    assert_eq(give(&b, 1, 0.5) == 1 && give(&b, 5, 0.3) == 1, 1, "fluoxetine 0.5 and diazepam 0.3");
+    assert_eq(ticks(&b, 60.0, 1440), 1, "24 h in 1-minute ticks");
+    var ar: f64 = msk_brain_state_arousal(&b);
+    var st: f64 = msk_brain_state_stress(&b);
+    assert_eq(unit(b.neurotransmitter.serotonin.level) == 1 && unit(b.hpa.cortisol) == 1, 1,
+      "serotonin and cortisol in 0–1");
+    assert_eq(unit(ar) == 1 && unit(st) == 1, 1, "arousal and stress in 0–1");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_inflammation_drives_sickness_in_brain
+fn inflammation_drives_sickness_in_brain() {
+    test_group("brain: tests/integration.rs test_inflammation_drives_sickness_in_brain");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    msk_inflammation_state_infect(msk_brain_state_inflammation(&b), 0.9);
+    assert_eq(ticks(&b, 60.0, 240), 1, "4 h");
+    var td: f64 = msk_inflammation_state_tryptophan_depletion(msk_brain_state_inflammation(&b));
+    assert_eq(b.inflammation.sickness_behavior > 0.0 && td > 0.0, 1, "sickness behavior and tryptophan depletion");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_autonomic_responds_to_threat_in_brain
+fn autonomic_responds_to_threat_in_brain() {
+    test_group("brain: tests/integration.rs test_autonomic_responds_to_threat_in_brain");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&b), 0.9);
+    assert_eq(ticks(&b, 1.0, 60), 1, "a minute");
+    assert_eq(b.autonomic.sympathetic > 0.3, 1, "sympathetic above 0.3");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_eeg_delta_dominant_during_nrem3
+fn eeg_delta_dominant_during_nrem3() {
+    test_group("brain: tests/integration.rs test_eeg_delta_dominant_during_nrem3");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    msk_sleep_state_fall_asleep(msk_brain_state_sleep(&b));
+    b.sleep.stage = MSK_SLEEP_STAGE_NREM3;
+    assert_eq(ticks(&b, 1.0, 30), 1, "30 s");
+    assert_eq(msk_eeg_state_dominant_band(msk_brain_state_eeg(&b)), MSK_EEG_BAND_DELTA, "delta dominant");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_photoperiod_winter_reduces_serotonin_modifier
+fn photoperiod_winter_reduces_serotonin_modifier() {
+    test_group("brain: tests/integration.rs test_photoperiod_winter_reduces_serotonin_modifier");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    var c: *MskCircadianState = msk_brain_state_circadian(&b);
+    msk_circadian_state_set_photoperiod(c, 8.0);
+    var winter: f64 = msk_circadian_state_serotonin_photoperiod_modifier(c);
+    msk_circadian_state_set_photoperiod(c, 16.0);
+    var summer: f64 = msk_circadian_state_serotonin_photoperiod_modifier(c);
+    assert_eq(winter < summer && winter < 1.0 && summer > 1.0, 1, "winter below 1, summer above");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_full_system_24hr_stability_with_all_subsystems
+fn full_system_24hr_stability_with_all_subsystems() {
+    test_group("brain: tests/integration.rs test_full_system_24hr_stability_with_all_subsystems");
+    var b: MskBrainState;
+    brain_exc_inh(&b, 0.2);
+    msk_inflammation_state_infect(msk_brain_state_inflammation(&b), 0.2);
+    msk_circadian_state_set_photoperiod(msk_brain_state_circadian(&b), 9.0);
+    b.dmn.rumination = 0.3;
+    assert_eq(give(&b, 1, 0.4), 1, "fluoxetine 0.4");
+    assert_eq(ticks(&b, 300.0, 288), 1, "24 h in 5-minute ticks");
+    var bad = 0;
+    if (unit(b.neurotransmitter.serotonin.level) == 0 || unit(b.hpa.cortisol) == 0) { bad = bad + 1; }
+    if (unit(b.autonomic.sympathetic) == 0 || unit(b.autonomic.parasympathetic) == 0) { bad = bad + 1; }
+    if (unit(b.eeg.delta) == 0 || b.inflammation.sickness_behavior < 0.0) { bad = bad + 1; }
+    var ar: f64 = msk_brain_state_arousal(&b);
+    var st: f64 = msk_brain_state_stress(&b);
+    if (finite(ar) == 0 || finite(st) == 0) { bad = bad + 1; }
+    assert_eq(bad, 0, "every subsystem in range");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
 # ── beyond the Rust tests ──
 
 # The six Defaults, field by field (Rust's literals).
@@ -551,6 +1081,47 @@ fn brain_sleep_methods() {
     return 0;
 }
 
+# A refused tick (NaN, ±inf, a negative dt, −SUB) is Err with every word of the brain as it was; the tick's TRACE
+# events, the sub-step split first, then each step's (Rust's fields in Display form).
+fn tick_refusals_and_events() {
+    test_group("brain: the tick's refusals and events");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    var tg, vg = msk_brain_state_tick(&b, 1.0);
+    var before[2760];
+    _msk_copy(&before, &b, 2760);
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    var inf: f64 = 1.0 / z;
+    var ninf: f64 = -inf;
+    var nsub: f64 = 0x8000000000000001;
+    var t1, v1 = msk_brain_state_tick(&b, nan);
+    var t2, v2 = msk_brain_state_tick(&b, inf);
+    var t3, v3 = msk_brain_state_tick(&b, ninf);
+    var t4, v4 = msk_brain_state_tick(&b, -1.0);
+    var t5, v5 = msk_brain_state_tick(&b, nsub);
+    assert_eq(v1 == MSK_ERR_NON_FINITE_TIME_DELTA && v2 == MSK_ERR_NON_FINITE_TIME_DELTA, 1, "NaN and inf refused");
+    assert_eq(v3 == MSK_ERR_NON_FINITE_TIME_DELTA && v4 == MSK_ERR_NEGATIVE_TIME_DELTA, 1, "−inf and −1 refused");
+    assert_eq(v5 == MSK_ERR_NEGATIVE_TIME_DELTA, 1, "−SUB refused");
+    assert_eq(memeq(&before, &b, 2760), 1, "every word of the brain unchanged");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    _ev_mark();
+    var t6, v6 = msk_brain_state_tick(&b, 2.5);
+    assert_eq(_ev_first_is(1, "mastishk::brain: brain state sub-stepping dt=2.5 steps=3 step=0.8333333333333334"), 1,
+      "the sub-step split");
+    assert_eq(_ev_first_is(2, "mastishk::brain: brain state tick dt=0.8333333333333334 dt_hours=0.0002314814814814815"),
+      1, "then each step");
+    b.coupling.max_step_seconds = 0.0;
+    _ev_mark();
+    var t7, v7 = msk_brain_state_tick(&b, 36.0);
+    assert_eq(_ev_first_is(1, "mastishk::brain: brain state tick dt=36 dt_hours=0.01"), 1, "one step, no split");
+    _msk_log_apply(LOG_INFO);
+    sakshi_clear_emit_hook();
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
 # Every writer into an 8-byte builder on a refusing allocator: Err(MSK_ERR_OUT_OF_MEMORY), never an exit, never past
 # the buffer.
 fn refused_writers() {
@@ -620,15 +1191,38 @@ fn events() {
 var _ev_buf[512];
 var _ev_len = 0;
 var _ev_count = 0;
+var _ev_first[1024];
+var _ev_first_len[16];
+var _ev_since = 0;
 
-# sakshi's emit hook: keeps the last event's message.
+# sakshi's emit hook: keeps the last event's message, and the first two since the last _ev_mark.
 fn _ev_hook(ts, level, category, msg, msg_len, extra) {
     var n = msg_len;
     if (n > 512) { n = 512; }
     memcpy(&_ev_buf, msg, n);
     _ev_len = msg_len;
     _ev_count = _ev_count + 1;
+    if (_ev_since < 2) {
+        memcpy(&_ev_first + 512 * _ev_since, msg, n);
+        store64(&_ev_first_len + 8 * _ev_since, msg_len);
+    }
+    _ev_since = _ev_since + 1;
     return 0;
+}
+
+# Starts counting events afresh.
+fn _ev_mark() {
+    _ev_since = 0;
+    store64(&_ev_first_len, 0);
+    store64(&_ev_first_len + 8, 0);
+    return 0;
+}
+
+# 1 when event `k` (1 or 2) since the last mark is the C string `want`.
+fn _ev_first_is(k, want) {
+    var n = strlen(want);
+    if (load64(&_ev_first_len + 8 * (k - 1)) != n) { return 0; }
+    return memeq(&_ev_first + 512 * (k - 1), want, n);
 }
 
 # 1 when the last event's message is the C string `want`.
@@ -645,6 +1239,33 @@ fn main() {
     default_creates_valid_state();
     arousal_drops_during_sleep();
     wake_up_anchors_car();
+    tick_no_panic();
+    tick_negative_dt_rejected();
+    tick_zero_dt();
+    circadian_drives_hpa_baseline();
+    sleep_rem_drives_ach_baseline();
+    rumination_drives_cortisol();
+    full_day_cycle();
+    serotonin_synthesis_does_not_collapse();
+    stimulant_washout_restores_dopamine();
+    consumer_baseline_preserved();
+    td_update_per_burst_independent_of_tick_rate();
+    rem_silences_norepinephrine();
+    substepping_can_be_disabled();
+    synthesis_modifiers_move_steady_state();
+    ssri_therapeutic_lag();
+    all_values_finite_after_extended_simulation();
+    sleep_deprivation_cascade();
+    stress_rumination_feedback();
+    full_day_subsystem_coherence();
+    ssri_raises_serotonin_over_time();
+    benzodiazepine_amplifies_gaba_in_circuit();
+    drug_with_brain_state_stability_24hr();
+    inflammation_drives_sickness_in_brain();
+    autonomic_responds_to_threat_in_brain();
+    eeg_delta_dominant_during_nrem3();
+    photoperiod_winter_reduces_serotonin_modifier();
+    full_system_24hr_stability_with_all_subsystems();
     age_pfc_maturation_curve();
     age_dopamine_decline();
     serde_interoceptive_state();
@@ -661,9 +1282,12 @@ fn main() {
     brain_layout();
     brain_copies();
     brain_sleep_methods();
+    tick_refusals_and_events();
     refused_writers();
     events();
     return assert_summary();
 }
 
 var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);
