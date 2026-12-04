@@ -6384,7 +6384,7 @@ def net_new():
     delay], spike_times (None or the tick's start), last_spiked, inputs, external, the heap's backing array of
     (arrival, synapse), the f64 clock `time_ms` (D13), and the STDP rule or None."""
     return {"neurons": [], "synapses": [], "spike_times": [], "last": [], "inputs": [], "external": [], "heap": [],
-            "time": 0.0, "stdp": None}
+            "spiked": [], "time": 0.0, "stdp": None}
 
 
 def net_resize(v, n, fill):
@@ -6494,6 +6494,7 @@ def net_tick(net, dt):
     inputs = list(net["external"])
     net["inputs"] = inputs
     spiked = [False] * n
+    net["spiked"] = spiked
     while heap:
         if heap[0][0] > now + NET_EPS:
             break
@@ -6558,10 +6559,10 @@ def net_toks(net):
 
 NET_OPS = {"iz": 1, "lif": 2, "push_iz": 3, "push_lif": 4, "syn": 5, "raw": 6, "set_iz": 7, "input": 8, "inputs": 9,
            "clear": 10, "stdp": 11, "time": 12, "tick": 13, "read": 14, "inflight": 15, "last": 16, "set_lif": 17,
-           "drive": 18}
+           "drive": 18, "json": 19, "debug": 20, "reload": 21}
 
 
-def net_run(ops):
+def net_run(ops, state=True, keep=None):
     """A network built and run from empty, one op at a time; returns (input tokens, output tokens).
     ("iz", 6 f64) / ("lif", 8 f64) add_neuron, out its index; ("push_iz", …) / ("push_lif", …) a neuron pushed onto the
     public `neurons` field; ("syn", from, to, w, delay) add_synapse, out 0 or E:InvalidCircuit; ("raw", …) a synapse
@@ -6570,7 +6571,10 @@ def net_run(ops):
     ("time", t) `time_ms = t`; ("tick", dt, n) n ticks, out the spike count and the FNV-1a digest of each tick's
     spike count and indices, or the refusal (which ends the row); ("drive", k, dv, dt, n) n times a tick then
     `v += dv` on neuron k when it is an Izhikevich one (the integration test's drive), out as for a tick; ("read",
-    k) input(k); ("inflight",) spikes_in_flight; ("last",) last_spikes. Then the full state (net_toks)."""
+    k) input(k); ("inflight",) spikes_in_flight; ("last",) last_spikes; ("json",) the JSON text (net_json);
+    ("debug",) both Debug texts; ("reload",) the network written as JSON and read back in its place, out 0, or
+    E:Deserialize with the network kept (a non-finite arrival or clock is written as null, which no f64 reads). Then
+    the full state (net_toks), unless `state` is False. `keep`, a dict, gets the network at the end as "net"."""
     net = net_new()
     ins, outs = [], []
     for op in ops:
@@ -6626,6 +6630,8 @@ def net_run(ops):
             for _ in range(n):
                 err = net_tick(net, dt)
                 if err:
+                    if keep is not None:
+                        keep["net"] = net
                     return ins, outs + [g.err(err)]
                 count += len(net["last"])
                 h = net_mix(h, len(net["last"]))
@@ -6644,7 +6650,20 @@ def net_run(ops):
             outs.append(i(len(net["heap"])))
         elif name == "last":
             outs += [g.v(len(net["last"]))] + [i(x) for x in net["last"]]
-    return ins, outs + net_toks(net)
+        elif name == "json":
+            outs.append(g.s(net_json(net)))
+        elif name == "debug":
+            v = net_value(net)
+            outs += [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))]
+        elif name == "reload":
+            try:
+                net = serde_net(py_json(net_json(net).encode()))
+                outs.append(i(0))
+            except ValueError:
+                outs.append(g.err("Deserialize"))
+    if keep is not None:
+        keep["net"] = net
+    return ins, outs + (net_toks(net) if state else [])
 
 
 def iz_json(n):
@@ -6672,8 +6691,8 @@ def sn_value(sn):
 
 
 def syn_value(s):
-    return ("struct", "SpikingSynapse", [("from", ("int", s[0])), ("to", ("int", s[1])), ("weight", ("f64", s[2])),
-                                         ("delay_ms", ("f64", s[3]))])
+    return ("struct", "SpikingSynapse", [("from", ("int", s[0] % U64)), ("to", ("int", s[1] % U64)),
+                                         ("weight", ("f64", s[2])), ("delay_ms", ("f64", s[3]))])
 
 
 def serde_iz(v):
@@ -6703,6 +6722,90 @@ def serde_syn5(v):
     return serde_mixed(v, [("from", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
                            ("to", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
                            ("weight", lambda x: serde_f64(_req(x))), ("delay_ms", lambda x: serde_f64(_req(x)))])
+
+
+NET_SERDE = [k for k in NET_FIELDS if k != "spiked"]  # serde's fields: `spiked` is #[serde(skip)]
+EVENT_FIELDS = ["arrival_ms", "synapse"]
+
+
+def syn_json(s):
+    return "{" + f'"from":{s[0] % U64},"to":{s[1] % U64},"weight":{rs.json_f64(s[2])},"delay_ms":{rs.json_f64(s[3])}' + "}"
+
+
+def net_json(net):
+    """serde_json's text of the port's network (M5b part 2): 1.3.0's keys in its order (`spiked` skipped), D1's f64
+    text, and the one f64 clock (D13) as both `clock_ms` and `time_ms`, so a 1.x reader resumes at the f64 clock (its
+    f32 mirror then equals the clock's f32). The heap is its backing array in index order."""
+    t = net["time"]
+    rule = "null" if net["stdp"] is None else \
+        "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(STDP_FIELDS, net["stdp"])) + "}"
+    vals = ["[" + ",".join(sn_json(sn) for sn in net["neurons"]) + "]",
+            "[" + ",".join(syn_json(x) for x in net["synapses"]) + "]",
+            "[" + ",".join("null" if x is None else rs.json_f64(x) for x in net["spike_times"]) + "]",
+            "[" + ",".join(str(k % U64) for k in net["last"]) + "]",
+            "[" + ",".join(rs.json_f64(x) for x in net["inputs"]) + "]",
+            "[" + ",".join(rs.json_f64(x) for x in net["external"]) + "]",
+            "[" + ",".join(f'{{"arrival_ms":{rs.json_f64(a)},"synapse":{k % U64}}}' for a, k in net["heap"]) + "]",
+            rs.json_f64(t), rs.json_f64(t), rule]
+    return "{" + ",".join(f'"{k}":{v}' for k, v in zip(NET_SERDE, vals)) + "}"
+
+
+def serde_event(v):
+    return serde_mixed(v, [("arrival_ms", lambda x: serde_f64(_req(x))),
+                           ("synapse", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64))])
+
+
+def serde_net(v):
+    """serde's derive on SpikingNetwork, then the port's clock (D13): the network the document reads as. The vectors
+    up to `inputs` and `time_ms` are required; `external`, `in_flight` and `clock_ms` default (empty, empty, 0.0);
+    `stdp` is an Option, None when absent by name (serde's missing Option) but required in the 10-entry sequence
+    form; unknown keys, `spiked` among them, are ignored. The heap is rebuilt by pushing each event in document
+    order (serde's BinaryHeap reader). The clock is 1.3.0's resync at its next tick: `clock_ms` when its f32
+    rounding equals time_ms's, else time_ms (as the nearest f64 of its text, ADR 002 row 11)."""
+    def vec(rd):
+        def go(x):
+            if not isinstance(_req(x), list):
+                raise ValueError("not a sequence")
+            return [rd(e) for e in x]
+        return go
+
+    def dflt(rd, d):
+        return lambda x: d if x is MISSING else rd(x)
+
+    def opt_rule(x):
+        if x is MISSING or x is None:
+            return None
+        return tuple(serde_defaulted(x, [(k, serde_f64, MISSING) for k in STDP_FIELDS], "StdpRule"))
+    got = serde_mixed(v, [("neurons", vec(serde_sn)), ("synapses", vec(serde_syn5)),
+                          ("spike_times", vec(lambda e: None if e is None else serde_f64(e))),
+                          ("last_spiked", vec(lambda e: serde_int(e, 0, USIZE_MAX_I64))),
+                          ("inputs", vec(serde_f64)), ("external", dflt(vec(serde_f64), [])),
+                          ("in_flight", dflt(vec(serde_event), [])), ("clock_ms", dflt(serde_f64, 0.0)),
+                          ("time_ms", lambda x: serde_f64(_req(x))), ("stdp", opt_rule)])
+    neurons, syns, times, last, inputs, external, events, clock, time, rule = got
+    net = net_new()
+    net.update({"neurons": neurons, "synapses": [list(x) for x in syns], "spike_times": times, "last": last,
+                "inputs": inputs, "external": external, "stdp": rule})
+    for a, k in events:
+        sh_push(net["heap"], (a, k))
+    net["time"] = clock if f32_of(clock) == f32_of(time) else time
+    return net
+
+
+def net_value(net):
+    """Rust's derived Debug of the port's network: every field (`spiked` included) in 1.3.0's order, the heap as its
+    backing array of SpikeEvents, and the one clock as both `clock_ms` and `time_ms`, as the JSON writes it."""
+    t = net["time"]
+    times = [("unit", "None") if x is None else ("tuple", "Some", [("f64", x)]) for x in net["spike_times"]]
+    events = [("struct", "SpikeEvent", [("arrival_ms", ("f64", a)), ("synapse", ("int", k % U64))])
+              for a, k in net["heap"]]
+    rule = ("unit", "None") if net["stdp"] is None else \
+        ("tuple", "Some", [spk_value("StdpRule", STDP_FIELDS, net["stdp"])])
+    vals = [("list", [sn_value(sn) for sn in net["neurons"]]), ("list", [syn_value(x) for x in net["synapses"]]),
+            ("list", times), ("list", [("int", k % U64) for k in net["last"]]),
+            ("list", [("f64", x) for x in net["inputs"]]), ("list", [("f64", x) for x in net["external"]]),
+            ("list", events), ("list", [("bool", b) for b in net["spiked"]]), ("f64", t), ("f64", t), rule]
+    return ("struct", "SpikingNetwork", list(zip(NET_FIELDS, vals)))
 
 
 def spiking_rows():
@@ -6963,6 +7066,149 @@ def net_rows(m):
     for ops in scenarios:
         ins, outs = net_run(ops)
         m.row("spiking::SpikingNetwork::run", "T", ins, outs)
+    net_serde_rows(m, ab, kick, RS, FS, LD, SD)
+
+
+def net_serde_rows(m, ab, kick, RS, FS, LD, SD):
+    """SpikingNetwork's serde and Debug (M5b part 2): networks written as JSON and Debug (class A); runs that write
+    the network out and read it back mid-run (class T: Rust's three serde tests, and a reload that must change
+    nothing, which the model asserts against the same run without it); and documents read, each then ticked once
+    (class T): the port's own, 1.x ones with the f32 mirror (equal, edited, absent), the defaults, both forms, the
+    heap rebuilt from an unordered array, mismatched lengths, unknown keys and refusals."""
+    driven = [("iz", FS if k % 5 == 0 else RS) for k in range(20)] \
+        + [("input", k, 5.0 if k % 5 == 0 else 6.0) for k in range(20)] \
+        + [("syn", k, (k + j) % 20, -2.0 if k % 5 == 0 else 3.0, 1.0) for k in range(20) for j in (1, 7)] \
+        + [("stdp", SD)]
+    spread = [("iz", RS)] + [("lif", LD)] * 3 + [("syn", 0, 1 + k % 3, 0.5 + k, 0.25 * k) for k in range(7)]
+    shown = [
+        [],
+        ab + [("syn", 0, 1, 100.0, 3.0), ("set_iz", 0, kick), ("tick", 0.5, 1)],
+        [("lif", LD), ("input", 0, 1.3)],
+        spread + [("set_iz", 0, kick), ("tick", 0.5, 1), ("set_iz", 0, kick), ("tick", 0.5, 1)],
+        driven + [("tick", 0.5, 200)],
+        [("lif", LD), ("push_iz", kick), ("raw", 1, 0, -0.0, 0.5), ("raw", -1, 0, 1.0, 0.5), ("stdp", SD),
+         ("input", 0, -0.0), ("tick", 0.5, 1)],
+        ab + [("syn", 0, 1, NAN, INF), ("syn", 0, 1, 1.0, 1.0), ("time", 2.0e7 + 0.25), ("set_iz", 0, kick),
+              ("tick", 0.5, 1)],
+        ab + [("time", NAN), ("set_iz", 0, kick), ("tick", 0.5, 1)],
+        ab + [("stdp", (0.5, -0.0, NAN, 1e30)), ("time", -0.0)],
+    ]
+    for ops in shown:
+        ins, outs = net_run(ops + [("json",)], state=False)
+        m.row("spiking::SpikingNetwork::to_json", "A", ins, outs)
+        ins, outs = net_run(ops + [("debug",)], state=False)
+        m.row("spiking::SpikingNetwork::debug", "A", ins, outs)
+    # Reloads mid-run. The first three are Rust's serde tests; a reload that reads back must leave the run as it was.
+    reloads = [
+        ab + [("syn", 0, 1, 100.0, 3.0), ("set_iz", 0, kick), ("tick", 0.5, 1), ("inflight",), ("reload",),
+              ("inflight",), ("tick", 0.5, 10)],
+        [("lif", LD), ("input", 0, 1.3), ("reload",), ("read", 0)],
+        ab + [("syn", 0, 1, 0.5, 1.0), ("reload",), ("last",)],
+        driven + [("tick", 0.5, 1000), ("reload",), ("tick", 0.5, 1000)],
+        spread + [("stdp", SD), ("set_iz", 0, kick), ("tick", 0.5, 1), ("set_iz", 0, kick), ("tick", 0.5, 1),
+                  ("reload",), ("inflight",), ("tick", 0.5, 8)],
+        [("lif", LD), ("push_lif", LD), ("push_iz", kick), ("raw", 2, 0, 50.0, 0.5), ("raw", 2, 9, 1.0, 0.5),
+         ("input", 0, 1.5), ("reload",), ("tick", 0.5, 1), ("reload",), ("tick", 0.5, 4)],
+        ab + [("syn", 0, 1, 100.0, 1.0), ("time", 2.0e7 + 0.25), ("set_iz", 0, kick), ("tick", 0.25, 1),
+              ("reload",), ("tick", 0.25, 6)],
+        # Refused: an +inf arrival and a NaN clock are written as null (the network is kept).
+        ab + [("syn", 0, 1, 1.0, INF), ("set_iz", 0, kick), ("tick", 0.5, 1), ("reload",), ("tick", 0.5, 1)],
+        ab + [("time", NAN), ("reload",), ("tick", 0.5, 1)],
+    ]
+    for ops in reloads:
+        ins, outs = net_run(ops)
+        m.row("spiking::SpikingNetwork::run", "T", ins, outs)
+        refused = g.err("Deserialize").wire
+        if all(o.wire != refused for o in outs):
+            plain = [op for op in ops if op[0] != "reload"]
+            if [t.wire for t in net_toks(net_final(plain))] != [t.wire for t in net_toks(net_final(ops))]:
+                raise SystemExit(f"gen: a reload changed the run {ops[:3]}…")
+    for doc in net_docs(driven, ab, kick, RS, LD, SD):
+        try:
+            net = serde_net(py_json(doc))
+        except (ValueError, RecursionError):
+            m.row("spiking::SpikingNetwork::from_json", "T", [g.sb(doc)], [g.err("Deserialize")])
+            continue
+        outs = net_toks(net)
+        err = net_tick(net, 0.5)
+        outs += [g.err(err)] if err else [i(len(net["last"]))] + [i(k) for k in net["last"]] + net_toks(net)
+        m.row("spiking::SpikingNetwork::from_json", "T", [g.sb(doc)], outs)
+
+
+def net_final(ops):
+    """The network after running `ops` (net_run's semantics, the outputs dropped)."""
+    keep = {}
+    net_run(ops, False, keep)
+    return keep["net"]
+
+
+def net_docs(driven, ab, kick, RS, LD, SD):
+    """SpikingNetwork documents to read: the port's own, then 1.x shapes and refusals."""
+    def built(ops):
+        return net_json(net_final(ops)).encode()
+    docs = [built([]), built(ab + [("syn", 0, 1, 100.0, 3.0), ("set_iz", 0, kick), ("tick", 0.5, 1)]),
+            built(driven + [("tick", 0.5, 300)])]
+    iz = '{"Izhikevich":{"v":-65.0,"u":-13.0,"a":0.02,"b":0.2,"c":-65.0,"d":8.0}}'
+    lf = '{"Lif":{"v":-65.0,"v_rest":-65.0,"v_thresh":-55.0,"v_reset":-70.0,"tau_m":20.0,"r_m":10.0}}'
+    base = {"neurons": f"[{iz},{lf}]", "synapses": '[{"from":0,"to":1,"weight":100.0,"delay_ms":3.0}]',
+            "spike_times": "[0.0,null]", "last_spiked": "[0]", "inputs": "[0.0,0.0]", "external": "[0.0,0.0]",
+            "in_flight": '[{"arrival_ms":3.0,"synapse":0}]', "clock_ms": "0.5", "time_ms": "0.5", "stdp": "null"}
+
+    def doc(**kw):
+        d = dict(base)
+        for k, v in kw.items():
+            if v is None:
+                d.pop(k, None)
+            else:
+                d[k] = v
+        return ("{" + ",".join(f'"{k}":{v}' for k, v in d.items()) + "}").encode()
+    docs += [
+        doc(),
+        # The clock: 1.3.0's f32 mirror equal (the f64 clock is kept), edited (a reset, so time_ms is taken), and
+        # absent (pre-1.3: clock_ms defaults to 0.0, so a time_ms whose f32 is 0 gives +0.0).
+        doc(clock_ms="1234.5", time_ms="0.0"), doc(clock_ms="20000000.25", time_ms="20000000.0"),
+        doc(clock_ms="20000001.5", time_ms="20000000.0"), doc(clock_ms="0.30000000000000004", time_ms="0.3"),
+        doc(clock_ms="0.1", time_ms="0.1"), doc(clock_ms=None, time_ms="12.5"), doc(clock_ms=None, time_ms="-0.0"),
+        doc(clock_ms=None, time_ms="1e-50"), doc(clock_ms="5", time_ms="5"), doc(clock_ms="-0.0", time_ms="0.0"),
+        doc(clock_ms="3.4028235677973366e+38", time_ms="3.4028235e38"),
+        doc(clock_ms="3.4028235677973362e+38", time_ms="3.4028235e38"),
+        # The defaults: no external currents, no spikes in flight (saves from before them); stdp absent or null.
+        doc(external=None), doc(in_flight=None), doc(external=None, in_flight=None, clock_ms=None, stdp=None),
+        doc(stdp='{"a_plus":0.01,"a_minus":0.012,"tau_plus":20.0,"tau_minus":20.0}'),
+        doc(stdp="[0.5,0.25,10.0,5.0]"), doc(stdp="{}"), doc(stdp='{"a_plus":0.01}'),
+        # The heap rebuilt by pushes from an unordered array; events in sequence form; mismatched lengths and
+        # out-of-range indices (the tick brings the buffers into step and skips the bad events).
+        doc(synapses='[{"from":0,"to":1,"weight":1.0,"delay_ms":1.0},{"from":0,"to":1,"weight":2.0,"delay_ms":1.0},'
+                     '{"from":1,"to":0,"weight":3.0,"delay_ms":1.0}]',
+            in_flight='[{"arrival_ms":5.0,"synapse":0},{"arrival_ms":1.0,"synapse":1},{"arrival_ms":3.0,"synapse":2},'
+                      '{"arrival_ms":1.0,"synapse":0},{"arrival_ms":0.5,"synapse":2},{"arrival_ms":-0.0,"synapse":1}]'),
+        doc(in_flight="[[2.5,0],[0.25,0]]"),
+        doc(spike_times="[null]", inputs="[1.0,2.0,3.0]", external="[5.0]", last_spiked="[7,0,7]",
+            in_flight='[{"arrival_ms":0.0,"synapse":9}]'),
+        doc(synapses='[{"from":0,"to":5,"weight":1.0,"delay_ms":0.0}]', in_flight='[{"arrival_ms":0.5,"synapse":0}]'),
+        doc(neurons="[]", synapses="[]", spike_times="[]", last_spiked="[]", inputs="[]", external="[]",
+            in_flight="[]"),
+        # Unknown keys, `spiked` among them, are ignored; integers read as f64s; insignificant whitespace.
+        doc(spiked="[true,false]", x='{"deep":[1,[2,{"y":null}]]}'),
+        doc(time_ms="7", clock_ms="7", inputs="[1,-2]"),
+        b' { "neurons" : [ ] , "synapses" : [ ] , "spike_times" : [ ] , "last_spiked" : [ ] , "inputs" : [ ] ,'
+        b' "time_ms" : 2.0 } ',
+        # The 10-entry sequence form, and its wrong lengths.
+        f'[[{iz}],[],[null],[],[0.0],[1.5],[],0.25,0.25,null]'.encode(),
+        f'[[{iz}],[],[null],[],[0.0],[1.5],[[1.0,0]],0.25,0.25,[0.5,0.25,10.0,5.0]]'.encode(),
+        f'[[{iz}],[],[null],[],[0.0],[1.5],[],0.25,0.25]'.encode(),
+        f'[[{iz}],[],[null],[],[0.0],[1.5],[],0.25,0.25,null,null]'.encode(),
+        # Refusals: required fields missing, null where an f64 or a vector is due, wrong types, a duplicate key, a
+        # bare variant name, an out-of-range clock, an event without its synapse or with a float or negative one.
+        doc(neurons=None), doc(spike_times=None), doc(time_ms=None), doc(time_ms="null"), doc(clock_ms="null"),
+        doc(external="null"), doc(in_flight="null"), doc(neurons='["Izhikevich"]'), doc(spike_times='["1.0"]'),
+        doc(last_spiked="[1.5]"), doc(last_spiked="[-1]"), doc(inputs="[null]"), doc(time_ms="1e999"),
+        doc(in_flight='[{"arrival_ms":1.0}]'), doc(in_flight='[{"arrival_ms":null,"synapse":0}]'),
+        doc(in_flight='[{"arrival_ms":1.0,"synapse":1.0}]'), doc(in_flight='[{"arrival_ms":1.0,"synapse":-1}]'),
+        doc(in_flight='[[1.0]]'), doc(neurons="{}"),
+        doc()[:-1] + b',"time_ms":1.0}', b"null", b"[]", b"{}", b"0",
+    ]
+    return docs
 
 
 def spk_plain_docs(fields, vals):
@@ -7012,7 +7258,7 @@ def spk_syn_docs():
 
 
 def spiking_data():
-    """src/spiking_data.cyr: the five structs' field names, SpikingNeuron's variant names, and the presets and
+    """src/spiking_data.cyr: the seven structs' field names, SpikingNeuron's variant names, and the presets and
     Defaults, from the source."""
     spk_check()
     out = ["# mastishk — spiking data: field and variant names, the neuron presets and the rules' Defaults", "#",
@@ -7028,6 +7274,10 @@ def spiking_data():
     out += cyr_names("_MSK_STDP_RULE_FIELDS", STDP_FIELDS, "Rust: spiking::StdpRule's fields")
     out += cyr_names("_MSK_BCM_RULE_FIELDS", BCM_FIELDS, "Rust: spiking::BcmRule's fields")
     out += cyr_names("_MSK_SPIKING_NEURON_NAMES", ["Izhikevich", "Lif"], "Rust: SpikingNeuron's variants")
+    net_check()
+    out += cyr_names("_MSK_SPIKING_NETWORK_FIELDS", NET_FIELDS,
+                     "Rust: spiking::SpikingNetwork's fields (Debug's list; serde skips `spiked`)")
+    out += cyr_names("_MSK_SPIKE_EVENT_FIELDS", EVENT_FIELDS, "Rust: spiking::SpikeEvent's fields")
     for p in IZ_PRESETS:
         out.append(f"# Rust: IzhikevichNeuron::{p}()'s literal")
         for k, x in zip(IZ_FIELDS, iz_preset(p)):

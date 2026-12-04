@@ -81,6 +81,7 @@ var _fz_body = 0;
 var _fz_regions = 0;
 var _fz_circuits = 0;
 var _fz_spiking = 0;
+var _fz_networks = 0;
 var _fz_net[248];
 var _fz_inputs = 0;
 
@@ -462,6 +463,42 @@ fn fuzz_spiking(v) {
         if (k == MSK_SPIKING_NEURON_LIF) { fz_spiking_f64s(&w + 56, 8); }
         if (k != MSK_SPIKING_NEURON_IZHIKEVICH && k != MSK_SPIKING_NEURON_LIF) { _fz_bad = _fz_bad + 1; }
     }
+    var nw[248];
+    if (_msk_spiking_network_from_node(msk_freelist_alloc(), v, &nw) == 1) {
+        _fz_spiking = _fz_spiking + 1;
+        _fz_networks = _fz_networks + 1;
+        fz_network(&nw);
+        msk_spiking_network_drop(&nw);
+    }
+    return 0;
+}
+
+# An accepted SpikingNetwork: every neuron a variant, every spike time's presence word 0 or 1, a finite clock, and
+# its in-flight array a heap (each parent pops no later than its children); then one 0.5 ms tick is Ok and brings
+# the per-neuron buffers into step with the neurons.
+fn fz_network(p: *MskSpikingNetwork) {
+    var k = 0;
+    while (k < p.n_neurons) {
+        var kind = load64(p.neurons + 120 * k);
+        if (kind != MSK_SPIKING_NEURON_IZHIKEVICH && kind != MSK_SPIKING_NEURON_LIF) { _fz_bad = _fz_bad + 1; }
+        k = k + 1;
+    }
+    k = 0;
+    while (k < p.n_spike_times) {
+        if (load64(p.spike_times + 16 * k) > 1) { _fz_bad = _fz_bad + 1; }
+        k = k + 1;
+    }
+    if (fz_finite(p.time_ms) == 0) { _fz_bad = _fz_bad + 1; }
+    k = 1;
+    while (k < p.n_in_flight) {
+        var parent = p.in_flight + 16 * ((k - 1) / 2);
+        if (_msk_sh_first_or_tie(parent, p.in_flight + 16 * k) != 1) { _fz_bad = _fz_bad + 1; }
+        k = k + 1;
+    }
+    var t, v = msk_spiking_network_tick(p, 0.5);
+    if (is_err_result(t) == 1) { _fz_bad = _fz_bad + 1; }
+    var n = p.n_neurons;
+    if (p.n_spike_times != n || p.n_inputs != n || p.n_external != n || p.n_spiked != n) { _fz_bad = _fz_bad + 1; }
     return 0;
 }
 
@@ -538,7 +575,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 56);
+    var seeds = alloc(8 * 58);
     var fzn: *MskSpikingNetwork = &_fz_net;
     msk_spiking_network_new(fzn);
     var fzl: MskLifNeuron;
@@ -698,6 +735,27 @@ fn main() {
     store64(seeds + 424, "{\"Lif\":[-65.0,-65.0,-50.0,-70.0,10.0,10.0,2.0,0.5]}");
     store64(seeds + 432, "{\"from\":0,\"to\":1,\"weight\":0.5,\"delay_ms\":1.0}");
     store64(seeds + 440, "[0.01,0.012,20.0,20.0]");
+    var sn1: MskSpikingNetwork;
+    msk_spiking_network_new(&sn1);
+    var snn: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&snn, &izn);
+    var sn2, sn3 = msk_spiking_network_add_neuron(&sn1, &snn);
+    msk_spiking_neuron_lif(&snn, &fzl);
+    var sn4, sn5 = msk_spiking_network_add_neuron(&sn1, &snn);
+    var sn6, sn7 = msk_spiking_network_add_synapse(&sn1, 0, 1, 100.0, 1.0);
+    var sn8, sn9 = msk_spiking_network_add_synapse(&sn1, 0, 0, 0.5, 0.5);
+    var kick: f64 = 31.0;
+    store64(sn1.neurons + 8, kick);
+    var sn10, sn11 = msk_spiking_network_tick(&sn1, 0.5);
+    var snb = str_builder_new();
+    var sn12, sn13 = msk_spiking_network_to_json(snb, &sn1);
+    str_builder_putc(snb, 0);
+    store64(seeds + 448, load64(snb));
+    var sqb = str_builder_new();
+    str_builder_add_cstr(sqb, "[[{\"Lif\":[-65.0,-65.0,-55.0,-70.0,15.0,10.0]}],[[0,0,1.0,0.5]],[null],[0],[1.5],[],");
+    str_builder_add_cstr(sqb, "[[0.5,0]],0.5,0.5,null]");
+    str_builder_putc(sqb, 0);
+    store64(seeds + 456, load64(sqb));
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -709,7 +767,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(56)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(58)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -752,8 +810,10 @@ fn main() {
     fmt_int(_fz_regions);
     print(", as a circuit type (reads, of 3 readers): ", 43);
     fmt_int(_fz_circuits);
-    print(", as a spiking type (reads, of 6 readers): ", 43);
+    print(", as a spiking type (reads, of 7 readers): ", 43);
     fmt_int(_fz_spiking);
+    print(", of them SpikingNetworks read and ticked: ", 43);
+    fmt_int(_fz_networks);
     print(", SpikingNetwork inputs accepted (set_inputs and set_input): ", 61);
     fmt_int(_fz_inputs);
     println(")");

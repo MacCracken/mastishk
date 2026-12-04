@@ -912,3 +912,44 @@ every row).
   (spiking stays scheduled until part 2 adds the network's serde and Debug), the ledger 237 of 325 with every due
   test ported. The run before it failed only the PE probe P8: wine wrote no output at a load of ~6. Rerun alone it
   was identical to the reference (22,241 doubles, 12,444 f32 texts, 0 differences), and the whole run then passed.
+
+### 4.22 spiking, part 3: the network's serde and Debug (M5b part 2, 2026-12-03; M5 done)
+
+- **Rows:** 86 more, all ok (spiking now 5,210: C 3,176, B 1,736, A 156, T 142).
+  - **`to_json` and `debug`** (class A, 9 each): the empty network; Rust's in-flight test network; an external
+    current; a spread of delays with several spikes in flight; the driven 20-neuron network after 200 ticks; a pushed
+    neuron with a negative raw synapse index (written as its u64); NaN weights, +inf delays and a NaN clock (serde_json
+    writes `null`); −0 values and an odd STDP rule.
+  - **Reloads** (class T, 9 runs): the network written and read back mid-run, then run on. Rust's three serde tests
+    are among them. For each that reads back, the model asserts that the run ends exactly as the same run without the
+    reload, so the JSON carries the whole state (`spiked` aside, which the next tick rebuilds). Two are refused: an
+    +inf arrival and a NaN clock are written as `null`, which no f64 reads, and the network is kept.
+  - **Documents read, then ticked once** (class T, 59): three the port wrote and 56 hand-made.
+    - The clock: mirror equal (`2e7 + 0.25` against `2e7` reads the f64 clock); edited (`1234.5` against `0.0`, a
+      reset, reads the mirror; `2e7 + 1.5` rounds to another f32); absent (`-0.0` and `1e-50` give +0.0, as 1.3.0's
+      default 0.0 clock does); and the f32 overflow midpoint, whose f32 is +inf.
+    - The defaults (no `external`, no `in_flight`, no `clock_ms`, `stdp` absent or `null`), the 10-entry sequence
+      form and its 9- and 11-entry refusals, events in sequence form, and a heap rebuilt from an unordered array.
+    - Mismatched lengths and out-of-range indices, which the tick brings into step and skips. Unknown keys,
+      `spiked` among them. Integers as f64s. 28 refusals.
+- **The clock rule is pinned.** A build whose reader takes `clock_ms` whenever it is present, D13's first wording,
+  fails 5 rows: the reset, the other-f32 mirror, both absent cases and the overflow midpoint.
+- **Tests:** spiking.rs's three serde tests, so 32 of 32 are ported (the ledger 240 of 325). Added: the clock through
+  serde, a byte-identical rewrite, Debug's tail, and refused allocations (the reader refused at each of its seven
+  buffers in turn, -1 each time, then read).
+- **P5, the network half** (`scripts/probes/p5_soak.cyr`, ELF in the gates): Rust's active bench network warmed up for
+  10⁴ ticks on the freelist, then 10⁶ ticks on a test allocator that refuses everything. Every tick Ok, 0 allocations
+  attempted, 0 bytes of global-heap growth, all eight capacities unchanged. 1,100,678 spikes, at most 120 in flight
+  against a heap capacity of 600 events; 9.1 µs a tick. ~18 s on this machine. BrainState's half comes at M6.
+- **Fuzz:** the network reader on every input: 389 of 50,000 read, each with valid kinds, presence words, a finite
+  clock and a valid heap, and each ticked Ok with its buffers brought into step.
+- **Surface parity:** spiking 53 of 53. `SpikingNeuron` and its variants are MAPPED to the tagged struct, the kind
+  enum's members and the constructors (ADR 002 row 10).
+- **Benches** (no Rust twins; medians of three at a load of 2.5–2.7, the `hpa_tick` control at 331–337 ns): Rust's
+  active 100-neuron network, settled, written as JSON in 1.967 ms (1.942–1.977) and read back in 1.487 ms
+  (1.462–1.494). The document holds ~1,600 doubles, ~1.2 µs each on average for the write (most are short, as `-65.0`). The tick
+  twins measured 5,337 and 8,915 ns, within noise of part 1's 5,402 and 8,993.
+- **Gates:** `scripts/gates.sh` exits 0 in 368 s on its first run: 91,015 rows ok and 16 accepted on ELF, `--bounds`,
+  PE and aarch64, one parity summary across them, warning-free; function coverage 99% (441 of 443); P5 on ELF with 0
+  allocations attempted; surface parity 0 missing (spiking 53 of 53), the ledger 240 of 325 with every due test
+  ported.

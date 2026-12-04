@@ -1,0 +1,141 @@
+# Probe 5 (port plan §5 step 9, D8), the network half (M5b part 2; BrainState's half comes with it at M6): a 10^6-tick
+# soak of Rust's active bench network (benches/benchmarks.rs: 100 neurons, 300 synapses, STDP on, every neuron
+# driven), at 0.5 ms a tick. After a 10^4-tick warm-up on the freelist, the network's owner becomes a test allocator
+# that refuses every allocation and counts each attempt, and the soak runs on it. run.sh requires every tick Ok, no
+# allocation attempted, the global heap's use unchanged and every buffer's capacity unchanged: no heap growth after
+# warm-up. The spike count, the in-flight high-water mark and the tick's cost are printed, not gated.
+#
+#   cyrius build scripts/probes/p5_soak.cyr build/probes/p5_soak && ./build/probes/p5_soak
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/spiking_data.cyr"
+include "src/spike_heap.cyr"
+include "src/spiking.cyr"
+include "lib/bench.cyr"
+
+# Rust's active bench network: every fifth neuron fast-spiking (driven at 5), the other even ones regular-spiking (6),
+# the odd ones LIF (1.1); synapses to +1, +13 and +37 (mod 100), weight -2 from every fifth neuron and 3 from the
+# rest, 1 ms delay; the default STDP rule.
+fn p5_net(p: *MskSpikingNetwork) {
+    msk_spiking_network_new(p);
+    var rs: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&rs);
+    var fs: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_fast_spiking(&fs);
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var nn: MskSpikingNeuron;
+    var drive[800];
+    var k = 0;
+    while (k < 100) {
+        var c: f64 = 1.1;
+        if (k % 5 == 0) {
+            msk_spiking_neuron_izhikevich(&nn, &fs);
+            c = 5.0;
+        } elif (k % 2 == 0) {
+            msk_spiking_neuron_izhikevich(&nn, &rs);
+            c = 6.0;
+        } else {
+            msk_spiking_neuron_lif(&nn, &lf);
+        }
+        store64(&drive + 8 * k, c);
+        var t, v = msk_spiking_network_add_neuron(p, &nn);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 100) {
+        var w: f64 = 3.0;
+        if (k % 5 == 0) { w = -2.0; }
+        var t1, v1 = msk_spiking_network_add_synapse(p, k, (k + 1) % 100, w, 1.0);
+        var t2, v2 = msk_spiking_network_add_synapse(p, k, (k + 13) % 100, w, 1.0);
+        var t3, v3 = msk_spiking_network_add_synapse(p, k, (k + 37) % 100, w, 1.0);
+        k = k + 1;
+    }
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(p, &rule);
+    var t4, v4 = msk_spiking_network_set_inputs(p, &drive, 100);
+    return 0;
+}
+
+# Prints `<label><n>` and a newline.
+fn p5_say(label, n): i64 {
+    print(label, strlen(label));
+    println_int(n);
+    return 0;
+}
+
+# The warm-up, the soak on the refusing allocator, and the verdict: 0 with "p5: zero growth after warm-up", or 1.
+fn main(): i64 {
+    alloc_init();
+    var net: MskSpikingNetwork;
+    p5_net(&net);
+    var bad = 0;
+    var k = 0;
+    while (k < 10000) {
+        var t, v = msk_spiking_network_tick(&net, 0.5);
+        if (is_err_result(t) == 1) { bad = bad + 1; }
+        k = k + 1;
+    }
+    var caps[64];
+    k = 0;
+    while (k < 8) {
+        store64(&caps + 8 * k, load64(&net + 24 * k + 16));
+        k = k + 1;
+    }
+    var keep = net.owner;
+    var refuse = test_allocator();
+    test_allocator_fail_after(refuse, 0);
+    net.owner = refuse;
+    var b = bench_new("p5: active network tick on the refusing allocator");
+    var used0 = alloc_used();
+    var spikes = 0;
+    var peak = 0;
+    bench_batch_start(b);
+    k = 0;
+    while (k < 1000000) {
+        var t2, v2 = msk_spiking_network_tick(&net, 0.5);
+        if (is_err_result(t2) == 1) { bad = bad + 1; }
+        spikes = spikes + net.n_last_spiked;
+        if (net.n_in_flight > peak) { peak = net.n_in_flight; }
+        k = k + 1;
+    }
+    bench_batch_stop(b, 1000000);
+    var used1 = alloc_used();
+    var attempts = test_allocator_alloc_count(refuse);
+    var grown = 0;
+    k = 0;
+    while (k < 8) {
+        if (load64(&net + 24 * k + 16) != load64(&caps + 8 * k)) { grown = grown + 1; }
+        k = k + 1;
+    }
+    p5_say("p5: ticks after warm-up 1000000, refused or failed: ", bad);
+    p5_say("p5: allocations attempted: ", attempts);
+    p5_say("p5: global heap growth (bytes): ", used1 - used0);
+    p5_say("p5: buffers whose capacity changed: ", grown);
+    p5_say("p5: spikes: ", spikes);
+    p5_say("p5: spikes in flight, high-water mark: ", peak);
+    p5_say("p5: heap capacity (events): ", net.cap_in_flight);
+    bench_report(b);
+    net.owner = keep;
+    msk_spiking_network_drop(&net);
+    if (bad == 0 && attempts == 0 && used1 == used0 && grown == 0) {
+        println("p5: zero growth after warm-up");
+        return 0;
+    }
+    println("p5: FAILED");
+    return 1;
+}
+
+var p5_rc = main();
+sys_exit_group(p5_rc);

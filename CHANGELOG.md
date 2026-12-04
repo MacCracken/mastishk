@@ -89,6 +89,50 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **spiking, the network's serde and Debug** (M5b part 2, completing M5) — in `src/spiking.cyr`:
+  - **`msk_spiking_network_to_json(_a)`** writes serde_json's text of 1.3.0's SpikingNetwork: its keys in its order,
+    `spiked` skipped, D1's f64 text, and the spike heap as its backing array, which is 1.3.0's (D9). The one f64
+    clock (D13) is written as both `clock_ms` and `time_ms`, so a 1.x reader resumes at the full clock.
+  - **`msk_spiking_network_from_json(_a)`** reads by serde's derive rules:
+    - the vectors up to `inputs`, and `time_ms`, are required; `external`, `in_flight` and `clock_ms` default; `stdp`
+      is none when absent or `null`; unknown keys, `spiked` among them, are ignored; an array is the 10-entry
+      sequence form;
+    - the vectors keep their lengths (the tick brings them into step);
+    - the in-flight spikes are pushed one by one, as serde's BinaryHeap reader does, so any order reads as a heap;
+    - **the clock is 1.3.0's own resync rule**, applied at read: `clock_ms` (default 0.0) when its f32 rounding equals
+      `time_ms`'s, else `time_ms`. A document the port wrote reads back exactly, a 1.x save resumes at its f64 clock,
+      and a save whose f32 mirror was edited (a reset) resumes at the mirror, as 1.3.0's next tick would. This refines
+      D13's "`clock_ms` wins when present", which would lose such a reset (ADR 002 row 5).
+  - **`msk_spiking_network_debug`** writes Rust's derived `{:?}` / `{:#?}`: every field, `spiked` included, the
+    heap's SpikeEvents, and the clock under both names.
+- **The network's serde rows** — 86 more spiking rows, all ok (spiking now 5,210):
+  - `to_json` and `debug` of nine networks (class A): empty, in flight, NaN, ±inf, −0 and the 20-neuron driven one;
+  - nine runs that write the network out and read it back mid-run (class T): Rust's three serde tests, and reloads
+    the model asserts change nothing against the same run without them, plus the refusals of an +inf arrival and a
+    NaN clock (serde_json writes `null`);
+  - 59 documents read and ticked once (class T): the port's own; 1.x ones with the f32 mirror equal, edited and
+    absent (`-0.0` and `1e-50` give +0.0, as 1.3.0's default clock does), and at the f32 overflow edge; the
+    defaults; both forms; a heap rebuilt from an unordered array; mismatched lengths; unknown keys; 28 refusals.
+
+  Swapping the reader's clock rule for "`clock_ms` wins when present" fails 5 of them.
+- **`tests/spiking.tcyr`** (142 assertions, 28 new) — spiking.rs's three serde tests (`in_flight_spikes_survive_serde`,
+  `external_inputs_survive_serde`, `serde_roundtrip`), so all 32 of its tests are ported. Added: the clock through
+  serde (a byte-identical rewrite, the mirror kept or reset, Debug's tail), and refused allocations (the writers, and
+  the reader refused at each of its seven buffers in turn).
+- **Probe P5, the network half** (`scripts/probes/p5_soak.cyr`, in the gates) — Rust's active bench network soaked
+  for 10⁶ ticks after a 10⁴-tick warm-up, on an allocator that refuses everything: every tick Ok, 0 allocations
+  attempted, 0 bytes of global-heap growth, every capacity unchanged (D8). 1,100,678 spikes, 120 in flight at most,
+  9.1 µs a tick. M6 adds BrainState's half.
+- **Fuzz:** the network reader joins the spiking readers. Each accepted network holds variants, presence words 0 or 1,
+  a finite clock and a valid heap, and then ticks Ok with its buffers in step: 389 of 50,000 inputs read and ticked.
+- **Surface parity:** spiking is ported, 53 of 53 items. The tagged `SpikingNeuron` and its two variants are MAPPED
+  to `MskSpikingNeuron`, `MskSpikingNeuronKind` and the constructors. The check now tells a mapped function from an
+  enum member.
+- **Benchmarks** (no Rust twins), medians of three (the `hpa_tick` control at 331–337 ns): Rust's active
+  100-neuron network written as JSON 1.967 ms and read back 1.487 ms (the tree, seven buffers, the heap rebuilt by
+  pushes). The tick twins are unchanged (5,337 and 8,915 ns this run, within noise of part 1's figures).
+- **Tooling:** gen.py models the network's writer, reader and Debug, and the harness gains the `json`, `debug` and
+  `reload` ops and the `from_json` rows. The name lists of SpikingNetwork and SpikeEvent are generated.
 - **spiking, the network** (M5b part 1) — `src/spike_heap.cyr` and the network in `src/spiking.cyr`:
   - **The spike heap** (D9): std's `BinaryHeap` push and pop (`sift_up`, `sift_down_to_bottom`) transcribed on
     SpikeEvent's order, the earliest arrival (`total_cmp`) then the lower synapse, on an owned buffer that grows by

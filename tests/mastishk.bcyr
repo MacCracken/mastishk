@@ -22,7 +22,8 @@
 # twins): a DMN meditation step and an EEG tick_toward. Part 4: Rust's `circuit_tick_4pop_5syn` and
 # `circuit_tick_32pop_64syn_inplace` twins. M5a (no Rust twins: Rust benches spiking only as the M5b network): an
 # Izhikevich tick at 0.5 ms (one Euler step) and at 16 ms (32 sub-steps), and a LIF tick at 0.5 ms. M5b part 1: Rust's
-# `spiking_network_100n_300syn_tick_0_5ms` and `spiking_network_100n_active_tick_0_5ms` twins.
+# `spiking_network_100n_300syn_tick_0_5ms` and `spiking_network_100n_active_tick_0_5ms` twins. M5b part 2 (no Rust
+# twins): the active network written as JSON and read back.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -950,6 +951,33 @@ fn main(): i64 {
         i = i + 1;
     }
     bench_batch_stop(b, m);
+    bench_report(b);
+
+    # The same network (no Rust twin): written as serde_json's text, then read back (the tree on an arena reset each
+    # time, the buffers on the freelist, dropped each time). 200 runs: one document holds ~1,600 doubles.
+    var nsb = str_builder_new();
+    b = bench_new("json: the active 100-neuron network written");
+    bench_batch_start(b);
+    i = 0;
+    while (i < 200) {
+        store64(nsb + 8, 0);
+        var tnw, vnw = msk_spiking_network_to_json(nsb, &skact);
+        i = i + 1;
+    }
+    bench_batch_stop(b, 200);
+    bench_report(b);
+    var nar = arena_allocator_growable(65536);
+    var nback: MskSpikingNetwork;
+    b = bench_new("json: the active 100-neuron network read (parse, 7 buffers, the heap rebuilt)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < 200) {
+        reset_via(nar);
+        var tnr, vnr = msk_spiking_network_from_json_a(nar, load64(nsb), load64(nsb + 8), &nback);
+        msk_spiking_network_drop(&nback);
+        i = i + 1;
+    }
+    bench_batch_stop(b, 200);
     bench_report(b);
     msk_spiking_network_drop(&skact);
     return 0;

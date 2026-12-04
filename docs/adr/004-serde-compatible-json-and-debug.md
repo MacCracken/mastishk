@@ -32,7 +32,8 @@ defects. The stdlib has no shortest-digit printer and no `Debug` derive.
    `src/fmtf.cyr`, vendored from rasayan 2.0.1 (impetus's digit core). The spike heap is written as its backing array
    in index order. That array is the same as 1.x's because the heap transcribes std's algorithm (D9).
 3. **1.x documents load.** Their f32 decimal text is read as the nearest f64 of that text (ADR 002 row 11). A 1.x
-   document's `clock_ms` wins over `time_ms` (ADR 002 row 5).
+   document's `clock_ms` wins over `time_ms` (ADR 002 row 5; as built at M5b part 2, 1.3.0's own resync: `clock_ms`
+   when its f32 rounding equals `time_ms`'s, else `time_ms`).
 4. **`Debug` is carried** (D11) as `msk_<type>_debug(sb, alternate)` (as built: `(a, sb, alt, depth, p)`, M1 part
    3b), on `fmtf.cyr`'s digit core, in each module's
    milestone beside its codecs.
@@ -115,6 +116,28 @@ out)`, with the variant's value in the word at `out`.
 A struct whose field-name list would pass lint's 120 columns as a literal gets its list from the generated data file
 too (`_MSK_RECEPTOR_OCCUPANCIES_FIELDS`, 19 names), as a table of the literal's bytes, which the name-list helpers read
 at its address. Cyrius has no literal concatenation and no string in an array initializer.
+
+## As built (M5b part 2, 2026-12-03)
+
+SpikingNetwork's codec (`src/spiking.cyr`) is the first with a skipped field, an `Option` of a struct, a defaulted
+field read but folded away, and a `BinaryHeap`:
+
+- **The skipped `spiked`** is absent from the JSON and from the sequence form, which therefore has 10 entries. A
+  `spiked` key in a document is an unknown key, ignored. Debug prints it (serde's skip does not touch Debug).
+- **`stdp: Option<StdpRule>`** has no `#[serde(default)]`. By name, serde's derive reads an absent Option as None
+  (its missing-field path visits `none`). In the sequence form a missing element is `invalid_length`, so the array
+  must hold all 10 entries. `null` is None in both forms.
+- **The in-flight heap** is written as its backing array in index order, and read by pushing each event in document
+  order, serde's `BinaryHeap` reader. An array the port or 1.3.0 wrote reads back as the same array; any other order
+  is rebuilt into a heap.
+- **`clock_ms`** is read (default 0.0) and folded into the one f64 clock by 1.3.0's resync rule; the writer writes
+  the clock under both names (ADR 002 row 5).
+- **Integers** (`last_spiked`, a synapse index, an event's synapse) read from 0 to 2⁶³ − 1, bayan's range, as the
+  circuit's indices do; a raw synapse pushed with a negative index writes as its u64 and does not read back (the
+  mapped divergence above), so no row reloads one.
+
+Its rows are model-checked as before: 9 `to_json` and 9 `debug` texts (class A), 9 runs with mid-run reloads and 59
+documents read and ticked (class T).
 
 ## Consequences
 

@@ -3618,9 +3618,44 @@ fn _par_net_ticks(p: *MskSpikingNetwork, dt: f64, steps, drive, dk, dv: f64): i6
     return 1;
 }
 
-# A network built and run from the row's op stream (gen.py's net_run): each op's result, then the full state. 1, or
-# -1 for a malformed row.
-fn _par_net_run(n): i64 {
+# Writes network `p` as JSON (alt -1) or Debug (alt 0, 1) into the shared text builder: 1, or -1 when the writer
+# refused.
+fn _par_net_text(p: *MskSpikingNetwork, alt): i64 {
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    store64(sb + 8, 0);
+    var t = 0;
+    var v = 0;
+    if (alt < 0) {
+        t, v = msk_spiking_network_to_json(sb, p);
+    } else {
+        t, v = msk_spiking_network_debug(default_alloc(), sb, alt, p);
+    }
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    return 1;
+}
+
+# Writes network `p` as JSON and reads it back into its place (gen.py's "reload" op): 0, or the refusal with the
+# network kept. 1, or -1 when the writer refused.
+fn _par_net_reload(p: *MskSpikingNetwork): i64 {
+    if (_par_net_text(p, 0 - 1) != 1) { return 0 - 1; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var fresh: MskSpikingNetwork;
+    var t, v = msk_spiking_network_from_json_a(_par_jarena, load64(_par_jsb), load64(_par_jsb + 8), &fresh);
+    if (is_err_result(t) == 1) {
+        _par_got_err(v);
+        return 1;
+    }
+    msk_spiking_network_drop(p);
+    _msk_copy(p, &fresh, _MSK_NET_SIZE);
+    _par_got_i(0);
+    return 1;
+}
+
+# A network built and run from the row's op stream (gen.py's net_run): each op's result, then the full state when
+# `state` is 1. 1, or -1 for a malformed row.
+fn _par_net_run(n, state): i64 {
     var net: MskSpikingNetwork;
     msk_spiking_network_new(&net);
     var p = &net;
@@ -3737,20 +3772,66 @@ fn _par_net_run(n): i64 {
                 _par_got_i(load64(lp + 8 * q));
                 q = q + 1;
             }
+        } elif (op == 19) {
+            r = _par_net_text(p, 0 - 1);
+            _par_got_text(load64(_par_jsb), load64(_par_jsb + 8));
+        } elif (op == 20) {
+            r = _par_net_text(p, 0);
+            _par_got_text(load64(_par_jsb), load64(_par_jsb + 8));
+            if (r == 1) {
+                r = _par_net_text(p, 1);
+                _par_got_text(load64(_par_jsb), load64(_par_jsb + 8));
+            }
+        } elif (op == 21) {
+            r = _par_net_reload(p);
         } else {
             r = 0 - 1;
         }
     }
-    if (r == 1) { _par_net_got(p); }
+    if (r == 1 && state == 1) { _par_net_got(p); }
     msk_spiking_network_drop(p);
     if (r == 2) { return 1; }
     return r;
 }
 
-# The network rows: the refusals' reason texts, and the networks built and run. 0 for another row.
+# The document in the row's input read as a network (gen.py's net_serde_rows): its full state, then one tick of 0.5
+# ms (the spike count and indices, and the state again), or the refusal. 1, or -1 for a malformed row.
+fn _par_net_read(): i64 {
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var lw[8];
+    var dp = _par_in_bytes(0, &lw);
+    if (dp == 0) { return 0 - 1; }
+    var net: MskSpikingNetwork;
+    var t, v = msk_spiking_network_from_json_a(_par_jarena, dp, load64(&lw), &net);
+    if (is_err_result(t) == 1) {
+        _par_got_err(v);
+        return 1;
+    }
+    _par_net_got(&net);
+    var t2, v2 = msk_spiking_network_tick(&net, 0.5);
+    if (is_err_result(t2) == 1) {
+        _par_got_err(v2);
+    } else {
+        _par_got_i(net.n_last_spiked);
+        var k = 0;
+        while (k < net.n_last_spiked) {
+            _par_got_i(load64(net.last_spiked + 8 * k));
+            k = k + 1;
+        }
+        _par_net_got(&net);
+    }
+    msk_spiking_network_drop(&net);
+    return 1;
+}
+
+# The network rows: the refusals' reason texts, the networks built and run, written and read. 0 for another row.
 fn _par_spiking_net(fp, fl): i64 {
     var n = _par_in_n;
-    if (_par_eq(fp, fl, "spiking::SpikingNetwork::run") == 1) { return _par_net_run(n); }
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::run") == 1) { return _par_net_run(n, 1); }
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::to_json") == 1) { return _par_net_run(n, 0); }
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::debug") == 1) { return _par_net_run(n, 0); }
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::from_json") == 1 && n == 1) { return _par_net_read(); }
     var hd[24];
     var b[256];
     var sb = _msk_sb_on(&hd, &b, 256);

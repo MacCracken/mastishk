@@ -13,6 +13,9 @@
 # - p3 (the spike heap) must give its reference's trace (scripts/probes/p3_spike_heap.py) on four traces and a
 #   10^6-operation one on ELF, and one trace on aarch64 and PE.
 # - p2 (BrainState's shape) checks its own claims and exits 1 if one fails (ELF and aarch64).
+# - p5 (the soak, D8) runs Rust's active bench network for 10^6 ticks on an allocator that refuses everything, after a
+#   10^4-tick warm-up: every tick Ok, no allocation attempted, the global heap and every capacity unchanged (ELF; the
+#   ~10 s run is the tick's own cost, and the property is the allocation policy, not the target). M6 adds BrainState.
 # - p8 (JSON) must find fmtf's serde_json and Display forms identical to scripts/probes/p8_json.py's on every double, and
 #   bayan's reads of every 1.x f32 text exact, as a number and through a document's value tree (ELF, aarch64, PE).
 # - p9 (rasayan 2.0.1, `cyrius deps --features biochemistry`) must build warning-free beside mastishk's modules and give
@@ -48,8 +51,8 @@ python3 -I -B scripts/probes/p9_names.py || FAILED+=("p9: a name of rasayan's bu
 echo "references: p1 $(wc -l < "$OUT/p1.ref") lines, p4 $(wc -l < "$OUT/p4.ref") lines"
 
 # Every probe builds; only p10 warns, and exactly as often as it has diagnosed traps.
-for p in p0_math p1_substeps p2_layout p3_spike_heap p4_solve p7_log_cost p8_json p9_rasayan p10_f64_hygiene \
-    p11_cost; do
+for p in p0_math p1_substeps p2_layout p3_spike_heap p4_solve p5_soak p7_log_cost p8_json p9_rasayan \
+    p10_f64_hygiene p11_cost; do
     if ! cyrius build "scripts/probes/$p.cyr" "$OUT/$p" > "$OUT/$p.build" 2>&1; then
         FAILED+=("build $p")
         grep -vE '^note' "$OUT/$p.build" | head -5
@@ -123,6 +126,17 @@ for t in elf aarch64; do
         FAILED+=("probe p2 on $t")
     fi
 done
+
+# p5: the soak, on ELF.
+"./$OUT/p5_soak" > "$OUT/p5-elf.out" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q '^p5: zero growth after warm-up' "$OUT/p5-elf.out"; then
+    echo "probe p5-elf: 10^6 ticks, $(grep -E '^p5: (allocations|global|buffers)' "$OUT/p5-elf.out" | sed 's/^p5: //' \
+        | paste -sd ';' | sed 's/;/; /g'); zero growth"
+else
+    grep '^p5:' "$OUT/p5-elf.out" | sed "s/^/  [elf] /"
+    FAILED+=("probe p5 on elf")
+fi
 
 # p8: its own checks, on three targets (it reads build/probes/p8/).
 for t in elf aarch64 pe; do

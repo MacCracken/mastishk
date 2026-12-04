@@ -39,6 +39,19 @@ var _MSK_SPIKING_NEURON_NAMES: i64[2] = {
     0x6976656B69687A49, 0x66694C006863
 };
 
+# Rust: spiking::SpikingNetwork's fields (Debug's list; serde skips `spiked`): 11 names, NUL-separated
+# (`neurons\0synapses\0…`), packed 8 bytes a word.
+var _MSK_SPIKING_NETWORK_FIELDS: i64[12] = {
+    0x736E6F7275656E, 0x73657370616E7973, 0x745F656B69707300, 0x73616C0073656D69, 0x64656B6970735F74,
+    0x737475706E6900, 0x6C616E7265747865, 0x67696C665F6E6900, 0x656B697073007468, 0x5F6B636F6C630064,
+    0x5F656D697400736D, 0x7064747300736D
+};
+
+# Rust: spiking::SpikeEvent's fields: 2 names, NUL-separated (`arrival_ms\0synapse\0`), packed 8 bytes a word.
+var _MSK_SPIKE_EVENT_FIELDS: i64[3] = {
+    0x5F6C617669727261, 0x70616E797300736D, 0x6573
+};
+
 # Rust: IzhikevichNeuron::regular_spiking()'s literal
 const MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_V = -65.0;
 const MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_U = -14.0;

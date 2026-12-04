@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 237 ported; 3 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 240 ported; 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -28,9 +28,9 @@
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
-| `src/spiking.rs` | 32 | 29 | 0 | 3 (M5) |
+| `src/spiking.rs` | 32 | 32 | 0 | — |
 | `tests/integration.rs` | 36 | 17 | 0 | 18 (M6), 1 (M7) |
-| **Total** | **325** | **237** | **0** | |
+| **Total** | **325** | **240** | **0** | |
 
 ## Where each is ported
 
@@ -233,6 +233,8 @@
 | `src/spiking.rs` `test_external_input_adds_to_synaptic_input` | `tests/spiking.tcyr` `external_input_adds_to_synaptic_input` |
 | `src/spiking.rs` `test_external_input_drives_tonic_firing` | `tests/spiking.tcyr` `external_input_drives_tonic_firing` |
 | `src/spiking.rs` `test_external_input_matches_standalone_neuron` | `tests/spiking.tcyr` `external_input_matches_standalone_neuron` |
+| `src/spiking.rs` `test_external_inputs_survive_serde` | `tests/spiking.tcyr` `external_inputs_survive_serde` |
+| `src/spiking.rs` `test_in_flight_spikes_survive_serde` | `tests/spiking.tcyr` `in_flight_spikes_survive_serde` |
 | `src/spiking.rs` `test_input_on_directly_pushed_neuron` | `tests/spiking.tcyr` `input_on_directly_pushed_neuron` |
 | `src/spiking.rs` `test_input_validation` | `tests/spiking.tcyr` `input_validation` |
 | `src/spiking.rs` `test_izhikevich_huge_dt_terminates` | `tests/spiking.tcyr` `izhikevich_huge_dt_terminates` |
@@ -250,6 +252,7 @@
 | `src/spiking.rs` `test_network_negative_dt_rejected` | `tests/spiking.tcyr` `network_negative_dt_rejected` |
 | `src/spiking.rs` `test_network_tolerates_directly_pushed_neurons_and_bad_synapses` | `tests/spiking.tcyr` `network_tolerates_directly_pushed_neurons_and_bad_synapses` |
 | `src/spiking.rs` `test_overlapping_spikes_all_delivered` | `tests/spiking.tcyr` `overlapping_spikes_all_delivered` |
+| `src/spiking.rs` `test_serde_roundtrip` | `tests/spiking.tcyr` `serde_roundtrip` |
 | `src/spiking.rs` `test_spiking_network_propagates` | `tests/spiking.tcyr` `spiking_network_propagates` |
 | `src/spiking.rs` `test_spiking_neuron_enum` | `tests/spiking.tcyr` `spiking_neuron_enum` |
 | `src/spiking.rs` `test_stdp_never_flips_sign` | `tests/spiking.tcyr` `stdp_never_flips_sign` |

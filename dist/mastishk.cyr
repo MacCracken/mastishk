@@ -14505,6 +14505,19 @@ var _MSK_SPIKING_NEURON_NAMES: i64[2] = {
     0x6976656B69687A49, 0x66694C006863
 };
 
+# Rust: spiking::SpikingNetwork's fields (Debug's list; serde skips `spiked`): 11 names, NUL-separated
+# (`neurons\0synapses\0…`), packed 8 bytes a word.
+var _MSK_SPIKING_NETWORK_FIELDS: i64[12] = {
+    0x736E6F7275656E, 0x73657370616E7973, 0x745F656B69707300, 0x73616C0073656D69, 0x64656B6970735F74,
+    0x737475706E6900, 0x6C616E7265747865, 0x67696C665F6E6900, 0x656B697073007468, 0x5F6B636F6C630064,
+    0x5F656D697400736D, 0x7064747300736D
+};
+
+# Rust: spiking::SpikeEvent's fields: 2 names, NUL-separated (`arrival_ms\0synapse\0`), packed 8 bytes a word.
+var _MSK_SPIKE_EVENT_FIELDS: i64[3] = {
+    0x5F6C617669727261, 0x70616E797300736D, 0x6573
+};
+
 # Rust: IzhikevichNeuron::regular_spiking()'s literal
 const MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_V = -65.0;
 const MSK_IZHIKEVICH_NEURON_REGULAR_SPIKING_U = -14.0;
@@ -15088,7 +15101,8 @@ struct MskSpikingNetwork {
     owner: i64;
 }
 
-# Byte offsets of the network's eight buffers (pointer, length, capacity), for src/owned.cyr's helpers, and its size.
+# Byte offsets of the network's eight buffers (pointer, length, capacity), for src/owned.cyr's helpers, of its clock
+# and STDP rule, and its size.
 const _MSK_NET_NEURONS = 0;
 const _MSK_NET_SYNAPSES = 24;
 const _MSK_NET_SPIKE_TIMES = 48;
@@ -15097,6 +15111,7 @@ const _MSK_NET_INPUTS = 96;
 const _MSK_NET_EXTERNAL = 120;
 const _MSK_NET_IN_FLIGHT = 144;
 const _MSK_NET_SPIKED = 168;
+const _MSK_NET_TIME = 192;
 const _MSK_NET_STDP = 208;
 const _MSK_NET_SIZE = 248;
 
@@ -15940,6 +15955,251 @@ fn msk_bcm_rule_from_json(buf, n, out: *MskBcmRule): Result {
     return msk_bcm_rule_from_json_a(default_alloc(), buf, n, out);
 }
 
+# The network's field `k` in 1.3.0's declaration order (_MSK_SPIKING_NETWORK_FIELDS: Debug's 11; serde skips
+# `spiked`, index 7).
+#must_use
+fn _msk_spiking_network_field(k): cstring {
+    return _msk_name_at(&_MSK_SPIKING_NETWORK_FIELDS, 11, k);
+}
+
+# Appends the `n` elements of one of the network's buffers at `base` as a JSON array: `kind` 0 neurons (externally
+# tagged), 1 synapses, 2 spike times (`null` for none), 3 indices (usize), 4 in-flight events (`{"arrival_ms":…,
+# "synapse":…}`). 0, or -1.
+fn _msk_spiking_network_jw_list(a, sb, kind, base, n): i64 {
+    var ev = &_MSK_SPIKE_EVENT_FIELDS;
+    var e = _msk_jw_byte(a, sb, 91);
+    var k = 0;
+    while (k < n) {
+        if (k > 0) { e = e | _msk_jw_byte(a, sb, 44); }
+        if (kind == 0) { e = e | _msk_spiking_neuron_write(a, sb, base + 120 * k); }
+        if (kind == 1) { e = e | _msk_spiking_synapse_write(a, sb, base + 32 * k); }
+        if (kind == 2) {
+            var x: f64 = load64(base + 16 * k + 8);
+            e = e | _msk_jw_opt_f64(a, sb, load64(base + 16 * k), x);
+        }
+        if (kind == 3) { e = e | _msk_jw_u64(a, sb, load64(base + 8 * k)); }
+        if (kind == 4) {
+            var arrival: f64 = load64(base + 16 * k);
+            e = e | _msk_jw_byte(a, sb, 123);
+            e = e | _msk_jw_key(a, sb, ev, 1);
+            e = e | _msk_jw_f64(a, sb, arrival);
+            e = e | _msk_jw_key(a, sb, ev + strlen(ev) + 1, 0);
+            e = e | _msk_jw_u64(a, sb, load64(base + 16 * k + 8));
+            e = e | _msk_jw_byte(a, sb, 125);
+        }
+        k = k + 1;
+    }
+    return e | _msk_jw_byte(a, sb, 93);
+}
+
+# Appends network `p` as serde_json writes 1.3.0's SpikingNetwork, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). The fields are 1.3.0's in its order, `spiked` skipped (#[serde(skip)]); the in-flight
+# heap is its backing array in index order, which is 1.3.0's (D9). The one f64 clock (D13) is written as both
+# `clock_ms` and `time_ms`, so a 1.x reader resumes at the full clock (its f32 mirror then equals the clock's f32
+# rounding) and msk_spiking_network_from_json reads it back exactly (ADR 002 row 5).
+#must_use
+fn msk_spiking_network_to_json_a(a, sb, p: *MskSpikingNetwork): Result {
+    var w = p;
+    var e = _msk_jw_byte(a, sb, 123);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(0), 1);
+    e = e | _msk_spiking_network_jw_list(a, sb, 0, p.neurons, p.n_neurons);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(1), 0);
+    e = e | _msk_spiking_network_jw_list(a, sb, 1, p.synapses, p.n_synapses);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(2), 0);
+    e = e | _msk_spiking_network_jw_list(a, sb, 2, p.spike_times, p.n_spike_times);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(3), 0);
+    e = e | _msk_spiking_network_jw_list(a, sb, 3, p.last_spiked, p.n_last_spiked);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(4), 0);
+    e = e | _msk_jw_f64_array(a, sb, p.inputs, p.n_inputs);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(5), 0);
+    e = e | _msk_jw_f64_array(a, sb, p.external, p.n_external);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(6), 0);
+    e = e | _msk_spiking_network_jw_list(a, sb, 4, p.in_flight, p.n_in_flight);
+    var t: f64 = p.time_ms;
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(8), 0);
+    e = e | _msk_jw_f64(a, sb, t);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(9), 0);
+    e = e | _msk_jw_f64(a, sb, t);
+    e = e | _msk_jw_key(a, sb, _msk_spiking_network_field(10), 0);
+    if (p.has_stdp == 1) {
+        e = e | _msk_jw_f64_fields(a, sb, w + _MSK_NET_STDP, 4, &_MSK_STDP_RULE_FIELDS);
+    } else {
+        e = e | _msk_jw_null(a, sb);
+    }
+    e = e | _msk_jw_byte(a, sb, 125);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_spiking_network_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_spiking_network_to_json(sb, p: *MskSpikingNetwork): Result {
+    return msk_spiking_network_to_json_a(default_alloc(), sb, p);
+}
+
+# The SpikeEvent at node `v` by serde's derive rules (both fields required; by name, or the 2-entry sequence form)
+# into the 16 bytes at `w`: 1, or 0 for a refusal. The synapse is a JSON integer from 0 (below 2^63; ADR 004).
+#must_use
+fn _msk_spike_event_from_node(v, w): i64 {
+    var form = _msk_jr_form(v, 2);
+    if (form == 0) { return 0; }
+    var name = &_MSK_SPIKE_EVENT_FIELDS;
+    if (_msk_jr_f64(_msk_jr_at(v, form, 0, name), w) == 0) { return 0; }
+    return _msk_jr_int(_msk_jr_at(v, form, 1, name + strlen(name) + 1), 0, 0x7FFFFFFFFFFFFFFF, w + 8);
+}
+
+# The `n` elements of JSON array `v` into one of the network's buffers at `base`, by `kind` as for
+# _msk_spiking_network_jw_list: 1, or 0 for a refusal.
+#must_use
+fn _msk_spiking_network_jr_list(v, kind, base, n): i64 {
+    var k = 0;
+    while (k < n) {
+        var e = bayan_json_v_arr_get(v, k);
+        var ok = 0;
+        if (kind == 0) { ok = _msk_spiking_neuron_from_node(e, base + 120 * k); }
+        if (kind == 1) { ok = _msk_spiking_synapse_from_node(e, base + 32 * k); }
+        if (kind == 2) { ok = _msk_jr_opt_f64(e, base + 16 * k, base + 16 * k + 8); }
+        if (kind == 3) { ok = _msk_jr_int(e, 0, 0x7FFFFFFFFFFFFFFF, base + 8 * k); }
+        if (ok == 0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# The network at node `v` by serde's derive rules into the 248 bytes at `w`, its buffers on allocator `owner`: 1, 0
+# for a refusal, or -1 when an allocation was refused; *w holds buffers only when it is 1. No event is emitted.
+# - The vectors up to `inputs` and `time_ms` are required; `external` and `in_flight` default to empty and
+#   `clock_ms` to 0.0 (#[serde(default)]); `stdp`, an Option, is none when absent or `null`. An object reads by name
+#   (unknown keys ignored, `spiked` among them: #[serde(skip)]); an array is the 10-entry sequence form.
+# - The vectors keep their lengths, as serde reads them: a tick brings the per-neuron ones into step.
+# - The in-flight spikes are pushed one by one in document order (serde's BinaryHeap reader), so an array 1.3.0 or
+#   the port wrote reads back as the same heap, and any other order is rebuilt into one.
+# - The clock (D13) is 1.3.0's resync at its next tick: `clock_ms` when its f32 rounding equals time_ms's, else
+#   time_ms, as the nearest f64 of its text (ADR 002 rows 5 and 11). So a document the port wrote reads back
+#   exactly, a 1.x save resumes at its f64 clock, and one whose f32 mirror was edited (a reset) at the mirror.
+#must_use
+fn _msk_spiking_network_from_node(owner, v, w): i64 {
+    var form = _msk_jr_form(v, 10);
+    if (form == 0) { return 0; }
+    var nodes[80];
+    var k = 0;
+    var j = 0;
+    while (k < 11) {
+        if (k != 7) {
+            store64(&nodes + 8 * j, _msk_jr_at(v, form, j, _msk_spiking_network_field(k)));
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    var lens[56];
+    k = 0;
+    while (k < 7) {
+        var node = load64(&nodes + 8 * k);
+        var len = 0;
+        if (k < 5 || node != 0) { len = _msk_jr_len(node); }
+        if (len < 0) { return 0; }
+        store64(&lens + 8 * k, len);
+        k = k + 1;
+    }
+    var clock: f64 = 0.0;
+    var cw[8];
+    var cv = load64(&nodes + 56);
+    if (cv != 0) {
+        if (_msk_jr_f64(cv, &cw) == 0) { return 0; }
+        clock = load64(&cw);
+    }
+    var tw[8];
+    if (_msk_jr_f64(load64(&nodes + 64), &tw) == 0) { return 0; }
+    var time: f64 = load64(&tw);
+    var rule[32];
+    var has = 0;
+    var sv = load64(&nodes + 72);
+    if (sv != 0 && bayan_json_v_tag(sv) != JTAG_NULL) {
+        if (_msk_jr_f64_fields(sv, &rule, 4, &_MSK_STDP_RULE_FIELDS) == 0) { return 0; }
+        has = 1;
+    }
+    msk_spiking_network_new_a(owner, w);
+    var sizes[48];
+    store64(&sizes, 120);
+    store64(&sizes + 8, 32);
+    store64(&sizes + 16, 16);
+    store64(&sizes + 24, 8);
+    store64(&sizes + 32, 8);
+    store64(&sizes + 40, 8);
+    k = 0;
+    while (k < 7) {
+        var esize = 16;
+        if (k < 6) { esize = load64(&sizes + 8 * k); }
+        if (_msk_buf_reserve(owner, w + 24 * k, load64(&lens + 8 * k), esize) != 0) {
+            msk_spiking_network_drop(w);
+            return 0 - 1;
+        }
+        k = k + 1;
+    }
+    var ok = 1;
+    k = 0;
+    while (k < 4 && ok == 1) {
+        ok = _msk_spiking_network_jr_list(load64(&nodes + 8 * k), k, load64(w + 24 * k), load64(&lens + 8 * k));
+        k = k + 1;
+    }
+    if (ok == 1) { ok = _msk_jr_f64_array(load64(&nodes + 32), load64(w + _MSK_NET_INPUTS), load64(&lens + 32)); }
+    if (ok == 1 && load64(&lens + 40) > 0) {
+        ok = _msk_jr_f64_array(load64(&nodes + 40), load64(w + _MSK_NET_EXTERNAL), load64(&lens + 40));
+    }
+    if (ok == 0) {
+        msk_spiking_network_drop(w);
+        return 0;
+    }
+    k = 0;
+    while (k < 6) {
+        store64(w + 24 * k + 8, load64(&lens + 8 * k));
+        k = k + 1;
+    }
+    var fv = load64(&nodes + 48);
+    var ev[16];
+    k = 0;
+    while (k < load64(&lens + 48)) {
+        if (_msk_spike_event_from_node(bayan_json_v_arr_get(fv, k), &ev) == 0) {
+            msk_spiking_network_drop(w);
+            return 0;
+        }
+        var arrival: f64 = load64(&ev);
+        if (_msk_sh_push(owner, w + _MSK_NET_IN_FLIGHT, arrival, load64(&ev + 8)) != 0) {
+            msk_spiking_network_drop(w);
+            return 0 - 1;
+        }
+        k = k + 1;
+    }
+    var c32: f64 = f32_to(f32_from(clock));
+    var t32: f64 = f32_to(f32_from(time));
+    if (c32 == t32) {
+        store64(w + _MSK_NET_TIME, clock);
+    } else {
+        store64(w + _MSK_NET_TIME, time);
+    }
+    if (has == 1) { msk_spiking_network_set_stdp(w, &rule); }
+    return 1;
+}
+
+# Reads a SpikingNetwork from the `n`-byte document at `buf` by serde's rules (_msk_spiking_network_from_node), its
+# tree on allocator `a` and its buffers on the freelist: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY); *out is untouched on an error (and is overwritten, not dropped, on success).
+#must_use
+fn msk_spiking_network_from_json_a(a, buf, n, out: *MskSpikingNetwork): Result {
+    var w[248];
+    var r = _msk_spiking_network_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingNetwork", 14)); }
+    if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_copy(out, &w, _MSK_NET_SIZE);
+    return Ok(0);
+}
+
+# msk_spiking_network_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_spiking_network_from_json(buf, n, out: *MskSpikingNetwork): Result {
+    return msk_spiking_network_from_json_a(default_alloc(), buf, n, out);
+}
+
 # ── Debug (D11, ADR 004) ──
 
 # Appends IzhikevichNeuron `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
@@ -16027,5 +16287,99 @@ fn msk_bcm_rule_debug(a, sb, alt, p: *MskBcmRule): Result {
     if (_msk_dbg_f64_fields(a, sb, alt, 0, "BcmRule", p, 2, &_MSK_BCM_RULE_FIELDS) != 0) {
         return Err(MSK_ERR_OUT_OF_MEMORY);
     }
+    return Ok(0);
+}
+
+# Appends the in-flight event at `ev` at `depth` as the derive writes 1.3.0's private SpikeEvent: 0, or -1.
+fn _msk_spike_event_dbg(a, sb, alt, depth, ev): i64 {
+    var name = &_MSK_SPIKE_EVENT_FIELDS;
+    var e = _msk_dbg_text(a, sb, "SpikeEvent");
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
+    var x: f64 = load64(ev);
+    e = e | _msk_dbg_f64(a, sb, x);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, depth, name + strlen(name) + 1, 0);
+    e = e | _msk_jw_u64(a, sb, load64(ev + 8));
+    e = e | _msk_dbg_next(a, sb, alt);
+    return e | _msk_dbg_struct_end(a, sb, alt, depth, 2);
+}
+
+# Appends the `n` elements of one of the network's buffers at `base` as the derive writes a Vec at depth 1 (a
+# field of the network): `kind` 0 neurons, 1 synapses, 2 spike times (`None` / `Some(t)`), 3 indices, 4 in-flight
+# events (the heap's array, as BinaryHeap's Debug lists it), 5 the spiked flags (`true` / `false`). 0, or -1.
+fn _msk_spiking_network_dbg_list(a, sb, alt, kind, base, n): i64 {
+    var e = _msk_dbg_text(a, sb, "[");
+    var k = 0;
+    while (k < n) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_item(a, sb, alt, 1, first);
+        if (kind == 0) { e = e | _msk_spiking_neuron_dbg(a, sb, alt, 2, base + 120 * k); }
+        if (kind == 1) { e = e | _msk_spiking_synapse_dbg(a, sb, alt, 2, base + 32 * k); }
+        if (kind == 2) {
+            var x: f64 = load64(base + 16 * k + 8);
+            e = e | _msk_dbg_opt_f64(a, sb, alt, 2, load64(base + 16 * k), x);
+        }
+        if (kind == 3) { e = e | _msk_jw_u64(a, sb, load64(base + 8 * k)); }
+        if (kind == 4) { e = e | _msk_spike_event_dbg(a, sb, alt, 2, base + 16 * k); }
+        if (kind == 5) { e = e | _msk_jw_bool(a, sb, load64(base + 8 * k)); }
+        e = e | _msk_dbg_next(a, sb, alt);
+        k = k + 1;
+    }
+    return e | _msk_dbg_list_end(a, sb, alt, 1, n);
+}
+
+# Appends network `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes 1.3.0's SpikingNetwork, on allocator `a`:
+# Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY). Every field in 1.3.0's order, `spiked` included (serde skips it, Debug does
+# not), the in-flight heap as its backing array of SpikeEvents, and the one f64 clock as both `clock_ms` and
+# `time_ms`, as the JSON writes it (D13).
+#must_use
+fn msk_spiking_network_debug(a, sb, alt, p: *MskSpikingNetwork): Result {
+    var w = p;
+    var e = _msk_dbg_text(a, sb, "SpikingNetwork");
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(0), 1);
+    e = e | _msk_spiking_network_dbg_list(a, sb, alt, 0, p.neurons, p.n_neurons);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(1), 0);
+    e = e | _msk_spiking_network_dbg_list(a, sb, alt, 1, p.synapses, p.n_synapses);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(2), 0);
+    e = e | _msk_spiking_network_dbg_list(a, sb, alt, 2, p.spike_times, p.n_spike_times);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(3), 0);
+    e = e | _msk_spiking_network_dbg_list(a, sb, alt, 3, p.last_spiked, p.n_last_spiked);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(4), 0);
+    e = e | _msk_dbg_f64_list(a, sb, alt, 1, p.inputs, p.n_inputs);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(5), 0);
+    e = e | _msk_dbg_f64_list(a, sb, alt, 1, p.external, p.n_external);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(6), 0);
+    e = e | _msk_spiking_network_dbg_list(a, sb, alt, 4, p.in_flight, p.n_in_flight);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(7), 0);
+    e = e | _msk_spiking_network_dbg_list(a, sb, alt, 5, p.spiked, p.n_spiked);
+    e = e | _msk_dbg_next(a, sb, alt);
+    var t: f64 = p.time_ms;
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(8), 0);
+    e = e | _msk_dbg_f64(a, sb, t);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(9), 0);
+    e = e | _msk_dbg_f64(a, sb, t);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_spiking_network_field(10), 0);
+    if (p.has_stdp == 1) {
+        e = e | _msk_dbg_text(a, sb, "Some");
+        e = e | _msk_dbg_tfield(a, sb, alt, 1, 1);
+        e = e | _msk_dbg_f64_fields(a, sb, alt, 2, "StdpRule", w + _MSK_NET_STDP, 4, &_MSK_STDP_RULE_FIELDS);
+        e = e | _msk_dbg_next(a, sb, alt);
+        e = e | _msk_dbg_tuple_end(a, sb, alt, 1, 1);
+    } else {
+        e = e | _msk_dbg_text(a, sb, "None");
+    }
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_struct_end(a, sb, alt, 0, 11);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }

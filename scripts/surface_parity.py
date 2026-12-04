@@ -33,10 +33,9 @@ root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
 PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology", "hpa", "chronobiology", "sleep",
-          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit"]
+          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit", "spiking"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "spiking": "M5",
     "coupling": "M6", "brain": "M6",
     "bridge": "M7", "biochemistry": "M7",
 }
@@ -85,6 +84,13 @@ TYPES = {
     "NeuralPopulation": ("MskNeuralPopulation", "neural_population"),
     "Synapse": ("MskSynapse", "synapse"),
     "Circuit": ("MskCircuit", "circuit"),
+    "IzhikevichNeuron": ("MskIzhikevichNeuron", "izhikevich_neuron"),
+    "LifNeuron": ("MskLifNeuron", "lif_neuron"),
+    "SpikingNeuron": ("MskSpikingNeuron", "spiking_neuron"),
+    "SpikingSynapse": ("MskSpikingSynapse", "spiking_synapse"),
+    "StdpRule": ("MskStdpRule", "stdp_rule"),
+    "BcmRule": ("MskBcmRule", "bcm_rule"),
+    "SpikingNetwork": ("MskSpikingNetwork", "spiking_network"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {
@@ -99,6 +105,12 @@ MAPPED = {
     # both, reset to identity by one function (ADR 002 row 13).
     "pharmacology::AppliedDrugEffects: Default": ["fn _msk_drug_effects_default"],
     "pharmacology::PendingEffects: Default": ["fn _msk_drug_effects_default"],
+    # The data-carrying SpikingNeuron is a tagged struct, a kind and both payloads (ADR 002 row 10), until the `enum
+    # E: union` proposal ships: its variants are the kind enum's members, each with its constructor.
+    "spiking::enum SpikingNeuron": ["struct MskSpikingNeuron", "enum MskSpikingNeuronKind"],
+    "spiking::SpikingNeuron::Izhikevich": ["MskSpikingNeuronKind MSK_SPIKING_NEURON_IZHIKEVICH",
+                                           "fn msk_spiking_neuron_izhikevich"],
+    "spiking::SpikingNeuron::Lif": ["MskSpikingNeuronKind MSK_SPIKING_NEURON_LIF", "fn msk_spiking_neuron_lif"],
 }
 # Public scalar constants: the Rust types src/constants.cyr carries as `const`.
 SCALAR = ("f32", "f64", "u32", "u64", "usize")
@@ -232,6 +244,16 @@ def variant_defined(spec, enum="MskError"):
     return m is not None and re.search(rf"\b{name}\s*=", m.group(1)) is not None
 
 
+def present(spec, kind):
+    """Whether one Cyrius name is defined: `fn`, `struct` and `enum` at the start of a line; `const MSK_ERR_*` as a
+    member of `enum MskError` for an error variant, a generated `const` otherwise; `<Enum> <NAME>` as a member of
+    that enum."""
+    head = spec.split(" ", 1)[0]
+    if head in ("fn", "struct", "enum") or (head == "const" and kind != "variant"):
+        return defined(spec)
+    return variant_defined(spec)
+
+
 missing = 0
 seen_mapped = set()
 for module in PORTED:
@@ -248,7 +270,7 @@ for module in PORTED:
             missing += 1
             print(f"MISSING  {key}: no rule gives its Cyrius name and MAPPED has no entry")
             continue
-        absent = [n for n in names if not (variant_defined(n) if kind in ("variant", "member") else defined(n))]
+        absent = [n for n in names if not present(n, kind)]
         if absent:
             missing += 1
             print(f"MISSING  {key}: {', '.join(absent)}")
