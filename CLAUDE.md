@@ -55,7 +55,8 @@ python3 -I -B scripts/vendor_str_debug.py . --check  # src/str_debug_data.cyr ag
 ```
 
 Generated files are never edited by hand: `src/constants.cyr`, `src/<module>_data.cyr`, `tests/parity_const.cyr` (gen.py),
-`src/crmath.cyr`, `src/crmath_data.cyr` (vendor_crmath.py) and `src/str_debug_data.cyr` (vendor_str_debug.py).
+`docs/examples/basic.expected` (gen.py), `src/crmath.cyr`, `src/crmath_data.cyr` (vendor_crmath.py) and
+`src/str_debug_data.cyr` (vendor_str_debug.py).
 
 ## Development Process
 

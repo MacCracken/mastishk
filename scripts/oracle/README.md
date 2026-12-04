@@ -86,6 +86,7 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
 | `tests/golden/biochemistry.tsv` | 1,258 | M7 part 2: PrecursorState's Default, JSON, Debug and documents; `compute_biochem_flux` over seeded precursors and each field's edges, `apply_biochem_flux` over profiles × fluxes × blends, the two kinetic wrappers over their inputs' edges (class B); BiochemFlux's JSON, Debug and documents (class A). rasayan's bridges modelled from `lib/rasayan.cyr`'s text; replayed by `tests/parity_biochemistry.tcyr` |
 | `src/biochemistry_data.cyr` | 2 lists, 7 consts | PrecursorState's and BiochemFlux's field names, PrecursorState's Default |
 | `tests/golden/modules.txt` | 24 | The module list the harnesses read (each skips the other's) |
+| `docs/examples/basic.expected` | 23 lines | M8 part 1: `examples/basic.rs`'s output on the f64 model, its statements read from the Rust text; every printed value checked clear of a rounding midpoint (`fixed3`). The gates run `docs/examples/basic.cyr` on three targets against it |
 | `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
 | `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
 

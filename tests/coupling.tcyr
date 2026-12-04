@@ -672,6 +672,27 @@ fn _ev_is(want) {
     return memeq(&_ev_buf, want, n);
 }
 
+# ADR 002 row 25: the nested parameter structs' accessors give the addresses CouplingParams' `circuit_gain` and
+# `region` read and write at.
+fn field_addresses() {
+    test_group("coupling: the nested structs' addresses");
+    var c: MskCouplingParams;
+    msk_coupling_params_default(&c);
+    var w = &c;
+    var bad = 0;
+    if (msk_coupling_params_circuit_gain(&c) != w + 56) { bad = bad + 1; }
+    if (msk_coupling_params_region(&c) != w + 88) { bad = bad + 1; }
+    assert_eq(bad, 0, "circuit_gain at byte 56, region at 88");
+    var cg: *MskCircuitGainParams = msk_coupling_params_circuit_gain(&c);
+    cg.k_gaba = 0.75;
+    var rg: *MskRegionCouplingParams = msk_coupling_params_region(&c);
+    rg.amygdala_hpa_gain = 0.25;
+    var k: f64 = c.circuit_gain.k_gaba;
+    var g: f64 = c.region.amygdala_hpa_gain;
+    assert_eq(k == 0.75 && g == 0.25, 1, "stores through the accessors land in the params");
+    return 0;
+}
+
 # Runs the coupling suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -702,6 +723,7 @@ fn main() {
     serde_coupling_params();
     refused_writers();
     events();
+    field_addresses();
     return assert_summary();
 }
 

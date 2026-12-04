@@ -1116,6 +1116,33 @@ fn pharmacology_serde_roundtrip() {
     return 0;
 }
 
+# ADR 002 row 25: ActiveDrug's `profile` and PharmacologyState's `receptors` accessors give the addresses those fields
+# read and write at; a receptor through `receptors` then `get_mut` is the state's own.
+fn field_addresses() {
+    test_group("pharmacology: the nested fields' addresses");
+    var dp: MskDrugProfile;
+    var t, v = msk_drug_profile_ssri_sertraline(&dp);
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &dp, 0.8);
+    var dw = &drug;
+    var pp: *MskDrugProfile = msk_active_drug_profile(&drug);
+    var hl: f64 = pp.half_life;
+    var want: f64 = drug.profile.half_life;
+    assert_eq(msk_active_drug_profile(&drug) == dw && hl == want, 1, "the profile is the drug's first field");
+    msk_active_drug_drop(&drug);
+    var s: MskPharmacologyState;
+    var t2, v2 = msk_pharmacology_state_default(&s);
+    assert_eq(is_err_result(t2), 0, "the state's Default");
+    var sw = &s;
+    assert_eq(msk_pharmacology_state_receptors(&s) == sw, 1, "the receptors are the state's first field");
+    var d2: *MskReceptorState = msk_receptor_map_get_mut(msk_pharmacology_state_receptors(&s), MSK_RECEPTOR_SUBTYPE_D2);
+    d2.availability = 0.625;
+    var av: f64 = s.receptors.d2.availability;
+    assert_eq(av == 0.625, 1, "a store through receptors and get_mut lands in the state");
+    msk_pharmacology_state_drop(&s);
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1159,6 +1186,7 @@ fn main() {
     pharmacology_events();
     legacy_save_mid_drug_restores_clearance();
     pharmacology_serde_roundtrip();
+    field_addresses();
     return assert_summary();
 }
 

@@ -15,6 +15,12 @@ that are already open. None is new, and no open issue already carries a mastishk
 | [memcpy byte loops](2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.addendum.md) | cyrius `docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md` | a 2.7 KB state: `memcpy` 4.47 µs, struct assignment 62 ns (probe 2) |
 | [span level check](2026-11-11-span-enter-has-no-level-check.addendum.md) | sakshi `docs/development/issues/2026-11-11-span-enter-has-no-level-check.md` | a raw filtered span costs +170–210 ns on a ~360 ns tick; gated, +3–13 ns (probe 7) |
 
+## Drafted at M8 part 1 (2026-12-04), not yet filed
+
+| Draft | Target | What it adds |
+|---|---|---|
+| [fmt_float_buf midpoints](2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.addendum.md) | cyrius `docs/development/issues/2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.md` | in-range values next to a midpoint print the other digit (`0.15` at 1 decimal → `0.2`, Rust `0.1`); about half of the short decimals ending in 5; the example's guard |
+
 ## Withdrawn at M1 part 3b (2026-12-02)
 
 A draft asking cyrius for a Grapheme_Extend property in `lib/unicode` (for Rust's `{:?}` of a str) was withdrawn

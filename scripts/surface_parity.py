@@ -17,6 +17,9 @@ checks that src/*.cyr defines the name D4's rules give:
 - `impl Default for T`                      -> `fn msk_<t>_default(`
 - `pub const X: <scalar>` (in `impl T` too) -> `const MSK_<MODULE>_[<SCOPE>_]X =` (src/constants.cyr, generated at
                                                M0 for every module)
+- `pub f: U` in a pub struct T, U a pub struct -> `fn msk_<t>_f(`: the nested state's address, for its type's functions
+                                               (a field's address cannot be taken; ADR 002 rows 22 and 25), or the
+                                               FIELD_VIA accessor that reaches every such field of T
 - `MastishkError::Variant`                  -> `MSK_ERR_<SNAKE>` in `enum MskError`
 - `T::Variant`, another public enum         -> `MSK_<t>_<SNAKE>` in `enum <TYPES[T]>`
 
@@ -124,8 +127,16 @@ MAPPED = {
                                            "fn msk_spiking_neuron_izhikevich"],
     "spiking::SpikingNeuron::Lif": ["MskSpikingNeuronKind MSK_SPIKING_NEURON_LIF", "fn msk_spiking_neuron_lif"],
 }
+# Rust type -> the accessor that reaches each of its public nested-struct fields, where one carries them all (ADR 002
+# row 25): ReceptorMap's 19 receptor states through Rust's own `get_mut(subtype)`.
+FIELD_VIA = {
+    "ReceptorMap": "fn msk_receptor_map_get_mut",
+}
 # Public scalar constants: the Rust types src/constants.cyr carries as `const`.
 SCALAR = ("f32", "f64", "u32", "u64", "usize")
+# Every public struct of the spec (a nested field's type may be another module's).
+PUB_STRUCTS = {m for path in (root / "rust-old/src").glob("*.rs")
+               for m in re.findall(r"^pub struct (\w+)", path.read_text(), re.M)}
 
 
 def snake(camel):
@@ -148,10 +159,14 @@ def rust_items(module):
     src = rust_source(module)
     items = []
     impl = None
+    fields_of = None
     depth = 0
     derives = []
     for line in src.splitlines():
         s = line.strip()
+        fd = re.match(r"pub (\w+):\s*(\w+),$", s)
+        if fields_of and depth == 1 and fd and fd.group(2) in PUB_STRUCTS:
+            items.append((f"{fields_of}.{fd.group(1)}", "field", fields_of, fd.group(1)))
         dm = re.match(r"#\[derive\(([^)]*)\)\]", s)
         if dm and depth == 0:
             derives = [d.strip().split("::")[-1] for d in dm.group(1).split(",")]
@@ -166,6 +181,8 @@ def rust_items(module):
                 for d in ("Serialize", "Deserialize", "Debug"):
                     if d in derives:
                         items.append((f"{ty}: {d}", d, ty, ty))
+                if kind == "struct" and s.endswith("{"):
+                    fields_of = ty
                 if kind == "struct" and "PartialEq" in derives:
                     items.append((f"{ty}: PartialEq", "PartialEq", ty, ty))
                 if "Error" in derives:
@@ -188,6 +205,7 @@ def rust_items(module):
         depth += line.count("{") - line.count("}")
         if depth == 0 and s.endswith("}"):
             impl = None
+            fields_of = None
     if module == "error":
         body = src[src.index("pub enum MastishkError"):]
         body = body[: body.index("\n}")]
@@ -238,6 +256,8 @@ def counterpart(module, kind, ty, name):
         return [f"fn msk_{t[1]}_default"]
     if kind == "PartialEq" and t:
         return [f"fn msk_{t[1]}_eq"]
+    if kind == "field" and t:
+        return [FIELD_VIA.get(ty, f"fn msk_{t[1]}_{name}")]
     if kind == "const" and ty in SCALAR:
         return [const_name(module, name)]
     if kind == "variant":

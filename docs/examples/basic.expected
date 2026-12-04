@@ -1,0 +1,23 @@
+=== Initial State ===
+Serotonin:      0.500
+Dopamine:       0.400
+Norepinephrine: 0.300
+GABA:           0.500
+Glutamate:      0.500
+Arousal:        0.150
+Reward sens.:   0.400
+Plasticity:     0.500
+Inhibition ratio: 1.000
+
+=== Dopamine Spike (reward event) ===
+Dopamine:       0.800 (elevated)
+Reward sens.:   0.800
+
+=== Stress Response ===
+Norepinephrine: 0.600 (elevated)
+Arousal:        0.400 (elevated)
+
+=== After 5 seconds (decay toward baseline) ===
+Dopamine:       0.712
+Norepinephrine: 0.522
+Arousal:        0.343

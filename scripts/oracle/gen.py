@@ -17,6 +17,7 @@ it. With MPFR the only reference (no host libm), the digests are the same on eve
 Modules so far (M0 part 2a): `constants` (every scalar const of the spec's library code, class A) and `math` (each
 std method the library calls, over mastishk's ranges: classes A, B and C).
 """
+import fractions
 import functools
 import hashlib
 import itertools
@@ -9451,6 +9452,99 @@ def biochemistry_data():
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+# ── docs/examples/basic.expected: examples/basic.rs's output (M8 part 1) ─────────────────────────────────────
+
+EXAMPLE_TIE_MARGIN = fractions.Fraction(1, 10 ** 9)
+EXAMPLE_READINGS = {"arousal": lambda p: nt_arousal(p["norepinephrine"][0], p["glutamate"][0], p["gaba"][0]),
+                    "reward_sensitivity": lambda p: p["dopamine"][0],
+                    "plasticity_rate": lambda p: p["bdnf"][0],
+                    "inhibition_ratio": lambda p: nt_inhibition_ratio(p["gaba"][0], p["glutamate"][0])}
+
+
+def fixed3(x):
+    """Rust's `{:.3}` of x: its exact value rounded to three decimals, as '%.3f' rounds it. A value whose exact
+    thousandths lie within 10^-9 of a midpoint stops the generator: there the tie rule decides the digit, and the
+    stdlib's fmt_float_buf, which rounds the product (x - floor(x)) * 1000 once (x - floor(x) is exact below 2^52,
+    and the product's error under 2^-44) before rounding it to an integer, could print the other one. Away from a midpoint every formatter whose error is
+    that small prints this text."""
+    if not math.isfinite(x) or abs(x) >= 2.0 ** 52:
+        raise SystemExit(f"gen: the example prints {x!r}, outside the range fixed3 checks")
+    q = fractions.Fraction(x) * 1000
+    if abs(q - math.floor(q) - fractions.Fraction(1, 2)) < EXAMPLE_TIE_MARGIN:
+        raise SystemExit(f"gen: the example prints {x!r} within 10^-9 thousandths of a rounding tie")
+    return "%.3f" % x
+
+
+def rust_statements(body):
+    """The `;`-separated statements of a block's inside, string literals kept whole."""
+    out, cur, k = [], [], 0
+    while k < len(body):
+        c = body[k]
+        if c == '"':
+            j = k + 1
+            while body[j] != '"':
+                j += 2 if body[j] == "\\" else 1
+            cur.append(body[k:j + 1])
+            k = j + 1
+            continue
+        if c == ";":
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        k += 1
+    if "".join(cur).strip():
+        raise SystemExit("gen: examples/basic.rs: text after main's last statement")
+    return out
+
+
+def example_basic():
+    """docs/examples/basic.expected: what examples/basic.rs prints, evaluated on the f64 model (D1). main's body is
+    read from the source text as statements of five forms: the profile's Default, `profile.<t>.stimulate(x)`,
+    `profile.tick_all(dt).unwrap()`, and `println!` with no argument or a format string whose `{:.3}` takes a
+    transmitter's level or a profile reading. Any other statement stops the generator."""
+    src = rs.strip_comments((ROOT / "rust-old" / "examples" / "basic.rs").read_text())
+    prof, lines = None, []
+    for st in rust_statements(rs.fn_body(src, "main")[1:-1]):
+        flat = " ".join(st.split())
+        if flat == "let mut profile = NeurotransmitterProfile::default()":
+            prof = nt_split(nt_default_flat())
+            continue
+        if prof is None:
+            raise SystemExit(f"gen: examples/basic.rs: {flat!r} before the profile")
+        m = re.fullmatch(r"profile\.(\w+)\.stimulate\(([^()]+)\)", flat)
+        if m and m.group(1) in NT_TRANSMITTERS:
+            ts = prof[m.group(1)]
+            ts[0] = rclamp(ts[0] + rs.eval_const(m.group(2), {}), 0.0, 1.0)
+            continue
+        m = re.fullmatch(r"profile\.tick_all\(([^()]+)\)\.unwrap\(\)", flat)
+        if m:
+            after = nt_tick_all(nt_join(prof), rs.eval_const(m.group(1), {}))
+            if isinstance(after, str):
+                raise SystemExit(f"gen: examples/basic.rs: tick_all refuses its dt ({after})")
+            prof = nt_split(after)
+            continue
+        m = re.fullmatch(r'println!\(\s*(?:"((?:[^"\\]|\\.)*)"\s*(?:,\s*(.*?)\s*,?\s*)?)?\)', st, re.S)
+        if not m:
+            raise SystemExit(f"gen: examples/basic.rs: no model for {flat!r}")
+        text, arg = m.group(1) or "", m.group(2)
+        if "\\" in text or text.replace("{:.3}", "").count("{") or text.count("{:.3}") != (arg is not None):
+            raise SystemExit(f"gen: examples/basic.rs: no model for the format {text!r}")
+        if arg is not None:
+            a = " ".join(arg.split())
+            lv = re.fullmatch(r"profile\.(\w+)\.level", a)
+            rd = re.fullmatch(r"profile\.(\w+)\(\)", a)
+            if lv and lv.group(1) in NT_TRANSMITTERS:
+                x = prof[lv.group(1)][0]
+            elif rd and rd.group(1) in EXAMPLE_READINGS:
+                x = EXAMPLE_READINGS[rd.group(1)](prof)
+            else:
+                raise SystemExit(f"gen: examples/basic.rs: no model for the argument {a!r}")
+            text = text.replace("{:.3}", fixed3(x))
+        lines.append(text)
+    return "\n".join(lines) + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
@@ -9486,6 +9580,7 @@ def outputs():
     out["src/bridge_data.cyr"] = bridge_data()
     out["src/biochemistry_data.cyr"] = biochemistry_data()
     out["tests/parity_const.cyr"] = parity_const()
+    out["docs/examples/basic.expected"] = example_basic()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"
         + "".join(f"{name}\n" for name, _ in MODULES))

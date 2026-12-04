@@ -6153,6 +6153,104 @@ fn msk_neurotransmitter_profile_plasticity_rate(p: *MskNeurotransmitterProfile):
     return x;
 }
 
+# ── the fields' addresses (Rust's public nested fields, to pass to their types' functions; ADR 002 row 25) ──
+
+# The profile's serotonin transmitter (`serotonin`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_serotonin(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_SEROTONIN;
+}
+
+# The profile's dopamine transmitter (`dopamine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_dopamine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_DOPAMINE;
+}
+
+# The profile's norepinephrine transmitter (`norepinephrine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_norepinephrine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_NOREPINEPHRINE;
+}
+
+# The profile's GABA transmitter (`gaba`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_gaba(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_GABA;
+}
+
+# The profile's glutamate transmitter (`glutamate`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_glutamate(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_GLUTAMATE;
+}
+
+# The profile's oxytocin transmitter (`oxytocin`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_oxytocin(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_OXYTOCIN;
+}
+
+# The profile's endorphins transmitter (`endorphins`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_endorphins(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_ENDORPHINS;
+}
+
+# The profile's acetylcholine transmitter (`acetylcholine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_acetylcholine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_ACETYLCHOLINE;
+}
+
+# The profile's BDNF transmitter (`bdnf`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_bdnf(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_BDNF;
+}
+
+# The profile's histamine transmitter (`histamine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_histamine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_HISTAMINE;
+}
+
+# The profile's endocannabinoid transmitter (`endocannabinoid`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_endocannabinoid(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_ENDOCANNABINOID;
+}
+
+# The profile's orexin transmitter (`orexin`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_orexin(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_OREXIN;
+}
+
 # ── serde (D6, ADR 004) ──
 
 # Appends TransmitterState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
@@ -8403,6 +8501,17 @@ fn msk_active_drug_clone(dst: *MskActiveDrug, src: *MskActiveDrug): Result {
     return Ok(0);
 }
 
+# ── ActiveDrug's field address (Rust's public nested field; ADR 002 row 25) ──
+
+# The active drug's profile (`profile`), a pointer into *p. The drug owns the profile's buffers: drop the drug, never
+# the profile through this pointer.
+#must_use
+#pure
+fn msk_active_drug_profile(p: *MskActiveDrug): *MskDrugProfile {
+    var w = p;
+    return w;
+}
+
 # ── the absorption cache (private, M2b part 2) ──
 
 # A memo of solved absorption profiles keyed by their Tmax's and half-life's bits, up to 32: a block of one count
@@ -9364,6 +9473,16 @@ fn msk_pharmacology_state_tick(p: *MskPharmacologyState, dt: f64, nt: *MskNeurot
     return Ok(0);
 }
 
+# ── PharmacologyState's field address (Rust's public nested field; ADR 002 row 25) ──
+
+# The receptors' availability (`receptors`), a pointer into *p.
+#must_use
+#pure
+fn msk_pharmacology_state_receptors(p: *MskPharmacologyState): *MskReceptorMap {
+    var w = p;
+    return w;
+}
+
 # ── PharmacologyState's serde (D6, ADR 004; M2b part 3b) ──
 
 # Appends the applied ledger at `e` as serde_json writes an AppliedDrugEffects: its `active` flag and its two
@@ -9961,6 +10080,16 @@ fn msk_hpa_state_is_stressed(p: *MskHpaState): i64 {
 fn msk_hpa_state_is_chronic(p: *MskHpaState): i64 {
     if (p.allostatic_load > 1.0) { return 1; }
     return 0;
+}
+
+# ── the fields' addresses (Rust's public nested fields, to pass to their types' functions; ADR 002 row 25) ──
+
+# The axis's kinetics (`kinetics`), a pointer into *p.
+#must_use
+#pure
+fn msk_hpa_state_kinetics(p: *MskHpaState): *MskHpaKinetics {
+    var w = p;
+    return w + _MSK_HS_KINETICS;
 }
 
 # ── serde (D6, ADR 004) ──
@@ -17093,6 +17222,24 @@ fn msk_apply_nt_cerebellum_coupling(profile: *MskNeurotransmitterProfile, cerebe
         _msk_trace_f1("mastishk::coupling", "NT-cerebellum coupling applied", "adaptation", ar3);
     }
     return Ok(0);
+}
+
+# ── the fields' addresses (Rust's public nested fields, to pass to their types' functions; ADR 002 row 25) ──
+
+# The circuit gain coefficients (`circuit_gain`), a pointer into *p.
+#must_use
+#pure
+fn msk_coupling_params_circuit_gain(p: *MskCouplingParams): *MskCircuitGainParams {
+    var w = p;
+    return w + _MSK_CP_CIRCUIT_GAIN;
+}
+
+# The region gains (`region`), a pointer into *p.
+#must_use
+#pure
+fn msk_coupling_params_region(p: *MskCouplingParams): *MskRegionCouplingParams {
+    var w = p;
+    return w + _MSK_CP_REGION;
 }
 
 # ── serde (D6, ADR 004) ──

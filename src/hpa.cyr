@@ -298,6 +298,16 @@ fn msk_hpa_state_is_chronic(p: *MskHpaState): i64 {
     return 0;
 }
 
+# ── the fields' addresses (Rust's public nested fields, to pass to their types' functions; ADR 002 row 25) ──
+
+# The axis's kinetics (`kinetics`), a pointer into *p.
+#must_use
+#pure
+fn msk_hpa_state_kinetics(p: *MskHpaState): *MskHpaKinetics {
+    var w = p;
+    return w + _MSK_HS_KINETICS;
+}
+
 # ── serde (D6, ADR 004) ──
 
 # Appends HpaKinetics `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).

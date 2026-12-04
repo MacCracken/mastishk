@@ -613,6 +613,24 @@ fn msk_apply_nt_cerebellum_coupling(profile: *MskNeurotransmitterProfile, cerebe
     return Ok(0);
 }
 
+# ── the fields' addresses (Rust's public nested fields, to pass to their types' functions; ADR 002 row 25) ──
+
+# The circuit gain coefficients (`circuit_gain`), a pointer into *p.
+#must_use
+#pure
+fn msk_coupling_params_circuit_gain(p: *MskCouplingParams): *MskCircuitGainParams {
+    var w = p;
+    return w + _MSK_CP_CIRCUIT_GAIN;
+}
+
+# The region gains (`region`), a pointer into *p.
+#must_use
+#pure
+fn msk_coupling_params_region(p: *MskCouplingParams): *MskRegionCouplingParams {
+    var w = p;
+    return w + _MSK_CP_REGION;
+}
+
 # ── serde (D6, ADR 004) ──
 
 # Appends CircuitGainParams `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).

@@ -79,7 +79,6 @@ bw=$(grep -i warning "$OUT/step.out" | grep -viE "$KNOWN" | wc -l)
 echo "mastishk warning lines (build): $bw"
 [ "$bw" -eq 0 ] || FAILED+=("cyrius build ($bw warning lines)")
 PAT='current|stale|differ|error|checked' TAILN=6 run cyrius distlib --check
-skip "the example docs/examples/basic.cyr (M8)"
 
 # ── 3. The parity corpus on every target, one at a time: ELF, ELF --bounds, PE (wine), aarch64 (qemu) ─────────────
 for t in '' --bounds --win --aarch64; do
@@ -120,6 +119,39 @@ for t in --bounds --win --aarch64; do
     fi
 done
 
+# ── 3b. The example (M8): docs/examples/basic.cyr on each target, its output the model's text ─────────────────────
+# docs/examples/basic.expected is gen.py's (the f64 model of examples/basic.rs; gen.py --check keeps it current), and
+# the example includes dist/mastishk.cyr (distlib --check keeps that current).
+echo "=== docs/examples/basic.cyr on ELF, PE and aarch64"
+s=$(now)
+exfail=0
+for t in elf pe aarch64; do
+    case $t in
+        elf) cyrius build docs/examples/basic.cyr "$OUT/basic-elf" > "$OUT/basic-elf.build" 2>&1 ;;
+        pe) cyrius build --win docs/examples/basic.cyr "$OUT/basic-pe.exe" > "$OUT/basic-pe.build" 2>&1 ;;
+        aarch64) cyrius build --aarch64 docs/examples/basic.cyr "$OUT/basic-aarch64" \
+            > "$OUT/basic-aarch64.build" 2>&1 ;;
+    esac || { echo "example $t: the build failed"; exfail=$((exfail + 1)); continue; }
+    w=$(grep -i warning "$OUT/basic-$t.build" | grep -viE "$KNOWN" | wc -l)
+    [ "$w" -eq 0 ] || { echo "example $t: $w mastishk warning lines in its build"; exfail=$((exfail + 1)); }
+    case $t in
+        elf) "$OUT/basic-elf" ;;
+        pe) env WINEDEBUG=-all wine "$OUT/basic-pe.exe" ;;
+        aarch64) qemu-aarch64 "$OUT/basic-aarch64" ;;
+    esac > "$OUT/basic-$t.out" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ] && cmp -s "$OUT/basic-$t.out" docs/examples/basic.expected; then
+        echo "example $t: identical to docs/examples/basic.expected ($(wc -l < docs/examples/basic.expected) lines)"
+    else
+        echo "example $t: exit $rc, and its output differs from docs/examples/basic.expected"
+        exfail=$((exfail + 1))
+    fi
+done
+e=$(now)
+echo "--- example failures $exfail ($(elapsed "$s" "$e") s)"
+TIMES+=("$(elapsed "$s" "$e") s  docs/examples/basic.cyr on three targets")
+[ "$exfail" -eq 0 ] || FAILED+=("docs/examples/basic.cyr ($exfail)")
+
 # ── 4. Benchmarks, fuzzing, coverage, hygiene, lock, audit ───────────────────────────────────────────────────────
 PAT='passed|failed|ns avg' TAILN=14 run cyrius bench
 grep -qE '^=== [1-9][0-9]* passed, 0 failed ===$' "$OUT/step.out" || FAILED+=("cyrius bench (no clean summary)")
@@ -151,7 +183,7 @@ PAT='.' run cyrius vet src/main.cyr
 # --features biochemistry: rasayan 2.0.1 (D5) is locked and vendored too, for probe 9 and [lib.biochemistry].
 PAT='.' TAILN=2 run cyrius deps --locked --features biochemistry
 # Read by its own exit status: never piped (a pipe would report the last command's status).
-PAT='ok:|FAIL|error|passed|failed' TAILN=8 run cyrius audit
+PAT='ok:|FAIL|error|passed|failed|undocumented' TAILN=8 run cyrius audit
 
 # ── 5. The probes (M0 step 9): every one builds warning-free, and those with a reference agree with it ──────────
 if [ -x scripts/probes/run.sh ]; then

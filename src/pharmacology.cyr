@@ -967,6 +967,17 @@ fn msk_active_drug_clone(dst: *MskActiveDrug, src: *MskActiveDrug): Result {
     return Ok(0);
 }
 
+# ── ActiveDrug's field address (Rust's public nested field; ADR 002 row 25) ──
+
+# The active drug's profile (`profile`), a pointer into *p. The drug owns the profile's buffers: drop the drug, never
+# the profile through this pointer.
+#must_use
+#pure
+fn msk_active_drug_profile(p: *MskActiveDrug): *MskDrugProfile {
+    var w = p;
+    return w;
+}
+
 # ── the absorption cache (private, M2b part 2) ──
 
 # A memo of solved absorption profiles keyed by their Tmax's and half-life's bits, up to 32: a block of one count
@@ -1926,6 +1937,16 @@ fn msk_pharmacology_state_tick(p: *MskPharmacologyState, dt: f64, nt: *MskNeurot
     var pam: f64 = load64(&pamw);
     p.gaba_pam_cache = pam;
     return Ok(0);
+}
+
+# ── PharmacologyState's field address (Rust's public nested field; ADR 002 row 25) ──
+
+# The receptors' availability (`receptors`), a pointer into *p.
+#must_use
+#pure
+fn msk_pharmacology_state_receptors(p: *MskPharmacologyState): *MskReceptorMap {
+    var w = p;
+    return w;
 }
 
 # ── PharmacologyState's serde (D6, ADR 004; M2b part 3b) ──

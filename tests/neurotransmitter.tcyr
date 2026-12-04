@@ -271,6 +271,34 @@ fn events() {
     return 0;
 }
 
+# ADR 002 row 25: each transmitter's accessor gives the address its field reads and writes at, so a function called
+# through it (Rust's `profile.dopamine.stimulate(0.4)`) changes the profile.
+fn field_addresses() {
+    test_group("neurotransmitter: the transmitters' addresses");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var w = &p;
+    var bad = 0;
+    if (msk_neurotransmitter_profile_serotonin(&p) != w + 0) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_dopamine(&p) != w + 32) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_norepinephrine(&p) != w + 72) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_gaba(&p) != w + 104) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_glutamate(&p) != w + 136) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_oxytocin(&p) != w + 168) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_endorphins(&p) != w + 200) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_acetylcholine(&p) != w + 232) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_bdnf(&p) != w + 264) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_histamine(&p) != w + 296) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_endocannabinoid(&p) != w + 328) { bad = bad + 1; }
+    if (msk_neurotransmitter_profile_orexin(&p) != w + 360) { bad = bad + 1; }
+    assert_eq(bad, 0, "the twelve accessors' offsets");
+    msk_transmitter_state_stimulate(msk_neurotransmitter_profile_dopamine(&p), 0.4);
+    var lv: f64 = p.dopamine.level;
+    var want: f64 = p.dopamine.baseline + 0.4;
+    assert_eq(lv == want, 1, "a stimulate through the accessor lands in the profile");
+    return 0;
+}
+
 # Runs the neurotransmitter suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -289,6 +317,7 @@ fn main() {
     profile_serde_roundtrip();
     stress_raises_arousal();
     events();
+    field_addresses();
     return assert_summary();
 }
 

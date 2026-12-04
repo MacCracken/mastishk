@@ -282,6 +282,104 @@ fn msk_neurotransmitter_profile_plasticity_rate(p: *MskNeurotransmitterProfile):
     return x;
 }
 
+# ── the fields' addresses (Rust's public nested fields, to pass to their types' functions; ADR 002 row 25) ──
+
+# The profile's serotonin transmitter (`serotonin`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_serotonin(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_SEROTONIN;
+}
+
+# The profile's dopamine transmitter (`dopamine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_dopamine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_DOPAMINE;
+}
+
+# The profile's norepinephrine transmitter (`norepinephrine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_norepinephrine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_NOREPINEPHRINE;
+}
+
+# The profile's GABA transmitter (`gaba`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_gaba(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_GABA;
+}
+
+# The profile's glutamate transmitter (`glutamate`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_glutamate(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_GLUTAMATE;
+}
+
+# The profile's oxytocin transmitter (`oxytocin`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_oxytocin(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_OXYTOCIN;
+}
+
+# The profile's endorphins transmitter (`endorphins`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_endorphins(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_ENDORPHINS;
+}
+
+# The profile's acetylcholine transmitter (`acetylcholine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_acetylcholine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_ACETYLCHOLINE;
+}
+
+# The profile's BDNF transmitter (`bdnf`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_bdnf(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_BDNF;
+}
+
+# The profile's histamine transmitter (`histamine`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_histamine(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_HISTAMINE;
+}
+
+# The profile's endocannabinoid transmitter (`endocannabinoid`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_endocannabinoid(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_ENDOCANNABINOID;
+}
+
+# The profile's orexin transmitter (`orexin`), a pointer into *p.
+#must_use
+#pure
+fn msk_neurotransmitter_profile_orexin(p: *MskNeurotransmitterProfile): *MskTransmitterState {
+    var w = p;
+    return w + _MSK_NTP_OREXIN;
+}
+
 # ── serde (D6, ADR 004) ──
 
 # Appends TransmitterState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).

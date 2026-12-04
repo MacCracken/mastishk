@@ -89,6 +89,21 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **The example** (M8 part 1) — `docs/examples/basic.cyr`, the port of `examples/basic.rs`: a default profile, a
+  dopamine spike, a stress response and five seconds of decay, printed to three decimals. It includes
+  `dist/mastishk.cyr` as a consumer does. `docs/examples/basic.expected` is generated: gen.py reads `basic.rs`'s
+  statements from the Rust text and evaluates them on the f64 model, and refuses any printed value within 10⁻⁹
+  thousandths of a rounding midpoint, so the stdlib's `fmt_float_buf` prints the exact rounding. `scripts/gates.sh`
+  builds and runs it on ELF, PE and aarch64; all three print `basic.expected` byte for byte.
+- **The nested fields' addresses** (M8 part 1, ADR 002 row 25) — an accessor for each Rust public field whose type is
+  a public struct, as BrainState's (row 22): `msk_neurotransmitter_profile_<transmitter>` for the twelve transmitters,
+  `msk_hpa_state_kinetics`, `msk_coupling_params_circuit_gain` and `_region`, `msk_active_drug_profile` and
+  `msk_pharmacology_state_receptors`. Porting the example found the gap: `profile.dopamine.stimulate(0.4)` needed a
+  private offset. ReceptorMap's 19 receptors are reached through `msk_receptor_map_get_mut`, as in Rust.
+  `scripts/surface_parity.py` now checks the rule for every such field (36 more items: neurotransmitter 31 of 31,
+  receptor 70 of 70). Each module's suite tests its accessors (10 assertions in all).
+- **Issue draft** — an addendum to cyrius's open `fmt_float_buf` issue: in-range values next to a midpoint print the
+  other digit (0.15 at 1 decimal prints `0.2`, Rust `0.1`; 494 of the 1,000 values 0.0005…0.9995 at 3 decimals).
 - **biochemistry** (M7 part 2, completing M7) — `src/biochemistry.cyr`, the port of `biochemistry.rs`, in the new
   `[lib.biochemistry]` bundle (`dist/mastishk-biochemistry.cyr`: `[lib]` plus the module; its consumer includes
   rasayan 2.0.1's bundle ahead of it, port plan D5):

@@ -1251,3 +1251,38 @@ every row).
   across the targets, warning-free; function coverage 99% (613 of 616); both fuzz files pass; P5 on ELF with 0
   allocations attempted in both halves; P9 identical on all three targets; surface parity 0 missing
   (biochemistry 13 of 13), the ledger 325 of 325.
+
+### 4.31 The example and the nested fields' addresses (M8 part 1, 2026-12-04)
+
+- **`docs/examples/basic.cyr`**, the port of `examples/basic.rs`, includes `dist/mastishk.cyr` as a consumer does.
+  Its 23 lines of output (18 values at three decimals) are `docs/examples/basic.expected`. gen.py writes that file by
+  reading `basic.rs`'s statements from the Rust text and evaluating them on the f64 model. Any statement it cannot
+  model stops the generator.
+- **Fixed-precision text.** The expected text is each value's exact rounding (Rust's `{:.3}`). The example prints
+  with the stdlib's `fmt_float_buf`, which rounds `(x − ⌊x⌋) · 1000` to binary64 before rounding it to an integer, so
+  a value within an ulp of a midpoint can print the other digit: `0.1235` at three decimals gives `0.124` (Rust
+  `0.123`), and `0.15` at one gives `0.2` (Rust `0.1`). Measured at 6.7.18, five of six such values differ. A model
+  of that path differs on 494 of the 1,000 values 0.0005…0.9995 at three decimals.
+  - gen.py's `fixed3` stops on any printed value whose exact thousandths lie within 10⁻⁹ of a midpoint. That margin is
+    far above the product's error (< 2⁻⁴⁴), and none of the 18 values comes near it.
+  - The gap is drafted as an addendum to cyrius's open issue (`docs/development/issues/`).
+- **Three targets:** the gates build the example for ELF, PE and aarch64 and run each. All three outputs are
+  `basic.expected` byte for byte.
+- **The nested fields' addresses** (ADR 002 row 25). Rust's `profile.dopamine.stimulate(0.4)` calls a method through
+  a public field. In Cyrius a field's address cannot be taken, and the profile's offsets were private, so the example
+  found a gap.
+  - 17 accessors now give those fields as typed pointers into their struct, as BrainState's 28 do (row 22): the
+    profile's twelve transmitters, HpaState's kinetics, CouplingParams' `circuit_gain` and `region`, ActiveDrug's
+    profile and PharmacologyState's receptors.
+  - ReceptorMap's 19 receptor states come through Rust's own `get_mut(subtype)`.
+  - `scripts/surface_parity.py` derives the rule from the Rust text (a `pub` field whose type is a public struct) and
+    checks 36 more items: neurotransmitter 31 of 31, receptor 70 of 70, pharmacology 50 of 50, hpa 17 of 17, coupling
+    32 of 32; 0 missing.
+- **Tests:** each of the four suites checks its accessors' offsets and that a call or store through one lands in the
+  struct (10 assertions). Function coverage is 99% (630 of 633).
+- **Gates:** `scripts/gates.sh` exits 0 in 555 s on its second run. The first failed only `cyrius audit`: the new
+  tests had been inserted between four suites' `main` and its doc comment. The audit step's filter now shows an
+  `undocumented` line, and the stale example `SKIP` is gone. On ELF, `--bounds`, PE and aarch64 the two harnesses
+  read 111,512 ok with 16 accepted and 1,258 ok, one set of summaries; the example matches `basic.expected` on
+  ELF, PE and aarch64; warning-free; coverage 99% (630 of 633); P5 zero growth; surface parity 0 missing, the
+  ledger 325 of 325.

@@ -1,0 +1,94 @@
+# basic.cyr — basic usage of mastishk: exploring neurotransmitter dynamics.
+#
+# The port of mastishk 1.3.0's examples/basic.rs. Its output is docs/examples/basic.expected, which
+# scripts/oracle/gen.py writes from the f64 model, and scripts/gates.sh builds and runs this program on ELF, PE and
+# aarch64 and compares the two. From the repository root:
+#
+#     cyrius distlib
+#     cyrius build docs/examples/basic.cyr build/basic
+#     ./build/basic
+#
+# It includes the [lib] bundle, as a consumer does; the bundle names the stdlib modules it needs, and this program
+# adds fmt for fmt_float_buf.
+
+include "lib/fmt.cyr"
+include "dist/mastishk.cyr"
+
+# Writes the NUL-terminated `text` to stdout.
+fn say(text) {
+    print(text, strlen(text));
+    return 0;
+}
+
+# Writes one line: `label`, x to three decimals (Rust's `{:.3}`), then `tail`.
+fn show(label, x: f64, tail) {
+    var buf[64];
+    say(label);
+    var n = fmt_float_buf(x, &buf, 3);
+    print(&buf, n);
+    say(tail);
+    say("\n");
+    return 0;
+}
+
+# examples/basic.rs's main: a default profile, a dopamine spike, a stress response, then 5 s of decay. 0, or 1 when
+# tick_all refuses its dt.
+fn main(): i64 {
+    alloc_init();
+
+    # Create a default neurochemical profile
+    var profile: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&profile);
+
+    say("=== Initial State ===\n");
+    show("Serotonin:      ", profile.serotonin.level, "");
+    show("Dopamine:       ", profile.dopamine.level, "");
+    show("Norepinephrine: ", profile.norepinephrine.level, "");
+    show("GABA:           ", profile.gaba.level, "");
+    show("Glutamate:      ", profile.glutamate.level, "");
+    var arousal: f64 = msk_neurotransmitter_profile_arousal(&profile);
+    show("Arousal:        ", arousal, "");
+    var reward: f64 = msk_neurotransmitter_profile_reward_sensitivity(&profile);
+    show("Reward sens.:   ", reward, "");
+    var plasticity: f64 = msk_neurotransmitter_profile_plasticity_rate(&profile);
+    show("Plasticity:     ", plasticity, "");
+    var inhibition: f64 = msk_neurotransmitter_profile_inhibition_ratio(&profile);
+    show("Inhibition ratio: ", inhibition, "");
+    say("\n");
+
+    # Simulate a reward event — dopamine spike
+    say("=== Dopamine Spike (reward event) ===\n");
+    msk_transmitter_state_stimulate(msk_neurotransmitter_profile_dopamine(&profile), 0.4);
+    show("Dopamine:       ", profile.dopamine.level, " (elevated)");
+    reward = msk_neurotransmitter_profile_reward_sensitivity(&profile);
+    show("Reward sens.:   ", reward, "");
+    say("\n");
+
+    # Simulate stress — norepinephrine + cortisol (via glutamate)
+    say("=== Stress Response ===\n");
+    msk_transmitter_state_stimulate(msk_neurotransmitter_profile_norepinephrine(&profile), 0.3);
+    msk_transmitter_state_stimulate(msk_neurotransmitter_profile_glutamate(&profile), 0.2);
+    show("Norepinephrine: ", profile.norepinephrine.level, " (elevated)");
+    arousal = msk_neurotransmitter_profile_arousal(&profile);
+    show("Arousal:        ", arousal, " (elevated)");
+    say("\n");
+
+    # Tick forward 5 seconds — watch transmitters decay toward baseline
+    say("=== After 5 seconds (decay toward baseline) ===\n");
+    var t, code = msk_neurotransmitter_profile_tick_all(&profile, 5.0);
+    if (is_err_result(t) == 1) {
+        var name = msk_error_name(code);
+        eprint("tick_all refused its dt: ", 25);
+        eprint(name, strlen(name));
+        eprint("\n", 1);
+        return 1;
+    }
+    show("Dopamine:       ", profile.dopamine.level, "");
+    show("Norepinephrine: ", profile.norepinephrine.level, "");
+    arousal = msk_neurotransmitter_profile_arousal(&profile);
+    show("Arousal:        ", arousal, "");
+    return 0;
+}
+
+var exit_code = main();
+sys_exit_group(exit_code);
