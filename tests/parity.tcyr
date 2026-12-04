@@ -4517,7 +4517,8 @@ fn _par_bs_field_off(k): i64 {
 # dose); 5 fall_asleep; 6 wake_up; 7 n ticks at dt (part 3b); 8 inflammation.infect(x); 9
 # amygdala.perceive_threat(x); 10 neurotransmitter.fire_dopamine_burst(x); 11 circadian.set_photoperiod(x) — then its
 # arousal, its stress and the whole state. A refused synapse or tick ends the row with its error. A lone `v:0` is no
-# op. Op 12 (part 3c) writes the brain as JSON and reads it back.
+# op. Op 12 (part 3c) writes the brain as JSON and reads it back; op 13 (part 3d) appends a snapshot digest
+# (_par_bs_snap) to the row's outputs.
 fn _par_bs_run(b): i64 {
     var r = _par_bs_build(b);
     if (r == 2) { return 1; }
@@ -4529,6 +4530,39 @@ fn _par_bs_run(b): i64 {
     _par_bs_got(b);
     msk_brain_state_drop(b);
     return 1;
+}
+
+# A session's snapshot of the brain at `b` (gen.py's BS_SNAP): arousal, stress, the serotonin, dopamine, NE and ACh
+# levels, the NE baseline, the serotonin synthesis rate, the sleep stage (i:), adenosine, sleep debt, cortisol,
+# allostatic load, the circadian phase, melatonin, the amygdala's activation, the sympathetic tone, the EEG's delta,
+# the TD value, sickness behavior, the modulation multiplier and the 5-HT1A availability.
+fn _par_bs_snap(b) {
+    var ar: f64 = msk_brain_state_arousal(b);
+    var st: f64 = msk_brain_state_stress(b);
+    _par_got_f(ar);
+    _par_got_f(st);
+    var nt = b + _MSK_BS_NEUROTRANSMITTER;
+    _par_got_f(load64(nt));
+    _par_got_f(load64(nt + 32));
+    _par_got_f(load64(nt + 72));
+    _par_got_f(load64(nt + 232));
+    _par_got_f(load64(nt + 80));
+    _par_got_f(load64(nt + 16));
+    _par_got_i(load64(b + _MSK_BS_SLEEP));
+    _par_got_f(load64(b + _MSK_BS_SLEEP + 8));
+    _par_got_f(load64(b + _MSK_BS_SLEEP + 16));
+    _par_got_f(load64(b + _MSK_BS_HPA + 16));
+    _par_got_f(load64(b + _MSK_BS_HPA + 32));
+    _par_got_f(load64(b + _MSK_BS_CIRCADIAN));
+    _par_got_f(load64(b + _MSK_BS_CIRCADIAN + 8));
+    _par_got_f(load64(b + _MSK_BS_AMYGDALA));
+    _par_got_f(load64(b + _MSK_BS_AUTONOMIC));
+    _par_got_f(load64(b + _MSK_BS_EEG));
+    _par_got_f(load64(b + _MSK_BS_TD_LEARNER));
+    _par_got_f(load64(b + _MSK_BS_INFLAMMATION + 24));
+    _par_got_f(load64(b + _MSK_BS_MODULATION));
+    _par_got_f(load64(b + _MSK_BS_PHARMACOLOGY));
+    return 0;
 }
 
 # Builds the BrainState at `b` from its Default through the row's ops (_par_bs_run's list): 1, the brain then the
@@ -4633,6 +4667,9 @@ fn _par_bs_build(b): i64 {
             }
             msk_brain_state_drop(b);
             _msk_copy(b, &nb, 2760);
+            k = k + 1;
+        } elif (op == 13) {
+            _par_bs_snap(b);
             k = k + 1;
         } else {
             msk_brain_state_drop(b);

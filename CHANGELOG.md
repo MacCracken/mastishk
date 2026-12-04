@@ -89,6 +89,18 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **The reference sessions** (M6 part 3d; plan §6.2) — 6 golden rows, class T, all ok at 0 ulp over about 167,000
+  model steps, each a digest of 22 values at every snapshot and the whole brain at its end:
+  - a day and night at the consumer's defaults: awake from 07:00 for 16 h, asleep for 8, at 60 s ticks sub-stepped to
+    1 s (86,400 steps), hourly snapshots;
+  - three days of rumination and threat, then three of recovery; an infection over two days; the 21-day SSRI course
+    of a daily sertraline dose; an amphetamine dose over 12 h and its week-long washout (60 s sub-steps);
+  - Rust's dt-independence scenario at 16 ms for 600 s (37,500 steps), completing 16 ms to 600 s.
+  The rows gain a `snap` op; gen.py now takes 48 s for the corpus.
+- **P5, BrainState's half** — `scripts/probes/p5_soak.cyr` runs Rust's bench brain with the pharmacology bench's
+  three drugs for 10⁶ ticks of 16 ms on an allocator that refuses everything, after a 10⁴-tick warm-up: every tick
+  Ok, 0 allocations attempted, 0 bytes of heap growth, every buffer's capacity unchanged, the three drugs active
+  throughout (D8). `run.sh` gates both halves.
 - **brain, BrainState's serde and Debug** (M6 part 3c) — in `src/brain.cyr`:
   - `msk_brain_state_to_json(_a)`: serde_json's text, each field's own under its name in declaration order (the
     pharmacology's absorption cache skipped, as its serde skips it);

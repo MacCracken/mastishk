@@ -8292,7 +8292,29 @@ def bs_stress(st):
 
 
 BS_OPS = {"set": 1, "pop": 2, "syn": 3, "drug": 4, "sleep": 5, "wake": 6, "tick": 7, "infect": 8, "threat": 9,
-          "burst": 10, "photo": 11, "reload": 12}
+          "burst": 10, "photo": 11, "reload": 12, "snap": 13}
+
+# A session's snapshot (op 13, M6 part 3d): arousal, stress, then these words, (field, word) with the sleep stage an
+# integer: the serotonin, dopamine, NE and ACh levels, the NE baseline and the serotonin synthesis rate; the stage,
+# adenosine and sleep debt; cortisol and allostatic load; the circadian phase and melatonin; the amygdala's
+# activation, the sympathetic tone, the EEG's delta, the TD value, sickness behavior, the modulation's multiplier; and
+# the 5-HT1A availability (the pharmacology's first word).
+BS_SNAP = [("neurotransmitter", 0), ("neurotransmitter", 4), ("neurotransmitter", 9), ("neurotransmitter", 29),
+           ("neurotransmitter", 10), ("neurotransmitter", 2), ("sleep", 0), ("sleep", 1), ("sleep", 2), ("hpa", 2),
+           ("hpa", 4), ("circadian", 0), ("circadian", 1), ("amygdala", 0), ("autonomic", 0), ("eeg", 0),
+           ("td_learner", 0), ("inflammation", 3), ("modulation", 0), ("pharmacology", 0)]
+
+
+def bs_snap(st):
+    out = [f(bs_arousal(st)), f(bs_stress(st))]
+    for name, k in BS_SNAP:
+        if name == "pharmacology":
+            out.append(f(st[name].rc[k]))
+        elif name == "sleep" and k == 0:
+            out.append(i(st[name][0]))
+        else:
+            out.append(f(st[name][k]))
+    return out
 
 
 def bs_run(ops, keep=False):
@@ -8302,11 +8324,16 @@ def bs_run(ops, keep=False):
     fall_asleep; ("wake",) wake_up; ("tick", dt, n) n ticks (part 3b; a refusal ends the row); ("infect", x)
     inflammation.infect; ("threat", x) amygdala.perceive_threat; ("burst", x) neurotransmitter.fire_dopamine_burst;
     ("photo", x) circadian.set_photoperiod; ("reload",) written as JSON and read back (part 3c). Returns (input
-    tokens, output tokens): arousal, stress, then the whole state; with `keep`, the state too."""
+    tokens, output tokens): each ("snap",)'s digest (bs_snap; part 3d), then arousal, stress and the whole state;
+    with `keep`, the state too."""
     st = bs_default()
     ins = []
+    snaps = []
     for op in ops:
         ins.append(i(BS_OPS[op[0]]))
+        if op[0] == "snap":
+            snaps += bs_snap(st)
+            continue
         if op[0] == "reload":
             st = serde_bs(py_json(bs_json(st).encode()))
             continue
@@ -8315,7 +8342,7 @@ def bs_run(ops, keep=False):
             for _ in range(op[2]):
                 err = bs_tick(st, op[1])
                 if err:
-                    return (ins, [g.err(err)], st) if keep else (ins, [g.err(err)])
+                    return (ins, snaps + [g.err(err)], st) if keep else (ins, snaps + [g.err(err)])
             continue
         if op[0] in ("infect", "threat", "burst", "photo"):
             x = op[1]
@@ -8354,7 +8381,7 @@ def bs_run(ops, keep=False):
         elif st["sleep"][0] != SL_WAKE:
             st["sleep"] = sl_wake_up(st["sleep"])
             st["circadian"][6] = st["circadian"][0]
-    outs = [f(bs_arousal(st)), f(bs_stress(st))] + bs_toks(st)
+    outs = snaps + [f(bs_arousal(st)), f(bs_stress(st))] + bs_toks(st)
     return (ins, outs, st) if keep else (ins, outs)
 
 
@@ -8406,6 +8433,7 @@ def bs_rows(m):
         m.row("brain::BrainState::run", "B", ins or [g.v(0)], outs)
     bs_tick_rows(m)
     bs_serde_rows(m)
+    bs_session_rows(m)
 
 
 def bs_tick_rows(m):
@@ -8862,6 +8890,30 @@ def bs_serde_rows(m):
         [("burst", 0.5), ("tick", 0.25, 4), ("reload",), ("tick", 0.25, 36)],
     ]
     for ops in runs:
+        ins, outs = bs_run(ops)
+        m.row("brain::BrainState::run", "T", ins, outs)
+
+
+def bs_session_rows(m):
+    """The reference sessions (M6 part 3d; plan §6.2), class T, each a snapshot digest along the way and the whole
+    state at its end: a day and night at the consumer's defaults (sub-stepped 1 s), stress and recovery, an
+    infection, the 21-day SSRI course, an amphetamine dose and its washout, and dt-independence at 16 ms."""
+    pre = dict(ph_presets())
+    K, S, C, CP = BS_K, BS_K["sleep"], BS_K["circadian"], BS_K["coupling"]
+    circuit = [("pop", "excitatory", 0.5, 0.1, True), ("pop", "inhibitory", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+               ("syn", 1, 0, -0.3)]
+    hourly = lambda dt, hours: [("tick", dt, round(3600.0 / dt)), ("snap",)] * hours  # noqa: E731
+    day = circuit + [("set", C, 0, 7.0), ("snap",)] + hourly(60.0, 16) + [("sleep",)] + hourly(60.0, 8) + [("wake",),
+                                                                                                         ("snap",)]
+    stress = [("set", CP, 18, 60.0), ("set", K["dmn"], 3, 0.8), ("threat", 0.9)] + \
+        [("tick", 600.0, 72), ("snap",)] * 6 + [("set", K["dmn"], 3, 0.0)] + [("tick", 600.0, 72), ("snap",)] * 6
+    infection = [("set", CP, 18, 60.0), ("infect", 0.9)] + [("tick", 600.0, 36), ("snap",)] * 8
+    ssri = [("set", CP, 18, 60.0)] + [("drug", pre["ssri_sertraline"], 0.6), ("tick", 600.0, 144), ("snap",)] * 21
+    amph = [("set", CP, 18, 60.0), ("drug", pre["stimulant_amphetamine"], 0.5)] + [("tick", 600.0, 6), ("snap",)] * 12 + \
+        [("set", CP, 18, 600.0)] + [("tick", 600.0, 144), ("snap",)] * 7
+    dt16 = circuit + [("set", K["dmn"], 3, 0.5), ("infect", 0.5), ("threat", 0.8),
+                      ("drug", pre["stimulant_methylphenidate"], 0.5), ("tick", 0.016, 37500)]
+    for ops in (day, stress, infection, ssri, amph, dt16):
         ins, outs = bs_run(ops)
         m.row("brain::BrainState::run", "T", ins, outs)
 

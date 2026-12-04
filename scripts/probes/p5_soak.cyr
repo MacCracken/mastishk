@@ -1,9 +1,12 @@
-# Probe 5 (port plan §5 step 9, D8), the network half (M5b part 2; BrainState's half comes with it at M6): a 10^6-tick
-# soak of Rust's active bench network (benches/benchmarks.rs: 100 neurons, 300 synapses, STDP on, every neuron
-# driven), at 0.5 ms a tick. After a 10^4-tick warm-up on the freelist, the network's owner becomes a test allocator
-# that refuses every allocation and counts each attempt, and the soak runs on it. run.sh requires every tick Ok, no
-# allocation attempted, the global heap's use unchanged and every buffer's capacity unchanged: no heap growth after
-# warm-up. The spike count, the in-flight high-water mark and the tick's cost are printed, not gated.
+# Probe 5 (port plan §5 step 9, D8): two 10^6-tick soaks, each after a 10^4-tick warm-up on the freelist, with its
+# owner then a test allocator that refuses every allocation and counts each attempt. run.sh requires, for each, every
+# tick Ok, no allocation attempted, the global heap's use unchanged and every buffer's capacity unchanged: no heap
+# growth after warm-up. Counts and the tick's cost are printed, not gated.
+# - The network half (M5b part 2): Rust's active bench network (benches/benchmarks.rs: 100 neurons, 300 synapses,
+#   STDP on, every neuron driven), at 0.5 ms a tick.
+# - The BrainState half (M6 part 3d): Rust's bench brain (two populations, a synapse each way) with the pharmacology
+#   bench's three drugs (amphetamine, sertraline and alprazolam, 0.5 each), at 16 ms a tick: 4.4 simulated hours, every
+#   drug active throughout. The circuit's and the pharmacology's owner both become the refusing allocator.
 #
 #   cyrius build scripts/probes/p5_soak.cyr build/probes/p5_soak && ./build/probes/p5_soak
 
@@ -18,9 +21,39 @@ include "src/logging.cyr"
 include "src/json.cyr"
 include "src/debug.cyr"
 include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
+include "src/pharmacology_data.cyr"
+include "src/pharmacology.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
+include "src/inflammation_data.cyr"
+include "src/inflammation.cyr"
+include "src/gut_brain_data.cyr"
+include "src/gut_brain.cyr"
+include "src/autonomic_data.cyr"
+include "src/autonomic.cyr"
+include "src/regions_data.cyr"
+include "src/regions.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+include "src/eeg_data.cyr"
+include "src/eeg.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
 include "src/spiking_data.cyr"
 include "src/spike_heap.cyr"
 include "src/spiking.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
+include "src/brain_data.cyr"
+include "src/brain.cyr"
 include "lib/bench.cyr"
 
 # Rust's active bench network: every fifth neuron fast-spiking (driven at 5), the other even ones regular-spiking (6),
@@ -75,9 +108,9 @@ fn p5_say(label, n): i64 {
     return 0;
 }
 
-# The warm-up, the soak on the refusing allocator, and the verdict: 0 with "p5: zero growth after warm-up", or 1.
-fn main(): i64 {
-    alloc_init();
+# The network half: the warm-up, the soak on the refusing allocator, and the verdict: 0 with "p5: zero growth after
+# warm-up", or 1.
+fn p5_network(): i64 {
     var net: MskSpikingNetwork;
     p5_net(&net);
     var bad = 0;
@@ -134,6 +167,93 @@ fn main(): i64 {
         return 0;
     }
     println("p5: FAILED");
+    return 1;
+}
+
+# Administers preset `which` (1 amphetamine, 2 sertraline, 3 alprazolam) at 0.5 to the brain at `b`.
+fn p5_dose(b: *MskBrainState, which) {
+    var dp: MskDrugProfile;
+    if (which == 1) { var t1, v1 = msk_drug_profile_stimulant_amphetamine(&dp); }
+    if (which == 2) { var t2, v2 = msk_drug_profile_ssri_sertraline(&dp); }
+    if (which == 3) { var t3, v3 = msk_drug_profile_benzodiazepine_alprazolam(&dp); }
+    var t, v = msk_brain_state_administer_drug(b, &dp, 0.5);
+    return 0;
+}
+
+# The BrainState half: the bench brain with three drugs, the warm-up, the soak with its circuit and pharmacology on the
+# refusing allocator, and the verdict: 0 with "p5 brain: zero growth after warm-up", or 1.
+fn p5_brain(): i64 {
+    var b: MskBrainState;
+    var td, vd = msk_brain_state_default(&b);
+    var c: *MskCircuit = msk_brain_state_circuit(&b);
+    var pe: MskNeuralPopulation;
+    var t1, v1 = msk_neural_population_new(&pe, "excitatory", 10, 0.5, 0.1, 1);
+    var t2, v2 = msk_circuit_add_population(c, &pe);
+    var pi: MskNeuralPopulation;
+    var t3, v3 = msk_neural_population_new(&pi, "inhibitory", 10, 0.2, 0.2, 0);
+    var t4, v4 = msk_circuit_add_population(c, &pi);
+    var t5, v5 = msk_circuit_add_synapse(c, 0, 1, 0.5);
+    var t6, v6 = msk_circuit_add_synapse(c, 1, 0, -0.3);
+    p5_dose(&b, 1);
+    p5_dose(&b, 2);
+    p5_dose(&b, 3);
+    var bad = 0;
+    var k = 0;
+    while (k < 10000) {
+        var t, v = msk_brain_state_tick(&b, 0.016);
+        if (is_err_result(t) == 1) { bad = bad + 1; }
+        k = k + 1;
+    }
+    var cw = c;
+    var pw = msk_brain_state_pharmacology(&b);
+    var cap0 = load64(cw + _MSK_CI_POPS + 16);
+    var cap1 = load64(cw + _MSK_CI_SYNS + 16);
+    var cap2 = load64(cw + _MSK_CI_SCRATCH + 16);
+    var cap3 = load64(pw + _MSK_PS_DRUGS + 16);
+    var keep_c = b.circuit.owner;
+    var keep_p = b.pharmacology.owner;
+    var refuse = test_allocator();
+    test_allocator_fail_after(refuse, 0);
+    b.circuit.owner = refuse;
+    b.pharmacology.owner = refuse;
+    var bn = bench_new("p5 brain: bench brain with three drugs, 16 ms tick on the refusing allocator");
+    var used0 = alloc_used();
+    bench_batch_start(bn);
+    k = 0;
+    while (k < 1000000) {
+        var t7, v7 = msk_brain_state_tick(&b, 0.016);
+        if (is_err_result(t7) == 1) { bad = bad + 1; }
+        k = k + 1;
+    }
+    bench_batch_stop(bn, 1000000);
+    var used1 = alloc_used();
+    var attempts = test_allocator_alloc_count(refuse);
+    var grown = 0;
+    if (load64(cw + _MSK_CI_POPS + 16) != cap0 || load64(cw + _MSK_CI_SYNS + 16) != cap1) { grown = grown + 1; }
+    if (load64(cw + _MSK_CI_SCRATCH + 16) != cap2 || load64(pw + _MSK_PS_DRUGS + 16) != cap3) { grown = grown + 1; }
+    p5_say("p5 brain: ticks after warm-up 1000000, refused or failed: ", bad);
+    p5_say("p5 brain: allocations attempted: ", attempts);
+    p5_say("p5 brain: global heap growth (bytes): ", used1 - used0);
+    p5_say("p5 brain: buffers whose capacity changed: ", grown);
+    p5_say("p5 brain: drugs active at the end: ", b.pharmacology.n_active_drugs);
+    bench_report(bn);
+    b.circuit.owner = keep_c;
+    b.pharmacology.owner = keep_p;
+    msk_brain_state_drop(&b);
+    if (bad == 0 && attempts == 0 && used1 == used0 && grown == 0) {
+        println("p5 brain: zero growth after warm-up");
+        return 0;
+    }
+    println("p5 brain: FAILED");
+    return 1;
+}
+
+# Both halves: 0 when both hold, or 1.
+fn main(): i64 {
+    alloc_init();
+    var r1 = p5_network();
+    var r2 = p5_brain();
+    if (r1 == 0 && r2 == 0) { return 0; }
     return 1;
 }
 

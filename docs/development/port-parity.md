@@ -1153,3 +1153,32 @@ every row).
   `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (562 of 565); P5
   on ELF with 0 allocations attempted; surface parity 0 missing (brain 51 of 51), the ledger 301 of 325 with every
   due test ported.
+
+### 4.28 The reference sessions and P5's BrainState half (M6 part 3d, 2026-12-04)
+
+- **The sessions** (plan §6.2), 6 rows, class T, all ok at 0 ulp: the model's composed tick and the port's agree on
+  every word over about 167,000 steps. A row's `snap` op appends a 22-value digest (arousal, stress, the serotonin,
+  dopamine, NE and ACh levels, the NE baseline, the serotonin synthesis rate, the sleep stage, adenosine, sleep debt,
+  cortisol, allostatic load, the circadian phase, melatonin, the amygdala's activation, sympathetic tone, the EEG's
+  delta, the TD value, sickness behavior, the modulation multiplier, the 5-HT1A availability); the whole brain follows
+  at the end. A whole state per snapshot would overrun a row's 8,448 output tokens.
+  - **A day and night at the consumer's defaults:** the test circuit, 07:00, 16 h awake, `fall_asleep`, 8 h, `wake_up`,
+    at 60 s ticks sub-stepped to 1 s (86,400 steps), a snapshot each hour.
+  - **Stress:** rumination 0.8 and a threat of 0.9 for three days, then three days without, snapshots every 12 h.
+  - **Infection:** 0.9, two days, every 6 h. **SSRI:** a daily sertraline dose of 0.6 for 21 days, daily (the course
+    `test_ssri_therapeutic_lag` asserts on). **Amphetamine:** 0.5, every hour for 12 h, then a week of washout at
+    600 s steps, daily. These four sub-step at 60 s.
+  - **dt-independence at 16 ms:** Rust's scenario for 600 s (37,500 steps), with 0.1, 1, 60 and 600 s (§4.26).
+- **gen.py** takes 48 s for the corpus (30 s of it these sessions, at ~180 µs a model step).
+- **P5's BrainState half:** Rust's bench brain with the pharmacology bench's three drugs (amphetamine, sertraline,
+  alprazolam, 0.5 each), 10⁴ ticks of 16 ms on the freelist, then the circuit's and pharmacology's owner set to a
+  test allocator that refuses everything, and 10⁶ more (4.4 h simulated, the drugs active throughout): every tick Ok,
+  0 allocations attempted, 0 bytes of global heap growth, no buffer's capacity changed. The tick took 10.4 µs there
+  on a loaded machine (printed, not gated). `run.sh` gates both halves.
+- **The ledger** keeps brain scheduled: brain.rs's `test_outputs_independent_of_tick_rate` and the integration bridge
+  test call `bridge::brain_mood_modifiers` (M7; state.md asks the maintainer). Every other brain test is ported.
+- **Gates:** `scripts/gates.sh` exits 0 in 516 s: 110,720 rows ok and 16 accepted on ELF, `--bounds`, PE and
+  aarch64, one parity summary across them, warning-free; function coverage 99% (562 of 565); P5 on ELF with 0
+  allocations attempted in both halves; surface parity 0 missing, the ledger 301 of 325 with every due test ported.
+  The first run, at a load rising to 8, lost `tests/debug.tcyr`'s summary under wine (exit 0, output cut: the known
+  truncation; the suite is unchanged here); `cyrius test --win` then passed alone twice, and the rerun passed whole.

@@ -13,9 +13,10 @@
 # - p3 (the spike heap) must give its reference's trace (scripts/probes/p3_spike_heap.py) on four traces and a
 #   10^6-operation one on ELF, and one trace on aarch64 and PE.
 # - p2 (BrainState's shape) checks its own claims and exits 1 if one fails (ELF and aarch64).
-# - p5 (the soak, D8) runs Rust's active bench network for 10^6 ticks on an allocator that refuses everything, after a
-#   10^4-tick warm-up: every tick Ok, no allocation attempted, the global heap and every capacity unchanged (ELF; the
-#   ~10 s run is the tick's own cost, and the property is the allocation policy, not the target). M6 adds BrainState.
+# - p5 (the soaks, D8) runs Rust's active bench network, then its bench BrainState with three drugs (M6), each for 10^6
+#   ticks on an allocator that refuses everything, after a 10^4-tick warm-up: every tick Ok, no allocation attempted,
+#   the global heap and every capacity unchanged (ELF; the ~20 s run is the ticks' own cost, and the property is the
+#   allocation policy, not the target).
 # - p8 (JSON) must find fmtf's serde_json and Display forms identical to scripts/probes/p8_json.py's on every double, and
 #   bayan's reads of every 1.x f32 text exact, as a number and through a document's value tree (ELF, aarch64, PE).
 # - p9 (rasayan 2.0.1, `cyrius deps --features biochemistry`) must build warning-free beside mastishk's modules and give
@@ -127,14 +128,17 @@ for t in elf aarch64; do
     fi
 done
 
-# p5: the soak, on ELF.
+# p5: the two soaks (the spiking network, then BrainState with three drugs), on ELF.
 "./$OUT/p5_soak" > "$OUT/p5-elf.out" 2>&1
 rc=$?
-if [ "$rc" -eq 0 ] && grep -q '^p5: zero growth after warm-up' "$OUT/p5-elf.out"; then
+if [ "$rc" -eq 0 ] && grep -q '^p5: zero growth after warm-up' "$OUT/p5-elf.out" \
+    && grep -q '^p5 brain: zero growth after warm-up' "$OUT/p5-elf.out"; then
     echo "probe p5-elf: 10^6 ticks, $(grep -E '^p5: (allocations|global|buffers)' "$OUT/p5-elf.out" | sed 's/^p5: //' \
         | paste -sd ';' | sed 's/;/; /g'); zero growth"
+    echo "probe p5-elf brain: 10^6 ticks, $(grep -E '^p5 brain: (allocations|global|buffers)' "$OUT/p5-elf.out" \
+        | sed 's/^p5 brain: //' | paste -sd ';' | sed 's/;/; /g'); zero growth"
 else
-    grep '^p5:' "$OUT/p5-elf.out" | sed "s/^/  [elf] /"
+    grep '^p5' "$OUT/p5-elf.out" | sed "s/^/  [elf] /"
     FAILED+=("probe p5 on elf")
 fi
 
