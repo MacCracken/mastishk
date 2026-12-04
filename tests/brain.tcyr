@@ -748,6 +748,116 @@ fn full_system_24hr_stability_with_all_subsystems() {
     return 0;
 }
 
+# The index of the C string `want` in the `n` bytes at `p`, or -1.
+fn find(p, n, want): i64 {
+    var m = strlen(want);
+    var k = 0;
+    while (k + m <= n) {
+        if (memeq(p + k, want, m) == 1) { return k; }
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+
+# The `n` bytes at `p` without the `len` bytes from `at`, into a new buffer at *out: its length.
+fn cut(p, n, at, len, out): i64 {
+    var q = alloc(n + 1);
+    memcpy(q, p, at);
+    memcpy(q + at, p + at + len, n - at - len);
+    store64(out, q);
+    return n - len;
+}
+
+# rust src/brain.rs: test_serde_roundtrip
+fn serde_roundtrip() {
+    test_group("brain: test_serde_roundtrip");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    var sb = str_builder_new();
+    var t, v = msk_brain_state_to_json(sb, &b);
+    var b2: MskBrainState;
+    var t2, v2 = msk_brain_state_from_json(load64(sb), load64(sb + 8), &b2);
+    assert_eq(ok(t) == 1 && ok(t2) == 1, 1, "written and read");
+    assert_eq(near(b2.neurotransmitter.serotonin.level, b.neurotransmitter.serotonin.level), 1, "serotonin survives");
+    assert_eq(b2.circuit.n_populations, 2, "two populations");
+    msk_brain_state_drop(&b);
+    msk_brain_state_drop(&b2);
+    return 0;
+}
+
+# rust src/brain.rs: test_loads_state_saved_before_modulation_field
+fn loads_state_saved_before_modulation_field() {
+    test_group("brain: test_loads_state_saved_before_modulation_field");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    var sb = str_builder_new();
+    var t, v = msk_brain_state_to_json(sb, &b);
+    var p = load64(sb);
+    var n = load64(sb + 8);
+    var at = find(p, n, ",\"modulation\":");
+    var q1[8];
+    var n1 = cut(p, n, at, n - 1 - at, &q1);
+    var drop2 = ",\"max_step_seconds\":1.0";
+    var at2 = find(load64(&q1), n1, drop2);
+    var q2[8];
+    var n2 = cut(load64(&q1), n1, at2, strlen(drop2), &q2);
+    assert_eq(at > 0 && at2 > 0 && find(load64(&q2), n2, "modulation") < 0, 1, "a save without either field");
+    var c: MskBrainState;
+    var t2, v2 = msk_brain_state_from_json(load64(&q2), n2, &c);
+    assert_eq(ok(t2), 1, "it loads");
+    var d: f64 = c.coupling.max_step_seconds - 1.0;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < _MSK_GUARD_EPSILON, 1, "max_step_seconds reads as 1.0");
+    var t3, v3 = msk_brain_state_tick(&c, 1.0);
+    assert_eq(ok(t3), 1, "and ticks");
+    msk_brain_state_drop(&b);
+    msk_brain_state_drop(&c);
+    return 0;
+}
+
+# rust src/brain.rs: test_non_finite_dt_rejected_without_side_effects
+fn non_finite_dt_rejected_without_side_effects() {
+    test_group("brain: test_non_finite_dt_rejected_without_side_effects");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    var before = str_builder_new();
+    var t1, v1 = msk_brain_state_to_json(before, &b);
+    var z: f64 = 0.0;
+    var nan: f64 = z / z;
+    var inf: f64 = 1.0 / z;
+    var t2, v2 = msk_brain_state_tick(&b, nan);
+    assert_eq(v2, MSK_ERR_NON_FINITE_TIME_DELTA, "NaN is NonFiniteTimeDelta");
+    var t3, v3 = msk_brain_state_tick(&b, inf);
+    assert_eq(is_err_result(t3), 1, "inf is an error");
+    var after = str_builder_new();
+    var t4, v4 = msk_brain_state_to_json(after, &b);
+    var same = 0;
+    if (load64(before + 8) == load64(after + 8) && memeq(load64(before), load64(after), load64(after + 8)) == 1) {
+        same = 1;
+    }
+    assert_eq(same, 1, "the JSON is unchanged");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_brain_state_serde_roundtrip
+fn brain_state_serde_roundtrip() {
+    test_group("brain: tests/integration.rs test_brain_state_serde_roundtrip");
+    var b: MskBrainState;
+    var t0, v0 = msk_brain_state_default(&b);
+    var t1, v1 = msk_brain_state_tick(&b, 1.0);
+    var sb = str_builder_new();
+    var t, v = msk_brain_state_to_json(sb, &b);
+    var b2: MskBrainState;
+    var t2, v2 = msk_brain_state_from_json(load64(sb), load64(sb + 8), &b2);
+    assert_eq(ok(t2), 1, "read back");
+    assert_eq(near(b2.neurotransmitter.serotonin.level, b.neurotransmitter.serotonin.level), 1, "serotonin");
+    assert_eq(near(b2.hpa.cortisol, b.hpa.cortisol), 1, "cortisol");
+    msk_brain_state_drop(&b);
+    msk_brain_state_drop(&b2);
+    return 0;
+}
+
 # ── beyond the Rust tests ──
 
 # The six Defaults, field by field (Rust's literals).
@@ -1122,6 +1232,59 @@ fn tick_refusals_and_events() {
     return 0;
 }
 
+# A drugged brain an hour in, written, read and written again: the same text, byte for byte (the absorption cache,
+# serde-skipped, starts empty). Debug nests each field's; a refused document leaves *out untouched; both writers
+# refuse on a refusing allocator without passing the buffer.
+fn brain_serde() {
+    test_group("brain: BrainState through serde and Debug");
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    var tg1 = give(&b, 1, 0.5);
+    var tg2 = give(&b, 5, 0.3);
+    b.dmn.rumination = 0.4;
+    var r = ticks(&b, 60.0, 60);
+    var s1 = str_builder_new();
+    var t1, v1 = msk_brain_state_to_json(s1, &b);
+    var c: MskBrainState;
+    var t2, v2 = msk_brain_state_from_json(load64(s1), load64(s1 + 8), &c);
+    var s2 = str_builder_new();
+    var t3, v3 = msk_brain_state_to_json(s2, &c);
+    var same = 0;
+    if (load64(s1 + 8) == load64(s2 + 8) && memeq(load64(s1), load64(s2), load64(s1 + 8)) == 1) { same = 1; }
+    assert_eq(ok(t2) == 1 && same == 1, 1, "write, read, write: the same text");
+    assert_eq(c.pharmacology.n_active_drugs == 2 && c.circuit.n_synapses == 2, 1, "the drugs and synapses read");
+    var t4, v4 = msk_brain_state_tick(&c, 1.0);
+    var t5, v5 = msk_brain_state_tick(&b, 1.0);
+    var s3 = str_builder_new();
+    var t6, v6 = msk_brain_state_to_json(s3, &c);
+    var s4 = str_builder_new();
+    var t7, v7 = msk_brain_state_to_json(s4, &b);
+    same = 0;
+    if (load64(s3 + 8) == load64(s4 + 8) && memeq(load64(s3), load64(s4), load64(s3 + 8)) == 1) { same = 1; }
+    assert_eq(same, 1, "and both tick on identically");
+    var d = str_builder_new();
+    var t8, v8 = msk_brain_state_debug(default_alloc(), d, 0, &c);
+    var head = "BrainState { neurotransmitter: NeurotransmitterProfile { serotonin: TransmitterState { level: ";
+    assert_eq(memeq(load64(d), head, strlen(head)), 1, "Debug nests the profile");
+    var keep: MskBrainState;
+    store64(&keep, 77);
+    var t9, v9 = msk_brain_state_from_json("[1,2,3]", 7, &keep);
+    assert_eq(v9 == MSK_ERR_DESERIALIZE && load64(&keep) == 77, 1, "a refused document leaves *out");
+    var fa = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var ta, va = msk_brain_state_to_json_a(fa, &hdr, &c);
+    var tb, vb = msk_brain_state_debug(fa, &hdr, 1, &c);
+    assert_eq(va == MSK_ERR_OUT_OF_MEMORY && vb == MSK_ERR_OUT_OF_MEMORY && load64(&hdr + 8) <= 8, 1,
+      "both writers refuse on a refusing allocator");
+    msk_brain_state_drop(&b);
+    msk_brain_state_drop(&c);
+    return 0;
+}
+
 # Every writer into an 8-byte builder on a refusing allocator: Err(MSK_ERR_OUT_OF_MEMORY), never an exit, never past
 # the buffer.
 fn refused_writers() {
@@ -1266,6 +1429,10 @@ fn main() {
     eeg_delta_dominant_during_nrem3();
     photoperiod_winter_reduces_serotonin_modifier();
     full_system_24hr_stability_with_all_subsystems();
+    serde_roundtrip();
+    loads_state_saved_before_modulation_field();
+    non_finite_dt_rejected_without_side_effects();
+    brain_state_serde_roundtrip();
     age_pfc_maturation_curve();
     age_dopamine_decline();
     serde_interoceptive_state();
@@ -1283,6 +1450,7 @@ fn main() {
     brain_copies();
     brain_sleep_methods();
     tick_refusals_and_events();
+    brain_serde();
     refused_writers();
     events();
     return assert_summary();

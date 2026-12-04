@@ -4517,8 +4517,24 @@ fn _par_bs_field_off(k): i64 {
 # dose); 5 fall_asleep; 6 wake_up; 7 n ticks at dt (part 3b); 8 inflammation.infect(x); 9
 # amygdala.perceive_threat(x); 10 neurotransmitter.fire_dopamine_burst(x); 11 circadian.set_photoperiod(x) — then its
 # arousal, its stress and the whole state. A refused synapse or tick ends the row with its error. A lone `v:0` is no
-# op.
+# op. Op 12 (part 3c) writes the brain as JSON and reads it back.
 fn _par_bs_run(b): i64 {
+    var r = _par_bs_build(b);
+    if (r == 2) { return 1; }
+    if (r != 1) { return r; }
+    var ar: f64 = msk_brain_state_arousal(b);
+    var st: f64 = msk_brain_state_stress(b);
+    _par_got_f(ar);
+    _par_got_f(st);
+    _par_bs_got(b);
+    msk_brain_state_drop(b);
+    return 1;
+}
+
+# Builds the BrainState at `b` from its Default through the row's ops (_par_bs_run's list): 1, the brain then the
+# caller's to drop; 2 when a refused synapse, tick or reload ended the row with its error (the brain dropped); -1 for
+# an unusable row.
+fn _par_bs_build(b): i64 {
     var t, v = msk_brain_state_default(b);
     if (is_err_result(t) == 1) { return 0 - 1; }
     var n = _par_in_n;
@@ -4553,7 +4569,7 @@ fn _par_bs_run(b): i64 {
             if (is_err_result(t3) == 1) {
                 _par_got_err(v3);
                 msk_brain_state_drop(b);
-                return 1;
+                return 2;
             }
             k = k + 4;
         } elif (op == 4) {
@@ -4585,7 +4601,7 @@ fn _par_bs_run(b): i64 {
                 if (is_err_result(t7) == 1) {
                     _par_got_err(v7);
                     msk_brain_state_drop(b);
-                    return 1;
+                    return 2;
                 }
                 j = j + 1;
             }
@@ -4597,15 +4613,77 @@ fn _par_bs_run(b): i64 {
             if (op == 10) { msk_neurotransmitter_profile_fire_dopamine_burst(msk_brain_state_neurotransmitter(b), x); }
             if (op == 11) { msk_circadian_state_set_photoperiod(msk_brain_state_circadian(b), x); }
             k = k + 2;
+        } elif (op == 12) {
+            if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+            var sb = _par_jsb;
+            store64(sb + 8, 0);
+            var t8, v8 = msk_brain_state_to_json(sb, b);
+            if (is_err_result(t8) == 1) {
+                msk_brain_state_drop(b);
+                return 0 - 1;
+            }
+            if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+            reset_via(_par_jarena);
+            var nb[2760];
+            var t9, v9 = msk_brain_state_from_json_a(_par_jarena, load64(sb), load64(sb + 8), &nb);
+            if (is_err_result(t9) == 1) {
+                _par_got_err(v9);
+                msk_brain_state_drop(b);
+                return 2;
+            }
+            msk_brain_state_drop(b);
+            _msk_copy(b, &nb, 2760);
+            k = k + 1;
         } else {
             msk_brain_state_drop(b);
             return 0 - 1;
         }
     }
-    var ar: f64 = msk_brain_state_arousal(b);
-    var st: f64 = msk_brain_state_stress(b);
-    _par_got_f(ar);
-    _par_got_f(st);
+    return 1;
+}
+
+# BrainState's to_json and debug rows: a brain built by the row's ops (_par_bs_build), written: its serde_json text,
+# or its `{:?}` and `{:#?}`.
+fn _par_bs_text(debug): i64 {
+    var b = _par_bs_buf();
+    var r = _par_bs_build(b);
+    if (r != 1) { return 0 - 1; }
+    if (_par_jsb == 0) { _par_jsb = str_builder_new(); }
+    var sb = _par_jsb;
+    var e = 0;
+    var alt = 0;
+    while (alt < 2) {
+        store64(sb + 8, 0);
+        if (debug == 1) {
+            var t, v = msk_brain_state_debug(default_alloc(), sb, alt, b);
+            e = e | is_err_result(t);
+        } else {
+            var t2, v2 = msk_brain_state_to_json(sb, b);
+            e = e | is_err_result(t2);
+            alt = 1;
+        }
+        _par_got_text(load64(sb), load64(sb + 8));
+        alt = alt + 1;
+    }
+    msk_brain_state_drop(b);
+    if (e != 0) { return 0 - 1; }
+    return 1;
+}
+
+# BrainState's from_json rows: a document in; the whole state read, or E:Deserialize.
+fn _par_bs_read(): i64 {
+    if (_par_in_n != 1) { return 0 - 1; }
+    if (_par_jarena == 0) { _par_jarena = arena_allocator_growable(65536); }
+    reset_via(_par_jarena);
+    var lw[8];
+    var p = _par_in_bytes(0, &lw);
+    if (p == 0) { return 0 - 1; }
+    var b = _par_bs_buf();
+    var t, v = msk_brain_state_from_json_a(_par_jarena, p, load64(&lw), b);
+    if (is_err_result(t) == 1) {
+        _par_got_err(v);
+        return 1;
+    }
     _par_bs_got(b);
     msk_brain_state_drop(b);
     return 1;
@@ -4623,6 +4701,9 @@ fn _par_brain(fp, fl): i64 {
         return 1;
     }
     if (_par_eq(fp, fl, "brain::BrainState::run") == 1) { return _par_bs_run(_par_bs_buf()); }
+    if (_par_eq(fp, fl, "brain::BrainState::to_json") == 1) { return _par_bs_text(0); }
+    if (_par_eq(fp, fl, "brain::BrainState::debug") == 1) { return _par_bs_text(1); }
+    if (_par_eq(fp, fl, "brain::BrainState::from_json") == 1) { return _par_bs_read(); }
     if (_par_eq(fp, fl, "brain::scale_odds") == 1 && n == 2) {
         var lv: f64 = _par_in(0);
         var fa: f64 = _par_in(1);

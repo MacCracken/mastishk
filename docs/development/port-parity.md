@@ -1116,3 +1116,40 @@ every row).
   on ELF with 0 allocations attempted; surface parity 0 missing, the ledger 297 of 325 with every due test ported.
   gen.py's two runs took 17 s each (31 before); `cyrius test --aarch64` 73 s (28 before), the day-long tests under
   emulation.
+
+### 4.27 BrainState's serde and Debug (M6 part 3c, 2026-12-03)
+
+- **The codec** composes the 28 fields' own codecs through one table (`_msk_bs_field`: each field's kind, offset, and
+  for a struct of f64 fields its count, names and type name). The writer writes each field under its name in order;
+  the reader fills the Default, then reads each present field over it (the pharmacology's Default cache freed first,
+  as its reader allocates its own), and on a refusal drops whatever owns buffers. Debug nests each field at the next
+  depth. Circuit and CouplingParams gained depth-taking writers; their own Debug rows are unchanged.
+- **Rows:** 72, all ok.
+  - **Class A, written:** 7 states, each its JSON and both Debug forms. They are the default and test brains, the
+    drugged brain after two minutes (its absorption cache in Debug), REM after 30 s, NaN, inf and −0 fields (`null`,
+    `null`, `-0.0`), a population named `odd "name"` with a newline and an é, and NREM2 with a set cycle count and
+    `post_nrem3`.
+  - **Class A, read:** 52 documents. They cover six states' own text; each of the 28 fields missing (7 refused);
+    Rust's save from before `modulation` and `max_step_seconds`; the seven required fields alone; sequences of 6, 7,
+    28 and 29; and an unknown key. The refusals are a `null` and a string where the profile goes, populations as an
+    object, an unknown stage, a `null` age, a duplicate key, and `{}`, `[]`, `null`, `"x"`, `[[0.5]]`.
+  - **Class T:** 6 runs that write the brain and read it back mid-run, once or twice, then tick on.
+- **Tests:** brain.rs's `test_serde_roundtrip`, `test_loads_state_saved_before_modulation_field` (Rust edits the
+  `serde_json::Value`; the port cuts the two keys out of the text) and
+  `test_non_finite_dt_rejected_without_side_effects` (the JSON before and after compared), and the integration round
+  trip; 6 more assertions: a drugged brain an hour in, written, read and written again, gives the same text, and the
+  two copies tick on to the same text; Debug's head; a refused document; both writers refused.
+- **Fuzz:** BrainState's reader on every input, 377 of 50,000 read; each read brain has a stage in the enum and a
+  finite profile, ticks a second Ok, and drops. The seeds are the default and test brains' saves cut after their
+  seven required fields (the full save is 6,652 bytes, past the fuzzer's 4,096).
+- **Surface parity:** brain moves to PORTED, 51 of 51. The ledger reads 301 of 325; brain.rs's
+  `test_outputs_independent_of_tick_rate` and the integration bridge test wait on `bridge::brain_mood_modifiers`
+  (M7), and the ledger keeps brain scheduled so the one does not fail the gate until that is decided.
+- **Benches** (no Rust twins; medians of three at a load of 2.4–3.6, the `hpa_tick` control at 339–341 ns): the
+  drugged bench brain, 8,160 bytes holding 356 numbers, written as JSON in 346,670 ns (341,913–347,135) and read
+  back in 353,456 ns (349,483–353,720): about 1 µs a number either way, the shortest-digit printer and the
+  correctly rounded reader, as for the spiking network (§4.22). The tick twins measured within 1% of part 3b's.
+- **Gates:** `scripts/gates.sh` exits 0 in 461 s on its first run: 110,714 rows ok and 16 accepted on ELF,
+  `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (562 of 565); P5
+  on ELF with 0 allocations attempted; surface parity 0 missing (brain 51 of 51), the ledger 301 of 325 with every
+  due test ported.

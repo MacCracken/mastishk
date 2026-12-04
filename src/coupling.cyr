@@ -792,31 +792,37 @@ fn msk_region_coupling_params_debug(a, sb, alt, p: *MskRegionCouplingParams): Re
     return Ok(0);
 }
 
+# Appends the CouplingParams at `p` at `depth`, the nested structs inline, as the derive writes it (a containing
+# type's writer nests it): 0, or -1.
+fn _msk_coupling_params_dbg(a, sb, alt, depth, p: *MskCouplingParams): i64 {
+    var w = p;
+    var np[8];
+    var e = _msk_dbg_text(a, sb, "CouplingParams");
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(0), 1);
+    var x: f64 = p.sleep_nt_smoothing;
+    e = e | _msk_dbg_f64(a, sb, x);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, w, 1, 7, _msk_coupling_params_field(1), &np);
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(7), 0);
+    var cgn = &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS;
+    e = e | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "CircuitGainParams", w + _MSK_CP_CIRCUIT_GAIN, 4, cgn);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(8), 0);
+    var rgn = &_MSK_REGION_COUPLING_PARAMS_FIELDS;
+    e = e | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "RegionCouplingParams", w + _MSK_CP_REGION, 7, rgn);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(9), 0);
+    var ms: f64 = p.max_step_seconds;
+    e = e | _msk_dbg_f64(a, sb, ms);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_struct_end(a, sb, alt, depth, 10);
+    return e;
+}
+
 # Appends CouplingParams `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, the nested structs inline, on
 # allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
 #must_use
 fn msk_coupling_params_debug(a, sb, alt, p: *MskCouplingParams): Result {
-    var w = p;
-    var np[8];
-    var e = _msk_dbg_text(a, sb, "CouplingParams");
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(0), 1);
-    var x: f64 = p.sleep_nt_smoothing;
-    e = e | _msk_dbg_f64(a, sb, x);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_f64_run(a, sb, alt, 0, w, 1, 7, _msk_coupling_params_field(1), &np);
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(7), 0);
-    var cgn = &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS;
-    e = e | _msk_dbg_f64_fields(a, sb, alt, 1, "CircuitGainParams", w + _MSK_CP_CIRCUIT_GAIN, 4, cgn);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(8), 0);
-    var rgn = &_MSK_REGION_COUPLING_PARAMS_FIELDS;
-    e = e | _msk_dbg_f64_fields(a, sb, alt, 1, "RegionCouplingParams", w + _MSK_CP_REGION, 7, rgn);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(9), 0);
-    var ms: f64 = p.max_step_seconds;
-    e = e | _msk_dbg_f64(a, sb, ms);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_struct_end(a, sb, alt, 0, 10);
-    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    if (_msk_coupling_params_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }

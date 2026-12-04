@@ -14424,41 +14424,46 @@ fn msk_synapse_debug(a, sb, alt, s: *MskSynapse): Result {
     return Ok(0);
 }
 
-# Appends Circuit `c` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
-# Err(MSK_ERR_OUT_OF_MEMORY).
-#must_use
-fn msk_circuit_debug(a, sb, alt, c: *MskCircuit): Result {
+# Appends the circuit at `c` at `depth` as the derive writes it (a containing type's writer nests it): 0, or -1.
+fn _msk_circuit_dbg(a, sb, alt, depth, c: *MskCircuit): i64 {
     var name = &_MSK_CIRCUIT_FIELDS;
     var e = _msk_dbg_text(a, sb, "Circuit");
-    e = e | _msk_dbg_field(a, sb, alt, 0, name, 1);
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
     e = e | _msk_dbg_text(a, sb, "[");
     var k = 0;
     while (k < c.n_populations) {
         var f1 = 0;
         if (k == 0) { f1 = 1; }
-        e = e | _msk_dbg_item(a, sb, alt, 1, f1);
-        e = e | _msk_neural_population_dbg(a, sb, alt, 2, c.populations + _MSK_NP_SIZE * k);
+        e = e | _msk_dbg_item(a, sb, alt, depth + 1, f1);
+        e = e | _msk_neural_population_dbg(a, sb, alt, depth + 2, c.populations + _MSK_NP_SIZE * k);
         e = e | _msk_dbg_next(a, sb, alt);
         k = k + 1;
     }
-    e = e | _msk_dbg_list_end(a, sb, alt, 1, c.n_populations);
+    e = e | _msk_dbg_list_end(a, sb, alt, depth + 1, c.n_populations);
     e = e | _msk_dbg_next(a, sb, alt);
     name = name + strlen(name) + 1;
-    e = e | _msk_dbg_field(a, sb, alt, 0, name, 0);
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
     e = e | _msk_dbg_text(a, sb, "[");
     k = 0;
     while (k < c.n_synapses) {
         var f2 = 0;
         if (k == 0) { f2 = 1; }
-        e = e | _msk_dbg_item(a, sb, alt, 1, f2);
-        e = e | _msk_synapse_dbg(a, sb, alt, 2, c.synapses + 24 * k);
+        e = e | _msk_dbg_item(a, sb, alt, depth + 1, f2);
+        e = e | _msk_synapse_dbg(a, sb, alt, depth + 2, c.synapses + 24 * k);
         e = e | _msk_dbg_next(a, sb, alt);
         k = k + 1;
     }
-    e = e | _msk_dbg_list_end(a, sb, alt, 1, c.n_synapses);
+    e = e | _msk_dbg_list_end(a, sb, alt, depth + 1, c.n_synapses);
     e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_struct_end(a, sb, alt, 0, 2);
-    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    e = e | _msk_dbg_struct_end(a, sb, alt, depth, 2);
+    return e;
+}
+
+# Appends Circuit `c` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_circuit_debug(a, sb, alt, c: *MskCircuit): Result {
+    if (_msk_circuit_dbg(a, sb, alt, 0, c) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }
 
@@ -17269,32 +17274,38 @@ fn msk_region_coupling_params_debug(a, sb, alt, p: *MskRegionCouplingParams): Re
     return Ok(0);
 }
 
+# Appends the CouplingParams at `p` at `depth`, the nested structs inline, as the derive writes it (a containing
+# type's writer nests it): 0, or -1.
+fn _msk_coupling_params_dbg(a, sb, alt, depth, p: *MskCouplingParams): i64 {
+    var w = p;
+    var np[8];
+    var e = _msk_dbg_text(a, sb, "CouplingParams");
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(0), 1);
+    var x: f64 = p.sleep_nt_smoothing;
+    e = e | _msk_dbg_f64(a, sb, x);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_f64_run(a, sb, alt, depth, w, 1, 7, _msk_coupling_params_field(1), &np);
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(7), 0);
+    var cgn = &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS;
+    e = e | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "CircuitGainParams", w + _MSK_CP_CIRCUIT_GAIN, 4, cgn);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(8), 0);
+    var rgn = &_MSK_REGION_COUPLING_PARAMS_FIELDS;
+    e = e | _msk_dbg_f64_fields(a, sb, alt, depth + 1, "RegionCouplingParams", w + _MSK_CP_REGION, 7, rgn);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_field(a, sb, alt, depth, _msk_coupling_params_field(9), 0);
+    var ms: f64 = p.max_step_seconds;
+    e = e | _msk_dbg_f64(a, sb, ms);
+    e = e | _msk_dbg_next(a, sb, alt);
+    e = e | _msk_dbg_struct_end(a, sb, alt, depth, 10);
+    return e;
+}
+
 # Appends CouplingParams `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, the nested structs inline, on
 # allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
 #must_use
 fn msk_coupling_params_debug(a, sb, alt, p: *MskCouplingParams): Result {
-    var w = p;
-    var np[8];
-    var e = _msk_dbg_text(a, sb, "CouplingParams");
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(0), 1);
-    var x: f64 = p.sleep_nt_smoothing;
-    e = e | _msk_dbg_f64(a, sb, x);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_f64_run(a, sb, alt, 0, w, 1, 7, _msk_coupling_params_field(1), &np);
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(7), 0);
-    var cgn = &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS;
-    e = e | _msk_dbg_f64_fields(a, sb, alt, 1, "CircuitGainParams", w + _MSK_CP_CIRCUIT_GAIN, 4, cgn);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(8), 0);
-    var rgn = &_MSK_REGION_COUPLING_PARAMS_FIELDS;
-    e = e | _msk_dbg_f64_fields(a, sb, alt, 1, "RegionCouplingParams", w + _MSK_CP_REGION, 7, rgn);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_field(a, sb, alt, 0, _msk_coupling_params_field(9), 0);
-    var ms: f64 = p.max_step_seconds;
-    e = e | _msk_dbg_f64(a, sb, ms);
-    e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_struct_end(a, sb, alt, 0, 10);
-    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    if (_msk_coupling_params_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }
 
@@ -17378,6 +17389,17 @@ const _MSK_BRAIN_LC_RESTING_TONIC_NREM1 = 0.15;
 const _MSK_BRAIN_LC_RESTING_TONIC_NREM2 = 0.15;
 const _MSK_BRAIN_LC_RESTING_TONIC_NREM3 = 0.1;
 const _MSK_BRAIN_LC_RESTING_TONIC_REM = 0.02;
+
+# Rust: brain::BrainState's fields: 28 names, NUL-separated (`neurotransmitter\0circuit\0…`), packed 8 bytes a word.
+var _MSK_BRAIN_STATE_FIELDS: i64[34] = {
+    0x6172746F7275656E, 0x72657474696D736E, 0x7469756372696300, 0x68007065656C7300, 0x63006E6D64006170,
+    0x6E61696461637269, 0x6E696C70756F6300, 0x616D726168700067, 0x700079676F6C6F63, 0x6467796D61006366,
+    0x7070696800616C61, 0x7375706D61636F, 0x61675F6C61736162, 0x65630061696C676E, 0x6D756C6C65626572,
+    0x5F64726177657200, 0x74697563726963, 0x6E7261656C5F6474, 0x6E6F70706F007265, 0x636F72705F746E65,
+    0x63636100737365, 0x6C00616C75736E69, 0x656F635F7375636F, 0x72007375656C7572, 0x726F680065687061,
+    0x6E690073656E6F6D, 0x6974616D6D616C66, 0x625F747567006E6F, 0x747561006E696172, 0x690063696D6F6E6F,
+    0x7065636F7265746E, 0x676565006E6F6974, 0x646F6D0065676100, 0x6E6F6974616C75
+};
 
 # Rust: BrainState::step's EEG targets for the four sleep stages (Wake's is computed from the PFC, DMN
 # and amygdala)
@@ -18815,4 +18837,348 @@ fn msk_brain_state_tick(p: *MskBrainState, dt: f64): Result {
         return Ok(0);
     }
     return _msk_brain_state_step(p, dt);
+}
+
+# ── BrainState's serde and Debug (M6 part 3c; D6, D11, ADR 004) ──
+
+# What BrainState's field `k` (declaration order) is, for the codecs: its kind, and through `info` its byte offset,
+# then for a struct of f64 fields its count, name list and type name. Kinds: 0 a struct of f64 fields, every one
+# required; 1 the transmitter profile; 2 the circuit; 3 the sleep state; 4 the HPA state; 5 the circadian state (f64
+# fields, the last two defaulted); 6 the coupling parameters; 7 the pharmacology; 8 the modulation record (f64 fields,
+# the last defaulted).
+fn _msk_bs_field(k, info): i64 {
+    var off = 0;
+    var n = 0;
+    var names = 0;
+    var ty = "";
+    var kind = 0;
+    if (k == 0) { kind = 1; }
+    if (k == 1) {
+        kind = 2;
+        off = _MSK_BS_CIRCUIT;
+    }
+    if (k == 2) {
+        kind = 3;
+        off = _MSK_BS_SLEEP;
+    }
+    if (k == 3) {
+        kind = 4;
+        off = _MSK_BS_HPA;
+    }
+    if (k == 4) {
+        off = _MSK_BS_DMN;
+        n = 4;
+        names = &_MSK_DMN_STATE_FIELDS;
+        ty = "DmnState";
+    }
+    if (k == 5) {
+        kind = 5;
+        off = _MSK_BS_CIRCADIAN;
+        n = 7;
+        names = &_MSK_CIRCADIAN_STATE_FIELDS;
+        ty = "CircadianState";
+    }
+    if (k == 6) {
+        kind = 6;
+        off = _MSK_BS_COUPLING;
+    }
+    if (k == 7) {
+        kind = 7;
+        off = _MSK_BS_PHARMACOLOGY;
+    }
+    if (k >= 8 && k <= 13) {
+        off = _MSK_BS_PFC + 40 * (k - 8);
+        n = 5;
+    }
+    if (k == 8) {
+        names = &_MSK_PFC_STATE_FIELDS;
+        ty = "PfcState";
+    }
+    if (k == 9) {
+        names = &_MSK_AMYGDALA_STATE_FIELDS;
+        ty = "AmygdalaState";
+    }
+    if (k == 10) {
+        names = &_MSK_HIPPOCAMPUS_STATE_FIELDS;
+        ty = "HippocampusState";
+    }
+    if (k == 11) {
+        names = &_MSK_BASAL_GANGLIA_STATE_FIELDS;
+        ty = "BasalGangliaState";
+    }
+    if (k == 12) {
+        names = &_MSK_CEREBELLUM_STATE_FIELDS;
+        ty = "CerebellumState";
+    }
+    if (k == 13) {
+        names = &_MSK_REWARD_CIRCUIT_STATE_FIELDS;
+        ty = "RewardCircuitState";
+    }
+    if (k == 14) {
+        off = _MSK_BS_TD_LEARNER;
+        n = 3;
+        names = &_MSK_TD_LEARNER_FIELDS;
+        ty = "TdLearner";
+    }
+    if (k == 15) {
+        off = _MSK_BS_OPPONENT_PROCESS;
+        n = 3;
+        names = &_MSK_OPPONENT_PROCESS_FIELDS;
+        ty = "OpponentProcess";
+    }
+    if (k == 16) {
+        off = _MSK_BS_ACC;
+        n = 3;
+        names = &_MSK_ACC_STATE_FIELDS;
+        ty = "AccState";
+    }
+    if (k == 17) {
+        off = _MSK_BS_INSULA;
+        n = 4;
+        names = &_MSK_INSULA_STATE_FIELDS;
+        ty = "InsulaState";
+    }
+    if (k == 18) {
+        off = _MSK_BS_LOCUS_COERULEUS;
+        n = 3;
+        names = &_MSK_LOCUS_COERULEUS_STATE_FIELDS;
+        ty = "LocusCoeruleusState";
+    }
+    if (k == 19) {
+        off = _MSK_BS_RAPHE;
+        n = 2;
+        names = &_MSK_RAPHE_STATE_FIELDS;
+        ty = "RapheState";
+    }
+    if (k == 20) {
+        off = _MSK_BS_HORMONES;
+        n = 2;
+        names = &_MSK_SEX_HORMONE_STATE_FIELDS;
+        ty = "SexHormoneState";
+    }
+    if (k == 21) {
+        off = _MSK_BS_INFLAMMATION;
+        n = 4;
+        names = &_MSK_INFLAMMATION_STATE_FIELDS;
+        ty = "InflammationState";
+    }
+    if (k == 22) {
+        off = _MSK_BS_GUT_BRAIN;
+        n = 4;
+        names = &_MSK_GUT_BRAIN_STATE_FIELDS;
+        ty = "GutBrainState";
+    }
+    if (k == 23) {
+        off = _MSK_BS_AUTONOMIC;
+        n = 3;
+        names = &_MSK_AUTONOMIC_STATE_FIELDS;
+        ty = "AutonomicState";
+    }
+    if (k == 24) {
+        off = _MSK_BS_INTEROCEPTION;
+        n = 3;
+        names = &_MSK_INTEROCEPTIVE_STATE_FIELDS;
+        ty = "InteroceptiveState";
+    }
+    if (k == 25) {
+        off = _MSK_BS_EEG;
+        n = 5;
+        names = &_MSK_EEG_STATE_FIELDS;
+        ty = "EegState";
+    }
+    if (k == 26) {
+        off = _MSK_BS_AGE;
+        n = 1;
+        names = &_MSK_AGE_PROFILE_FIELDS;
+        ty = "AgeProfile";
+    }
+    if (k == 27) {
+        kind = 8;
+        off = _MSK_BS_MODULATION;
+        n = 4;
+        names = &_MSK_APPLIED_MODULATION_FIELDS;
+        ty = "AppliedModulation";
+    }
+    store64(info, off);
+    store64(info + 8, n);
+    store64(info + 16, names);
+    store64(info + 24, ty);
+    return kind;
+}
+
+# Appends BrainState `p` as serde_json writes it, on allocator `a`: each field's own text under its name, in
+# declaration order (the pharmacology's absorption cache skipped, as its serde skips it). Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_brain_state_to_json_a(a, sb, p: *MskBrainState): Result {
+    var w = p;
+    var info[32];
+    var e = _msk_jw_byte(a, sb, 123);
+    var k = 0;
+    while (k < 28) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_jw_key(a, sb, _msk_name_at(&_MSK_BRAIN_STATE_FIELDS, 28, k), first);
+        var kind = _msk_bs_field(k, &info);
+        var fw = w + load64(&info);
+        var t = 0;
+        var v = 0;
+        if (kind == 0 || kind == 5 || kind == 8) {
+            e = e | _msk_jw_f64_fields(a, sb, fw, load64(&info + 8), load64(&info + 16));
+        } elif (kind == 1) {
+            t, v = msk_neurotransmitter_profile_to_json_a(a, sb, fw);
+        } elif (kind == 2) {
+            t, v = msk_circuit_to_json_a(a, sb, fw);
+        } elif (kind == 3) {
+            t, v = msk_sleep_state_to_json_a(a, sb, fw);
+        } elif (kind == 4) {
+            t, v = msk_hpa_state_to_json_a(a, sb, fw);
+        } elif (kind == 6) {
+            t, v = msk_coupling_params_to_json_a(a, sb, fw);
+        } else {
+            t, v = msk_pharmacology_state_to_json_a(a, sb, fw);
+        }
+        if (t != 0 && is_err_result(t) == 1) { e = 1; }
+        k = k + 1;
+    }
+    e = e | _msk_jw_byte(a, sb, 125);
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_brain_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_brain_state_to_json(sb, p: *MskBrainState): Result {
+    return msk_brain_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Field `k`'s node of `v` read by its type's rules into the BrainState at `w` (its Default already there): 1, 0 for
+# a refusal, or -1 for memory (the circuit's and pharmacology's buffers on allocator `owner`).
+#must_use
+fn _msk_bs_read_field(owner, k, node, w): i64 {
+    var info[32];
+    var kind = _msk_bs_field(k, &info);
+    var fw = w + load64(&info);
+    if (kind == 0) { return _msk_jr_f64_fields(node, fw, load64(&info + 8), load64(&info + 16)); }
+    if (kind == 1) { return _msk_ntp_from_node(node, fw); }
+    if (kind == 2) { return _msk_circuit_from_node(owner, node, fw); }
+    if (kind == 3) { return _msk_sleep_state_from_node(node, fw); }
+    if (kind == 4) { return _msk_hpa_state_from_node(node, fw); }
+    if (kind == 5) { return _msk_circadian_state_from_node(node, fw); }
+    if (kind == 6) { return _msk_coupling_params_from_node(node, fw); }
+    if (kind == 8) { return _msk_applied_modulation_from_node(node, fw); }
+    # The pharmacology: its Default's absorption cache freed first, as the reader allocates its own.
+    msk_pharmacology_state_drop(fw);
+    return _msk_pharmacology_state_from_node(owner, node, fw);
+}
+
+# The BrainState at node `v` by serde's derive rules into the 2760 bytes at `w`, its buffers on allocator `owner`:
+# 1, 0 for a refusal, or -1 for memory; *w holds nothing unless it is 1. The first seven fields (neurotransmitter,
+# circuit, sleep, hpa, dmn, circadian, coupling) are required; the other 21 carry `#[serde(default)]` and take their
+# type's Default when absent. An object reads by name (unknown keys ignored); an array is the sequence form of 7 to
+# 28 entries, the missing tail defaulted. Each field by its own type's rules.
+#must_use
+fn _msk_brain_state_from_node(owner, v, w): i64 {
+    if (v == 0) { return 0; }
+    var nodes[224];
+    _msk_zero(&nodes, 224);
+    var tag = bayan_json_v_tag(v);
+    var k = 0;
+    if (tag == JTAG_OBJ) {
+        if (_msk_jr_form(v, 28) != 1) { return 0; }
+        while (k < 28) {
+            var key = _msk_name_at(&_MSK_BRAIN_STATE_FIELDS, 28, k);
+            store64(&nodes + 8 * k, bayan_json_v_obj_get_by_cstr(v, key));
+            k = k + 1;
+        }
+    } elif (tag == JTAG_ARR) {
+        var len = bayan_json_v_arr_len(v);
+        if (len < 7 || len > 28) { return 0; }
+        while (k < len) {
+            store64(&nodes + 8 * k, bayan_json_v_arr_get(v, k));
+            k = k + 1;
+        }
+    } else {
+        return 0;
+    }
+    k = 0;
+    while (k < 7) {
+        if (load64(&nodes + 8 * k) == 0) { return 0; }
+        k = k + 1;
+    }
+    var t, x = msk_brain_state_default_a(owner, w);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var r = 1;
+    k = 0;
+    while (k < 28 && r == 1) {
+        var node = load64(&nodes + 8 * k);
+        if (node != 0) { r = _msk_bs_read_field(owner, k, node, w); }
+        k = k + 1;
+    }
+    if (r != 1) { msk_brain_state_drop(w); }
+    return r;
+}
+
+# Reads a BrainState from the `n`-byte document at `buf` by serde's rules (_msk_brain_state_from_node), its tree on
+# allocator `a` and its buffers on the freelist: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY); *out is untouched on an error. A save from before `modulation` or `max_step_seconds`
+# reads them as their Defaults; the absorption cache starts empty.
+#must_use
+fn msk_brain_state_from_json_a(a, buf, n, out: *MskBrainState): Result {
+    var w[2760];
+    var r = _msk_brain_state_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BrainState", 10)); }
+    if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_copy(out, &w, _MSK_BS_SIZE);
+    return Ok(0);
+}
+
+# msk_brain_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_brain_state_from_json(buf, n, out: *MskBrainState): Result {
+    return msk_brain_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends the BrainState at `p` at `depth` as the derive writes it, each field's own Debug nested: 0, or -1.
+fn _msk_brain_state_dbg(a, sb, alt, depth, p: *MskBrainState): i64 {
+    var w = p;
+    var info[32];
+    var d = depth + 1;
+    var e = _msk_dbg_text(a, sb, "BrainState");
+    var k = 0;
+    while (k < 28) {
+        var first = 0;
+        if (k == 0) { first = 1; }
+        e = e | _msk_dbg_field(a, sb, alt, depth, _msk_name_at(&_MSK_BRAIN_STATE_FIELDS, 28, k), first);
+        var kind = _msk_bs_field(k, &info);
+        var fw = w + load64(&info);
+        if (kind == 0 || kind == 5 || kind == 8) {
+            e = e | _msk_dbg_f64_fields(a, sb, alt, d, load64(&info + 24), fw, load64(&info + 8), load64(&info + 16));
+        } elif (kind == 1) {
+            e = e | _msk_neurotransmitter_profile_dbg(a, sb, alt, d, fw);
+        } elif (kind == 2) {
+            e = e | _msk_circuit_dbg(a, sb, alt, d, fw);
+        } elif (kind == 3) {
+            e = e | _msk_sleep_state_dbg(a, sb, alt, d, fw);
+        } elif (kind == 4) {
+            e = e | _msk_hpa_state_dbg(a, sb, alt, d, fw);
+        } elif (kind == 6) {
+            e = e | _msk_coupling_params_dbg(a, sb, alt, d, fw);
+        } else {
+            e = e | _msk_pharmacology_state_dbg(a, sb, alt, d, fw);
+        }
+        e = e | _msk_dbg_next(a, sb, alt);
+        k = k + 1;
+    }
+    e = e | _msk_dbg_struct_end(a, sb, alt, depth, 28);
+    return e;
+}
+
+# Appends BrainState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, every field's Debug nested (the
+# pharmacology's absorption cache included, as its derive shows it), on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_brain_state_debug(a, sb, alt, p: *MskBrainState): Result {
+    if (_msk_brain_state_dbg(a, sb, alt, 0, p) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
 }

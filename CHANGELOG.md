@@ -89,6 +89,30 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **brain, BrainState's serde and Debug** (M6 part 3c) — in `src/brain.cyr`:
+  - `msk_brain_state_to_json(_a)`: serde_json's text, each field's own under its name in declaration order (the
+    pharmacology's absorption cache skipped, as its serde skips it);
+  - `msk_brain_state_from_json(_a)`: the first seven fields required, the other 21 their type's Default when absent
+    (a 1.2 save without `modulation`, a save without `max_step_seconds`, one of the seven required fields only), by
+    name or as a sequence of 7 to 28 entries, unknown keys ignored, each field by its own type's rules; *out
+    untouched on a refusal;
+  - `msk_brain_state_debug`: every field's Debug nested. Circuit and CouplingParams gain depth-taking writers
+    (`_msk_circuit_dbg`, `_msk_coupling_params_dbg`) behind their unchanged public ones.
+- **The serde rows** — 72 golden rows, all ok: 7 states' JSON and Debug (escaped names, NaN and inf written as
+  `null`, drugs with their absorption cache in Debug), 52 documents read (20 refused: a missing required field,
+  sequences of 6 and 29, wrong types, a nested refusal, a duplicate key), and 6 runs that write the brain and read it
+  back mid-run and tick on (class T).
+- **`tests/brain.tcyr`** (179 assertions, 19 new) — brain.rs's `test_serde_roundtrip`,
+  `test_loads_state_saved_before_modulation_field` (the save edited as text) and
+  `test_non_finite_dt_rejected_without_side_effects`, and the integration round trip. Added: write, read, write gives
+  the same text and both copies tick on identically; Debug's nesting; a refused document; both writers refused.
+- **Fuzz:** BrainState's reader, 377 of 50,000 inputs read, each ticked and dropped (the seeds: the default and test
+  brains' saves cut after their seven required fields).
+- **Surface parity:** brain is ported, 51 of 51 items. The ledger reads 301 of 325; the two tests that call the
+  M7 bridge remain.
+- **Benchmarks** (no Rust twins), medians of three at a load of 2.4–3.6 (the `hpa_tick` control at 339–341 ns):
+  the drugged bench brain (8,160 bytes, 356 numbers) written as JSON in 347 µs and read back in 353 µs, about 1 µs
+  a number either way, as the spiking network's documents.
 - **brain, BrainState's tick** (M6 part 3b) — `msk_brain_state_tick` in `src/brain.cyr`:
   - the step transcribed in the source's causal order: the last step's modulation and drug effects removed, then
     the circadian clock, circadian → HPA, sleep → transmitters, the locus coeruleus (gated by the sleep stage) and

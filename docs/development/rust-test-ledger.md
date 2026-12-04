@@ -6,13 +6,13 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 297 ported; 5 at M6, 23 at M7.
+**325 Rust tests:** 301 ported; 1 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
 | `src/autonomic.rs` | 3 | 3 | 0 | — |
 | `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
-| `src/brain.rs` | 24 | 20 | 0 | 4 (M6) |
+| `src/brain.rs` | 24 | 23 | 0 | 1 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
 | `src/circuit.rs` | 16 | 16 | 0 | — |
@@ -29,8 +29,8 @@
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 32 | 0 | — |
-| `tests/integration.rs` | 36 | 34 | 0 | 1 (M6), 1 (M7) |
-| **Total** | **325** | **297** | **0** | |
+| `tests/integration.rs` | 36 | 35 | 0 | 1 (M7) |
+| **Total** | **325** | **301** | **0** | |
 
 ## Where each is ported
 
@@ -45,9 +45,12 @@
 | `src/brain.rs` `test_consumer_baseline_preserved` | `tests/brain.tcyr` `consumer_baseline_preserved` |
 | `src/brain.rs` `test_default_creates_valid_state` | `tests/brain.tcyr` `default_creates_valid_state` |
 | `src/brain.rs` `test_full_day_cycle` | `tests/brain.tcyr` `full_day_cycle` |
+| `src/brain.rs` `test_loads_state_saved_before_modulation_field` | `tests/brain.tcyr` `loads_state_saved_before_modulation_field` |
+| `src/brain.rs` `test_non_finite_dt_rejected_without_side_effects` | `tests/brain.tcyr` `non_finite_dt_rejected_without_side_effects` |
 | `src/brain.rs` `test_rem_silences_norepinephrine` | `tests/brain.tcyr` `rem_silences_norepinephrine` |
 | `src/brain.rs` `test_rumination_drives_cortisol` | `tests/brain.tcyr` `rumination_drives_cortisol` |
 | `src/brain.rs` `test_scale_odds` | `tests/brain.tcyr` `scale_odds` |
+| `src/brain.rs` `test_serde_roundtrip` | `tests/brain.tcyr` `serde_roundtrip` |
 | `src/brain.rs` `test_serotonin_synthesis_does_not_collapse` | `tests/brain.tcyr` `serotonin_synthesis_does_not_collapse` |
 | `src/brain.rs` `test_sleep_rem_drives_ach_baseline` | `tests/brain.tcyr` `sleep_rem_drives_ach_baseline` |
 | `src/brain.rs` `test_ssri_therapeutic_lag` | `tests/brain.tcyr` `ssri_therapeutic_lag` |
@@ -303,6 +306,7 @@
 | `tests/integration.rs` `test_age_pfc_maturation_curve` | `tests/brain.tcyr` `age_pfc_maturation_curve` |
 | `tests/integration.rs` `test_autonomic_responds_to_threat_in_brain` | `tests/brain.tcyr` `autonomic_responds_to_threat_in_brain` |
 | `tests/integration.rs` `test_benzodiazepine_amplifies_gaba_in_circuit` | `tests/brain.tcyr` `benzodiazepine_amplifies_gaba_in_circuit` |
+| `tests/integration.rs` `test_brain_state_serde_roundtrip` | `tests/brain.tcyr` `brain_state_serde_roundtrip` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_circuit_serde_roundtrip` | `tests/circuit.tcyr` `circuit_serde_roundtrip` |
 | `tests/integration.rs` `test_dmn_state_serde_roundtrip` | `tests/dmn.tcyr` `serde_roundtrip` |

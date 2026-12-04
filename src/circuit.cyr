@@ -776,40 +776,45 @@ fn msk_synapse_debug(a, sb, alt, s: *MskSynapse): Result {
     return Ok(0);
 }
 
-# Appends Circuit `c` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
-# Err(MSK_ERR_OUT_OF_MEMORY).
-#must_use
-fn msk_circuit_debug(a, sb, alt, c: *MskCircuit): Result {
+# Appends the circuit at `c` at `depth` as the derive writes it (a containing type's writer nests it): 0, or -1.
+fn _msk_circuit_dbg(a, sb, alt, depth, c: *MskCircuit): i64 {
     var name = &_MSK_CIRCUIT_FIELDS;
     var e = _msk_dbg_text(a, sb, "Circuit");
-    e = e | _msk_dbg_field(a, sb, alt, 0, name, 1);
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 1);
     e = e | _msk_dbg_text(a, sb, "[");
     var k = 0;
     while (k < c.n_populations) {
         var f1 = 0;
         if (k == 0) { f1 = 1; }
-        e = e | _msk_dbg_item(a, sb, alt, 1, f1);
-        e = e | _msk_neural_population_dbg(a, sb, alt, 2, c.populations + _MSK_NP_SIZE * k);
+        e = e | _msk_dbg_item(a, sb, alt, depth + 1, f1);
+        e = e | _msk_neural_population_dbg(a, sb, alt, depth + 2, c.populations + _MSK_NP_SIZE * k);
         e = e | _msk_dbg_next(a, sb, alt);
         k = k + 1;
     }
-    e = e | _msk_dbg_list_end(a, sb, alt, 1, c.n_populations);
+    e = e | _msk_dbg_list_end(a, sb, alt, depth + 1, c.n_populations);
     e = e | _msk_dbg_next(a, sb, alt);
     name = name + strlen(name) + 1;
-    e = e | _msk_dbg_field(a, sb, alt, 0, name, 0);
+    e = e | _msk_dbg_field(a, sb, alt, depth, name, 0);
     e = e | _msk_dbg_text(a, sb, "[");
     k = 0;
     while (k < c.n_synapses) {
         var f2 = 0;
         if (k == 0) { f2 = 1; }
-        e = e | _msk_dbg_item(a, sb, alt, 1, f2);
-        e = e | _msk_synapse_dbg(a, sb, alt, 2, c.synapses + 24 * k);
+        e = e | _msk_dbg_item(a, sb, alt, depth + 1, f2);
+        e = e | _msk_synapse_dbg(a, sb, alt, depth + 2, c.synapses + 24 * k);
         e = e | _msk_dbg_next(a, sb, alt);
         k = k + 1;
     }
-    e = e | _msk_dbg_list_end(a, sb, alt, 1, c.n_synapses);
+    e = e | _msk_dbg_list_end(a, sb, alt, depth + 1, c.n_synapses);
     e = e | _msk_dbg_next(a, sb, alt);
-    e = e | _msk_dbg_struct_end(a, sb, alt, 0, 2);
-    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    e = e | _msk_dbg_struct_end(a, sb, alt, depth, 2);
+    return e;
+}
+
+# Appends Circuit `c` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_circuit_debug(a, sb, alt, c: *MskCircuit): Result {
+    if (_msk_circuit_dbg(a, sb, alt, 0, c) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
 }

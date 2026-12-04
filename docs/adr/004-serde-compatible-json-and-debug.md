@@ -149,6 +149,21 @@ a missing tail element's default (`_msk_jr_f64_fields_opt`, as CouplingParams' `
 come from gen.py's plain-state model, which now takes a type's per-field serde defaults (`PLAIN_SERDE`): 10 `to_json`
 and 10 `debug` texts each (class A), and 22–24 documents each.
 
+## As built (M6 part 3c, 2026-12-03)
+
+BrainState's codec composes its 28 fields' own, through one table (`_msk_bs_field`: each field's kind and offset).
+The writer writes each field under its name in declaration order; the pharmacology's absorption cache stays out, as
+its `#[serde(skip)]` keeps it. The reader takes the first seven fields as required and the other 21, all
+`#[serde(default)]`, as their type's Default when absent (a 1.2 save without `modulation` reads, as Rust's test
+checks); by name, or the sequence form of 7 to 28 entries. It fills the Default first, then reads each present
+field over it. A field that owns buffers (the circuit, the pharmacology) is read on the freelist, and a refusal
+drops whatever was read. Debug nests each field's writer at the next depth, so Circuit and CouplingParams gained
+depth-taking writers.
+
+The rows are model-checked as before: 7 `to_json` and 7 `debug` texts (class A), 52 documents (class A, 20 refused)
+and 6 runs that reload the brain mid-run (class T). Writing a brain, reading it and writing it again gives the same
+text; the read copy ticks on identically (`tests/brain.tcyr`).
+
 ## Consequences
 
 - **Positive**

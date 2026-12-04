@@ -52,7 +52,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M6 part 2: brain's leaf types | done 2026-12-03 |
 | M6 part 3a: BrainState's struct, Default, Clone and small methods | done 2026-12-03 |
 | M6 part 3b: BrainState's tick | done 2026-12-03 |
-| M6 part 3c onward: BrainState's serde and Debug, then the long sessions and P5 | next |
+| M6 part 3c: BrainState's serde and Debug | done 2026-12-03 |
+| M6 part 3d: the long sessions, P5's BrainState half, the close-out | next |
 | M7–M8 | — |
 
 **M0 part 1, 2026-12-02:**
@@ -610,6 +611,21 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   one parity summary, warning-free; function coverage 99% (557 of 560); P5 zero growth; surface parity 0 missing.
   gen.py's two runs dropped 31 → 17 s each; the longer brain suite added 45 s under aarch64's emulation.
 
+**M6 part 3c, 2026-12-03 (BrainState's serde and Debug):**
+- **`src/brain.cyr`:** `msk_brain_state_to_json(_a)`, `from_json(_a)` (seven required fields, 21 defaulted, the
+  sequence form of 7 to 28) and `debug`, composing each field's own codec through one field table; Circuit and
+  CouplingParams gained depth-taking Debug writers.
+- **Rows:** 72 more (brain 4,144: C 1,921, B 1,646, A 339, T 238), all ok: 7 states' JSON and Debug, 52 documents
+  (20 refused), 6 runs reloaded mid-run.
+- **Tests:** `tests/brain.tcyr`, 179 assertions (19 new): brain.rs's three serde tests and the integration round
+  trip, the text round trip, Debug's nesting, refusals. The ledger reads 301 of 325.
+- **Fuzz:** BrainState's reader, 377 of 50,000 inputs read and ticked.
+- **Surface parity:** brain ported, 51 of 51; 0 missing.
+- **Benches** (no Rust twins; medians of three, `hpa_tick` at 339–341 ns): the drugged brain written as JSON
+  347 µs, read back 353 µs (8,160 bytes, 356 numbers).
+- **Gates:** `scripts/gates.sh` exits 0 in 461 s on its first run: 110,714 rows ok and 16 accepted on four targets,
+  one parity summary, warning-free; function coverage 99% (562 of 565); P5 zero growth; surface parity 0 missing.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -625,30 +641,30 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
     `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
-    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr` and `src/brain.cyr` (its leaf types, and
-    BrainState but its serde and Debug; their data generated),
+    `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr` and `src/brain.cyr` (their data generated),
     with `src/spike_heap.cyr` (std's BinaryHeap, ledger L5);
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
 
 ## Tests
 
-- **Parity corpus:** 110,658 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
+- **Parity corpus:** 110,730 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
   9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
   inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
-  5,210, coupling 15,555, brain 4,072): 110,642 ok and 16 accepted (ADR 004) on three targets.
+  5,210, coupling 15,555, brain 4,144): 110,714 ok and 16 accepted (ADR 004) on three targets.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 28, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 136, `tests/hpa.tcyr`
   94, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 160; the smoke
+  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 54, `tests/brain.tcyr` 179; the smoke
   suite 2.
-- **Rust test ledger:** 297 of 325 (289 unit, 36 integration). None is due unported.
+- **Rust test ledger:** 301 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
   part 4 states', the region states', DmnState's, the EEG types', the circuit types' and the spiking types'
   codecs, SpikingNetwork's reader, each accepted network then ticked, its set_inputs and set_input, the three
-  coupling parameter structs' readers and brain's six leaf-type readers). **Benches:** 64 in `tests/mastishk.bcyr`,
+  coupling parameter structs' readers, brain's six leaf-type readers and BrainState's, each brain read then
+  ticked). **Benches:** 66 in `tests/mastishk.bcyr`,
   sixteen Rust twins. **Probes:** P5's network soak is gated.
 
 ## Dependencies
@@ -664,10 +680,6 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` feature. No Cyrius consumer yet.
 
 ## Next
-
-M6 part 3c: BrainState's serde (28 fields, the 21 `#[serde(default)]` ones; a 1.2 save without `modulation` and with
-no `max_step_seconds`) and Debug, nesting every module's writers and readers; brain.rs's three serde tests and the
-integration round trip.
 
 M6 part 3d: the reference sessions (plan §6.2) as rows: day and night at 1 s and 60 s, the stress, inflammation and
 21-day SSRI courses (~290,000 model steps, ~1 min of gen.py); P5's BrainState half (10⁶ ticks with three drugs, zero

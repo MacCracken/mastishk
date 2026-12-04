@@ -33,10 +33,9 @@ root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
 PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology", "hpa", "chronobiology", "sleep",
-          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit", "spiking", "coupling"]
+          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit", "spiking", "coupling", "brain"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "brain": "M6",
     "bridge": "M7", "biochemistry": "M7",
 }
 WIRING = {

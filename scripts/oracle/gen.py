@@ -8182,7 +8182,8 @@ def brain_data():
              "# MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC)"]
     for st, (_, v) in zip(sl_stages()[1:], br_lc_arms()[1:]):
         extra.append(f"const _MSK_BRAIN_LC_RESTING_TONIC_{st.upper()} = {cyr_value(v)};")
-    extra += ["", "# Rust: BrainState::step's EEG targets for the four sleep stages (Wake's is computed from the PFC, DMN",
+    extra += [""] + cyr_names("_MSK_BRAIN_STATE_FIELDS", BS_FIELDS, "Rust: brain::BrainState's fields")
+    extra += ["# Rust: BrainState::step's EEG targets for the four sleep stages (Wake's is computed from the PFC, DMN",
               "# and amygdala)"]
     for st, vals in zip(sl_stages()[1:], bs_eeg_targets()):
         for band, v in zip(("DELTA", "THETA", "ALPHA", "BETA", "GAMMA"), vals):
@@ -8291,27 +8292,30 @@ def bs_stress(st):
 
 
 BS_OPS = {"set": 1, "pop": 2, "syn": 3, "drug": 4, "sleep": 5, "wake": 6, "tick": 7, "infect": 8, "threat": 9,
-          "burst": 10, "photo": 11}
+          "burst": 10, "photo": 11, "reload": 12}
 
 
-def bs_run(ops):
+def bs_run(ops, keep=False):
     """A BrainState from its Default through `ops`: ("set", field, word, x) one word of a field held as words (an int
     for the sleep state's integer words); ("pop", name, resting, tau, exc) a population added to the circuit; ("syn",
     from, to, w) a synapse added (a refusal ends the row); ("drug", profile, dose) administer_drug; ("sleep",)
     fall_asleep; ("wake",) wake_up; ("tick", dt, n) n ticks (part 3b; a refusal ends the row); ("infect", x)
     inflammation.infect; ("threat", x) amygdala.perceive_threat; ("burst", x) neurotransmitter.fire_dopamine_burst;
-    ("photo", x) circadian.set_photoperiod. Returns (input tokens, output tokens): arousal, stress, then the whole
-    state."""
+    ("photo", x) circadian.set_photoperiod; ("reload",) written as JSON and read back (part 3c). Returns (input
+    tokens, output tokens): arousal, stress, then the whole state; with `keep`, the state too."""
     st = bs_default()
     ins = []
     for op in ops:
         ins.append(i(BS_OPS[op[0]]))
+        if op[0] == "reload":
+            st = serde_bs(py_json(bs_json(st).encode()))
+            continue
         if op[0] == "tick":
             ins += [f(op[1]), i(op[2])]
             for _ in range(op[2]):
                 err = bs_tick(st, op[1])
                 if err:
-                    return ins, [g.err(err)]
+                    return (ins, [g.err(err)], st) if keep else (ins, [g.err(err)])
             continue
         if op[0] in ("infect", "threat", "burst", "photo"):
             x = op[1]
@@ -8340,7 +8344,7 @@ def bs_run(ops):
             ins += [i(op[1]), i(op[2]), f(op[3])]
             n = len(st["circuit"][0])
             if not (ci_valid(op[1], n) and ci_valid(op[2], n)):
-                return ins, [g.err("InvalidCircuit")]
+                return (ins, [g.err("InvalidCircuit")], st) if keep else (ins, [g.err("InvalidCircuit")])
             st["circuit"][1].append([op[1], op[2], op[3]])
         elif op[0] == "drug":
             ins += ph_dp_out(op[1]) + [f(op[2])]
@@ -8350,7 +8354,8 @@ def bs_run(ops):
         elif st["sleep"][0] != SL_WAKE:
             st["sleep"] = sl_wake_up(st["sleep"])
             st["circadian"][6] = st["circadian"][0]
-    return ins, [f(bs_arousal(st)), f(bs_stress(st))] + bs_toks(st)
+    outs = [f(bs_arousal(st)), f(bs_stress(st))] + bs_toks(st)
+    return (ins, outs, st) if keep else (ins, outs)
 
 
 def bs_rows(m):
@@ -8400,6 +8405,7 @@ def bs_rows(m):
         ins, outs = bs_run(ops)
         m.row("brain::BrainState::run", "B", ins or [g.v(0)], outs)
     bs_tick_rows(m)
+    bs_serde_rows(m)
 
 
 def bs_tick_rows(m):
@@ -8744,6 +8750,120 @@ def bs_tick(st, dt):
     else:
         bs_step(st, dt)
     return None
+
+
+# ── brain (M6 part 3c: BrainState's serde and Debug) ──
+#
+# BrainState's JSON is each field's own, under its name in declaration order; its Debug nests each field's. serde reads
+# the first seven fields as required and the other 21 with `#[serde(default)]` (the type's Default when absent, or past
+# a short sequence of 7 to 28 entries); unknown keys are ignored.
+
+def bs_field_text(kind, v):
+    return {"nt": nt_profile_json, "circuit": lambda c: ci_json(c[0], c[1]), "sleep": sl_json, "hpa": hs_json,
+            "circadian": cs_json, "coupling": cp_json, "pharm": ps_json}.get(kind, lambda s: plain_json(kind, s))(v)
+
+
+def bs_json(st):
+    """serde_json's text of a BrainState: each field's own text under its name, in declaration order."""
+    return "{" + ",".join(f'"{n}":{bs_field_text(kind, st[n])}' for n, _, kind in BS_LAYOUT) + "}"
+
+
+def bs_value(st):
+    vals = []
+    for name, _, kind in BS_LAYOUT:
+        v = st[name]
+        vals.append((name, {"nt": nt_profile_value, "circuit": lambda c: ci_value(c[0], c[1]), "sleep": sl_value,
+                            "hpa": hs_value, "circadian": cs_value, "coupling": cp_value, "pharm": ps_value}
+                     .get(kind, lambda s, kind=kind: plain_value(kind, s))(v)))
+    return ("struct", "BrainState", vals)
+
+
+def serde_bs(v):
+    """serde's derive on BrainState: the first seven fields required, the other 21 their type's Default when absent;
+    by name, or a sequence of 7 to 28 entries. Each field by its own type's reader (the pharmacology's cache not
+    read)."""
+    readers = {"nt": serde_profile, "circuit": lambda x: [list(y) for y in serde_circuit(x)], "sleep": serde_sl,
+               "hpa": serde_hs, "circadian": serde_cs, "coupling": serde_cp, "pharm": serde_ps}
+    d = bs_default()
+    specs = []
+    for k, (name, _, kind) in enumerate(BS_LAYOUT):
+        rd = readers.get(kind, lambda x, kind=kind: serde_plain(kind, x))
+        specs.append((name, rd, MISSING if k < 7 else d[name]))
+    vals = serde_defaulted(v, specs, "BrainState")
+    st = {}
+    for (name, _, kind), x in zip(BS_LAYOUT, vals):
+        st[name] = x if kind in ("pharm", "circuit") else list(x)
+    return st
+
+
+def bs_docs(states):
+    """BrainState documents: 2.0's own; each field missing (seven refuse, 21 default); a save from before
+    `modulation` and `max_step_seconds` (Rust's test) and one of the first seven fields only; the sequence form of 6,
+    7, 28 and 29 entries; an unknown key; serde's refusals, a nested one among them."""
+    docs = [bs_json(st).encode() for st in states]
+    obj = json.loads(bs_json(states[0]))
+    for k in BS_FIELDS:
+        docs.append(json.dumps({a: b for a, b in obj.items() if a != k}, separators=(",", ":")).encode())
+    old = {a: b for a, b in obj.items() if a != "modulation"}
+    old["coupling"] = {a: b for a, b in old["coupling"].items() if a != "max_step_seconds"}
+    docs.append(json.dumps(old, separators=(",", ":")).encode())
+    first7 = {a: obj[a] for a in BS_FIELDS[:7]}
+    docs.append(json.dumps(first7, separators=(",", ":")).encode())
+    seq = [obj[k] for k in BS_FIELDS]
+    for n in (6, 7, 28, 29):
+        docs.append(json.dumps((seq + [0.5])[:n], separators=(",", ":")).encode())
+    full = bs_json(states[0])
+    head = '{"neurotransmitter":'
+    for new in ('{"brain":{"version":2},"neurotransmitter":', '{"neurotransmitter":null,"x":', '{"neurotransmitter":"x",'
+                '"y":'):
+        docs.append(full.replace(head, new, 1).encode())
+    docs.append(full.replace('"circuit":{"populations":[]', '"circuit":{"populations":{}', 1).encode())
+    docs.append(full.replace('"sleep":{"stage":"Wake"', '"sleep":{"stage":"Dreaming"', 1).encode())
+    docs.append(full.replace('"age":{"age_years":30.0}', '"age":{"age_years":null}', 1).encode())
+    docs.append(full.replace('"pharmacology":{"receptors":', '"pharmacology":{"active_drugs":[],"receptors":', 1)
+                .encode())
+    docs += [b"{}", b"[]", b"null", b'"x"', b"[[0.5]]"]
+    return docs
+
+
+def bs_serde_rows(m):
+    """BrainState's serde and Debug (M6 part 3c): to_json and Debug of states built by runs (class A), documents read
+    (class A: the whole state, or the refusal), and runs with mid-run reloads (class T)."""
+    pre = dict(ph_presets())
+    K, S = BS_K, BS_K["sleep"]
+    circuit = [("pop", "excitatory", 0.5, 0.1, True), ("pop", "inhibitory", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+               ("syn", 1, 0, -0.3)]
+    drugs = [("pop", "exc", 0.5, 0.1, True), ("pop", "inh", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+             ("drug", pre["ssri_fluoxetine"], 0.5), ("drug", pre["benzodiazepine_diazepam"], 0.3)]
+    builds = [[], circuit, drugs + [("tick", 60.0, 2)], [("set", S, 0, SL_REM), ("tick", 1.0, 30)],
+              [("set", K["amygdala"], 0, NAN), ("set", K["hpa"], 2, INF), ("set", K["dmn"], 3, -0.0)],
+              [("pop", 'odd "name"\né', 0.3, 0.0, False), ("syn", 0, 0, -0.0)],
+              [("set", S, 0, SL_NREM2), ("set", S, 5, 4), ("set", S, 6, 1), ("tick", 0.016, 3)]]
+    states = []
+    for ops in builds:
+        ins, outs, st = bs_run(ops, keep=True)
+        states.append(st)
+        m.row("brain::BrainState::to_json", "A", ins or [g.v(0)], [g.s(bs_json(st))])
+        val = bs_value(st)
+        m.row("brain::BrainState::debug", "A", ins or [g.v(0)],
+              [g.s(rs.debug_render(val, False)), g.s(rs.debug_render(val, True))])
+    good = [states[k] for k in (0, 1, 2, 3, 5, 6)]
+    for doc in bs_docs(good):
+        try:
+            outs = bs_toks(serde_bs(py_json(doc)))
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("brain::BrainState::from_json", "A", [g.sb(doc)], outs)
+    runs = [
+        [("reload",)], circuit + [("reload",), ("tick", 1.0, 5)],
+        drugs + [("tick", 1.0, 30), ("reload",), ("tick", 1.0, 30)],
+        drugs + [("tick", 60.0, 3), ("reload",), ("reload",), ("tick", 60.0, 3)],
+        [("set", S, 0, SL_REM), ("set", K["modulation"], 1, 1.5), ("tick", 1.0, 10), ("reload",), ("tick", 1.0, 10)],
+        [("burst", 0.5), ("tick", 0.25, 4), ("reload",), ("tick", 0.25, 36)],
+    ]
+    for ops in runs:
+        ins, outs = bs_run(ops)
+        m.row("brain::BrainState::run", "T", ins, outs)
 
 
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),

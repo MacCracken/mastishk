@@ -31,7 +31,7 @@
 # `brain_state_tick` twins (part 3b) clone one each iteration. Part 3b: Rust's five BrainState tick twins: a clone
 # and one 16 ms tick of the test brain and of the bench's drugged brain; in place, the default brain and the drugged
 # brain (settled through 2 h at 60 s steps); and a 60 s tick of the default brain, sub-stepped into 60 one-second steps
-# (1,000 iterations).
+# (1,000 iterations). Part 3c (no Rust twins): the drugged bench brain written as JSON and read back.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -1232,6 +1232,32 @@ fn main(): i64 {
         i = i + 1;
     }
     bdi.coupling.max_step_seconds = 1.0;
+    # No Rust twins: the drugged brain written as serde_json's text and read back (the tree on an arena reset each
+    # time, the buffers on the freelist, dropped each time), 1,000 runs each.
+    var bjs = str_builder_new();
+    b = bench_new("brain: BrainState written as JSON (two drugs, a circuit)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < 1000) {
+        store64(bjs + 8, 0);
+        var tbj, vbj = msk_brain_state_to_json(bjs, &bdi);
+        i = i + 1;
+    }
+    bench_batch_stop(b, 1000);
+    bench_report(b);
+    var bja = arena_allocator_growable(65536);
+    var bjr: MskBrainState;
+    b = bench_new("brain: BrainState read from JSON (the same document)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < 1000) {
+        reset_via(bja);
+        var tbr, vbr = msk_brain_state_from_json_a(bja, load64(bjs), load64(bjs + 8), &bjr);
+        msk_brain_state_drop(&bjr);
+        i = i + 1;
+    }
+    bench_batch_stop(b, 1000);
+    bench_report(b);
     b = bench_new("brain_state_tick_with_drugs_inplace (Rust 651.72 ns)");
     bench_batch_start(b);
     i = 0;
