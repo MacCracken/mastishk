@@ -24,7 +24,9 @@
 # Izhikevich tick at 0.5 ms (one Euler step) and at 16 ms (32 sub-steps), and a LIF tick at 0.5 ms. M5b part 1: Rust's
 # `spiking_network_100n_300syn_tick_0_5ms` and `spiking_network_100n_active_tick_0_5ms` twins. M5b part 2 (no Rust
 # twins): the active network written as JSON and read back. M6 part 1: Rust's `composite_arousal` and
-# `composite_stress` twins, and (no Rust twin) the five region couplings at dt 1 s.
+# `composite_stress` twins, and (no Rust twin) the five region couplings at dt 1 s. M6 part 2 (no Rust twins: Rust
+# benches brain.rs only as the BrainState tick, M6 part 3): the leaf types' steps at dt 1 s, the interoceptive update
+# and the opponent process's tick (two `exp` calls each), and PFC maturation (one).
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -68,6 +70,8 @@ include "src/spike_heap.cyr"
 include "src/spiking.cyr"
 include "src/coupling_data.cyr"
 include "src/coupling.cyr"
+include "src/brain_data.cyr"
+include "src/brain.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -1039,6 +1043,45 @@ fn main(): i64 {
         var tc3, vc3 = msk_apply_nt_hippocampus_coupling(&cpp, &chp, &cam, &cps, &crp, 1.0);
         var tc4, vc4 = msk_apply_nt_basal_ganglia_coupling(&cpp, &cbg, &cpf, &chp, &crp, 1.0);
         var tc5, vc5 = msk_apply_nt_cerebellum_coupling(&cpp, &ccb, &cps, 1.0);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+
+    # No Rust twins: brain.rs's leaf types, the steps BrainState's tick takes on them at dt 1 s (the interoceptive
+    # update toward a fixed balance converges, so most iterations are the steady state; the opponent process decays
+    # from a trigger to 0 within a few hundred steps, so the two `exp` calls are the cost), and PFC maturation at the
+    # default 30 years.
+    var bis: MskInteroceptiveState;
+    msk_interoceptive_state_default(&bis);
+    b = bench_new("brain: InteroceptiveState::update_from_autonomic at dt 1 s");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        msk_interoceptive_state_update_from_autonomic(&bis, 0.7, 1.0);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    var bop: MskOpponentProcess;
+    msk_opponent_process_default(&bop);
+    msk_opponent_process_trigger(&bop, 0.8);
+    b = bench_new("brain: OpponentProcess::tick at dt 1 s");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        msk_opponent_process_tick(&bop, 1.0);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    var bag: MskAgeProfile;
+    msk_age_profile_default(&bag);
+    b = bench_new("brain: AgeProfile::pfc_maturation");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var pm: f64 = msk_age_profile_pfc_maturation(&bag);
         i = i + 1;
     }
     bench_batch_stop(b, m);

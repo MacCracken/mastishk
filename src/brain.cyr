@@ -1,0 +1,589 @@
+# brain.cyr — the integrated brain state's parts (Rust 1.3.0's `brain.rs`). M6 part 2: its six leaf types, and the
+# two private helpers BrainState's tick calls; BrainState itself follows at M6 part 3.
+#
+# - AppliedModulation: the record of the parameter modulation a tick layered on the transmitter profile, so the next
+#   tick removes it exactly (opaque in Rust: its fields are private; serialized so a save resumes exactly).
+# - SexHormoneState: estradiol and testosterone, trait-like levels a consumer sets per character.
+# - InteroceptiveState: predictive processing of body state (Seth 2013); its prediction error feeds anxiety.
+# - AgeProfile: PFC maturation, dopaminergic capacity and deep-sleep capacity by age.
+# - TdLearner: temporal-difference learning from phasic dopamine (Schultz 1997).
+# - OpponentProcess: hedonic adaptation's a- and b-processes (Solomon & Corbit 1974).
+#
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003).
+# Each method is transcribed in the source's operation order. The field names, the Defaults' literals and
+# lc_resting_tonic's sleep-stage arms come from src/brain_data.cyr, generated from the source.
+
+# The modulation a BrainState tick applied on top of the transmitter profile: the smoothed serotonin synthesis
+# multiplier (raphe, gut, photoperiod, inflammation, estradiol), the ratio actually applied to the serotonin synthesis
+# rate after clamping, and the offsets actually applied to the dopamine baseline (sickness) and the serotonin
+# baseline (production moves the steady state). Values set directly on the profile stay underneath.
+struct MskAppliedModulation {
+    serotonin_synthesis_multiplier: f64;
+    serotonin_synthesis_applied: f64;
+    dopamine_baseline_offset: f64;
+    serotonin_baseline_offset: f64;
+}
+
+#assert sizeof(MskAppliedModulation) == 32, "MskAppliedModulation: four f64s";
+
+# Sex hormone levels, slow-changing modulators: estradiol (0.0–1.0; enhances serotonin synthesis, mood stability) and
+# testosterone (0.0–1.0; amygdala reactivity, risk-taking).
+struct MskSexHormoneState {
+    estradiol: f64;
+    testosterone: f64;
+}
+
+#assert sizeof(MskSexHormoneState) == 16, "MskSexHormoneState: two f64s";
+
+# Interoceptive inference: the brain's prediction of body state (0.0–1.0), the prediction error (0.0–1.0; the
+# mismatch with the actual state, which contributes to anxiety and panic) and interoceptive accuracy (0.0–1.0; a
+# trait-like body-sensing ability).
+struct MskInteroceptiveState {
+    body_prediction: f64;
+    prediction_error: f64;
+    interoceptive_accuracy: f64;
+}
+
+#assert sizeof(MskInteroceptiveState) == 24, "MskInteroceptiveState: three f64s";
+
+# The age profile: age in years, which modulates PFC maturation, dopamine capacity and sleep depth.
+struct MskAgeProfile {
+    age_years: f64;
+}
+
+#assert sizeof(MskAgeProfile) == 8, "MskAgeProfile: one f64";
+
+# A temporal-difference learner: the current state value estimate (0.0–1.0), the learning rate (0.0–1.0; how fast
+# values update from the reward prediction error) and the discount factor (0.0–1.0; the weight of future rewards).
+struct MskTdLearner {
+    value_estimate: f64;
+    learning_rate: f64;
+    discount: f64;
+}
+
+#assert sizeof(MskTdLearner) == 24, "MskTdLearner: three f64s";
+
+# Opponent-process dynamics: the a-process (pleasure, 0.0–1.0; fast onset, fast decay), the b-process (dysphoria,
+# 0.0–1.0; slow onset, slow decay) and the b-process strength (0.0–1.0; grows with repetition: tolerance).
+struct MskOpponentProcess {
+    a_process: f64;
+    b_process: f64;
+    b_strength: f64;
+}
+
+#assert sizeof(MskOpponentProcess) == 24, "MskOpponentProcess: three f64s";
+
+# ── Defaults ──
+
+# Fills *out with Rust's AppliedModulation::default() (src/brain_data.cyr): both synthesis ratios 1.0 (nothing
+# applied), both offsets 0.0.
+fn msk_applied_modulation_default(out: *MskAppliedModulation) {
+    out.serotonin_synthesis_multiplier = MSK_APPLIED_MODULATION_DEFAULT_SEROTONIN_SYNTHESIS_MULTIPLIER;
+    out.serotonin_synthesis_applied = MSK_APPLIED_MODULATION_DEFAULT_SEROTONIN_SYNTHESIS_APPLIED;
+    out.dopamine_baseline_offset = MSK_APPLIED_MODULATION_DEFAULT_DOPAMINE_BASELINE_OFFSET;
+    out.serotonin_baseline_offset = MSK_APPLIED_MODULATION_DEFAULT_SEROTONIN_BASELINE_OFFSET;
+    return 0;
+}
+
+# Fills *out with Rust's SexHormoneState::default() (src/brain_data.cyr): estradiol 0.5, testosterone 0.5.
+fn msk_sex_hormone_state_default(out: *MskSexHormoneState) {
+    out.estradiol = MSK_SEX_HORMONE_STATE_DEFAULT_ESTRADIOL;
+    out.testosterone = MSK_SEX_HORMONE_STATE_DEFAULT_TESTOSTERONE;
+    return 0;
+}
+
+# Fills *out with Rust's InteroceptiveState::default() (src/brain_data.cyr): body prediction 0.5, prediction error
+# 0.0, accuracy 0.5.
+fn msk_interoceptive_state_default(out: *MskInteroceptiveState) {
+    out.body_prediction = MSK_INTEROCEPTIVE_STATE_DEFAULT_BODY_PREDICTION;
+    out.prediction_error = MSK_INTEROCEPTIVE_STATE_DEFAULT_PREDICTION_ERROR;
+    out.interoceptive_accuracy = MSK_INTEROCEPTIVE_STATE_DEFAULT_INTEROCEPTIVE_ACCURACY;
+    return 0;
+}
+
+# Fills *out with Rust's AgeProfile::default() (src/brain_data.cyr): 30 years.
+fn msk_age_profile_default(out: *MskAgeProfile) {
+    out.age_years = MSK_AGE_PROFILE_DEFAULT_AGE_YEARS;
+    return 0;
+}
+
+# Fills *out with Rust's TdLearner::default() (src/brain_data.cyr): value estimate 0.3, learning rate 0.1, discount
+# 0.95.
+fn msk_td_learner_default(out: *MskTdLearner) {
+    out.value_estimate = MSK_TD_LEARNER_DEFAULT_VALUE_ESTIMATE;
+    out.learning_rate = MSK_TD_LEARNER_DEFAULT_LEARNING_RATE;
+    out.discount = MSK_TD_LEARNER_DEFAULT_DISCOUNT;
+    return 0;
+}
+
+# Fills *out with Rust's OpponentProcess::default() (src/brain_data.cyr): both processes 0.0, b-strength 0.1.
+fn msk_opponent_process_default(out: *MskOpponentProcess) {
+    out.a_process = MSK_OPPONENT_PROCESS_DEFAULT_A_PROCESS;
+    out.b_process = MSK_OPPONENT_PROCESS_DEFAULT_B_PROCESS;
+    out.b_strength = MSK_OPPONENT_PROCESS_DEFAULT_B_STRENGTH;
+    return 0;
+}
+
+# ── the private helpers BrainState's tick calls ──
+
+# A normalized level's odds L/(1 − L) scaled by `factor`: f·L / (f·L + 1 − L), with L clamped to 0–1 and f = max(factor,
+# 0) (a NaN factor is 0), then clamped to 0–1. Monotonic; scale_odds(L, 1) = L. A zero factor (no production) gives
+# 0.0, even from saturation. Mirrors brain.rs's private `scale_odds`.
+#must_use
+#pure
+fn _msk_brain_scale_odds(level: f64, factor: f64): f64 {
+    var l: f64 = _msk_clamp(level, 0.0, 1.0);
+    var f: f64 = _msk_max(factor, 0.0);
+    if (f == 0.0) {
+        # No production: the steady state is empty, even from saturation.
+        return 0.0;
+    }
+    # f > 0, so the denominator is positive for every l in [0, 1].
+    var fl: f64 = f * l;
+    var om: f64 = 1.0 - l;
+    var den: f64 = fl + om;
+    var r: f64 = fl / den;
+    var rc: f64 = _msk_clamp(r, 0.0, 1.0);
+    return rc;
+}
+
+# The resting locus coeruleus tonic rate in sleep stage `stage`: LC firing slows in NREM and nearly stops in REM
+# (Aston-Jones & Bloom 1981). Wake MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC (0.3), NREM1 and NREM2 0.15,
+# NREM3 0.1, REM 0.02; a stage that is no SleepStage takes the `_` arm, 0.0 (ADR 002 row 9). Mirrors brain.rs's
+# private `lc_resting_tonic`.
+#must_use
+#pure
+fn _msk_brain_lc_resting_tonic(stage): f64 {
+    var r: f64 = 0.0;
+    match stage {
+        MSK_SLEEP_STAGE_WAKE => { r = MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC; }
+        MSK_SLEEP_STAGE_NREM1 => { r = _MSK_BRAIN_LC_RESTING_TONIC_NREM1; }
+        MSK_SLEEP_STAGE_NREM2 => { r = _MSK_BRAIN_LC_RESTING_TONIC_NREM2; }
+        MSK_SLEEP_STAGE_NREM3 => { r = _MSK_BRAIN_LC_RESTING_TONIC_NREM3; }
+        MSK_SLEEP_STAGE_REM => { r = _MSK_BRAIN_LC_RESTING_TONIC_REM; }
+        _ => { r = 0.0; }
+    }
+    return r;
+}
+
+# ── InteroceptiveState ──
+
+# Updates the prediction error from the actual body state (the autonomic balance) over dt seconds: the raw error is
+# |prediction − actual| · accuracy, the error moves toward it by 1 − exp(−0.2 · dt) and is clamped to 0–1; then the
+# prediction learns toward the actual state by 1 − exp(−0.05 · dt). dt is not checked, as in Rust (it returns
+# nothing). Mirrors `InteroceptiveState::update_from_autonomic`.
+fn msk_interoceptive_state_update_from_autonomic(p: *MskInteroceptiveState, autonomic_balance: f64, dt: f64) {
+    var actual: f64 = autonomic_balance;
+    var d: f64 = p.body_prediction - actual;
+    var ad: f64 = f64_abs(d);
+    var raw: f64 = ad * p.interoceptive_accuracy;
+    var k: f64 = -0.2;
+    var q: f64 = k * dt;
+    var e: f64 = _msk_km_cr_exp(q);
+    var alpha: f64 = 1.0 - e;
+    var de: f64 = raw - p.prediction_error;
+    var ie: f64 = de * alpha;
+    var pe: f64 = p.prediction_error + ie;
+    var pc: f64 = _msk_clamp(pe, 0.0, 1.0);
+    p.prediction_error = pc;
+    # Slowly update the prediction toward the actual state (learning).
+    var kl: f64 = -0.05;
+    var ql: f64 = kl * dt;
+    var el: f64 = _msk_km_cr_exp(ql);
+    var la: f64 = 1.0 - el;
+    var db: f64 = actual - p.body_prediction;
+    var ib: f64 = db * la;
+    var bp: f64 = p.body_prediction + ib;
+    p.body_prediction = bp;
+    return 0;
+}
+
+# The anxiety contribution of the interoceptive prediction error: clamp(1.5 · error, 0, 1). Mirrors
+# `InteroceptiveState::anxiety_contribution`.
+#must_use
+#pure
+fn msk_interoceptive_state_anxiety_contribution(p: *MskInteroceptiveState): f64 {
+    var x: f64 = p.prediction_error * 1.5;
+    var r: f64 = _msk_clamp(x, 0.0, 1.0);
+    return r;
+}
+
+# ── AgeProfile ──
+
+# PFC maturation (0.0–1.0): a logistic rise 1 / (1 + exp(−0.3 · (age − 18))), past 60 times 1 − (age − 60) · 0.005,
+# clamped to 0–1. Executive function peaks around 25. Mirrors `AgeProfile::pfc_maturation`.
+#must_use
+#pure
+fn msk_age_profile_pfc_maturation(p: *MskAgeProfile): f64 {
+    var a: f64 = p.age_years;
+    var a18: f64 = a - 18.0;
+    var k: f64 = -0.3;
+    var q: f64 = k * a18;
+    var e: f64 = _msk_km_cr_exp(q);
+    var den: f64 = 1.0 + e;
+    var rising: f64 = 1.0 / den;
+    var decline: f64 = 1.0;
+    if (a > 60.0) {
+        var a60: f64 = a - 60.0;
+        var dd: f64 = a60 * 0.005;
+        decline = 1.0 - dd;
+    }
+    var m: f64 = rising * decline;
+    var r: f64 = _msk_clamp(m, 0.0, 1.0);
+    return r;
+}
+
+# Dopaminergic capacity (0.0–1.0): 1.0 to 40 years, then 1 − 0.01 · (age − 40) clamped to 0.5–1.0, about 10% a
+# decade. Mirrors `AgeProfile::dopamine_capacity`.
+#must_use
+#pure
+fn msk_age_profile_dopamine_capacity(p: *MskAgeProfile): f64 {
+    var a: f64 = p.age_years;
+    if (a <= 40.0) { return 1.0; }
+    var a40: f64 = a - 40.0;
+    var dd: f64 = 0.01 * a40;
+    var c: f64 = 1.0 - dd;
+    var r: f64 = _msk_clamp(c, 0.5, 1.0);
+    return r;
+}
+
+# Deep sleep capacity (0.0–1.0): 1 − 0.008 · max(age − 20, 0), clamped to 0.3–1.0; NREM3 falls with age from about
+# 20. Mirrors `AgeProfile::deep_sleep_capacity`.
+#must_use
+#pure
+fn msk_age_profile_deep_sleep_capacity(p: *MskAgeProfile): f64 {
+    var a20: f64 = p.age_years - 20.0;
+    var over: f64 = _msk_max(a20, 0.0);
+    var dd: f64 = 0.008 * over;
+    var c: f64 = 1.0 - dd;
+    var r: f64 = _msk_clamp(c, 0.3, 1.0);
+    return r;
+}
+
+# ── TdLearner ──
+
+# Moves the value estimate by learning_rate · rpe and clamps it to 0–1. BrainState's tick passes the phasic dopamine
+# its decay consumed during the step, so a burst of magnitude m moves the estimate by learning_rate · m in total at
+# any tick rate. Mirrors `TdLearner::update`, and its TRACE event.
+fn msk_td_learner_update(p: *MskTdLearner, dopamine_phasic: f64) {
+    var d: f64 = p.learning_rate * dopamine_phasic;
+    var v: f64 = p.value_estimate + d;
+    var vc: f64 = _msk_clamp(v, 0.0, 1.0);
+    p.value_estimate = vc;
+    if (_msk_trace_on() == 1) { _msk_trace_f2("mastishk::brain", "TD update", "value", vc, "rpe", dopamine_phasic); }
+    return 0;
+}
+
+# The TD error of `reward` against the expected value: reward + discount · next_value − value_estimate, clamped to
+# −1–1. Mirrors `TdLearner::td_error`.
+#must_use
+#pure
+fn msk_td_learner_td_error(p: *MskTdLearner, reward: f64, next_value: f64): f64 {
+    var dn: f64 = p.discount * next_value;
+    var s: f64 = reward + dn;
+    var e: f64 = s - p.value_estimate;
+    var r: f64 = _msk_clamp(e, -1.0, 1.0);
+    return r;
+}
+
+# ── OpponentProcess ──
+
+# Decays both processes over dt seconds: the a-process by exp(−dt / 0.5) (τ 0.5 s) and the b-process by exp(−dt / 5)
+# (τ 5 s). dt is not checked, as in Rust (it returns nothing). Mirrors `OpponentProcess::tick`.
+fn msk_opponent_process_tick(p: *MskOpponentProcess, dt: f64) {
+    var nd: f64 = -dt;
+    var qa: f64 = nd / 0.5;
+    var ea: f64 = _msk_km_cr_exp(qa);
+    var a: f64 = p.a_process * ea;
+    p.a_process = a;
+    var qb: f64 = nd / 5.0;
+    var eb: f64 = _msk_km_cr_exp(qb);
+    var b: f64 = p.b_process * eb;
+    p.b_process = b;
+    return 0;
+}
+
+# Triggers a hedonic event: a-process min(a + magnitude, 1); b-process min(b + magnitude · strength, 1), with the
+# strength before this event; strength min(strength + 0.01 · magnitude, 1) (tolerance). Mirrors
+# `OpponentProcess::trigger`.
+fn msk_opponent_process_trigger(p: *MskOpponentProcess, magnitude: f64) {
+    var a0: f64 = p.a_process + magnitude;
+    var a: f64 = _msk_min(a0, 1.0);
+    p.a_process = a;
+    var mk: f64 = magnitude * p.b_strength;
+    var b0: f64 = p.b_process + mk;
+    var b: f64 = _msk_min(b0, 1.0);
+    p.b_process = b;
+    var m1: f64 = magnitude * 0.01;
+    var k0: f64 = p.b_strength + m1;
+    var k: f64 = _msk_min(k0, 1.0);
+    p.b_strength = k;
+    return 0;
+}
+
+# The net hedonic value: a-process − b-process, clamped to −1–1. Mirrors `OpponentProcess::net_hedonic`.
+#must_use
+#pure
+fn msk_opponent_process_net_hedonic(p: *MskOpponentProcess): f64 {
+    var d: f64 = p.a_process - p.b_process;
+    var r: f64 = _msk_clamp(d, -1.0, 1.0);
+    return r;
+}
+
+# ── serde (D6, ADR 004) ──
+#
+# Each leaf type is a struct of f64 words named by its generated list. Every field is required by serde except
+# AppliedModulation's serotonin_baseline_offset (`#[serde(default)]`, 0.0).
+
+# The AppliedModulation at node `v` by serde's derive rules into the 32 bytes at `w`: 1, or 0 for a refusal. The first
+# three fields are required; serotonin_baseline_offset defaults to 0.0. An object reads by name; an array is serde's
+# sequence form, 3 or 4 entries.
+#must_use
+fn _msk_applied_modulation_from_node(v, w): i64 {
+    var z: f64 = MSK_APPLIED_MODULATION_DEFAULT_SEROTONIN_BASELINE_OFFSET;
+    store64(w + 24, z);
+    return _msk_jr_f64_fields_opt(v, w, 4, &_MSK_APPLIED_MODULATION_FIELDS, 3);
+}
+
+# Appends AppliedModulation `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_applied_modulation_to_json_a(a, sb, p: *MskAppliedModulation): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 4, &_MSK_APPLIED_MODULATION_FIELDS) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    return Ok(0);
+}
+
+# msk_applied_modulation_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_applied_modulation_to_json(sb, p: *MskAppliedModulation): Result {
+    return msk_applied_modulation_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an AppliedModulation from the `n`-byte document at `buf` by serde's rules (a save from before
+# serotonin_baseline_offset reads it as 0.0), its tree on allocator `a`: Ok(0) with *out filled, or
+# Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn msk_applied_modulation_from_json_a(a, buf, n, out: *MskAppliedModulation): Result {
+    var w[32];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_applied_modulation_from_node(v, &w) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "AppliedModulation", 17));
+    }
+    memcpy(out, &w, 32);
+    return Ok(0);
+}
+
+# msk_applied_modulation_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_applied_modulation_from_json(buf, n, out: *MskAppliedModulation): Result {
+    return msk_applied_modulation_from_json_a(default_alloc(), buf, n, out);
+}
+
+# A leaf type of `nf` required f64 fields named by `names` (`ty`, `tl` bytes, names it in the refusal), read from the
+# `n`-byte document at `buf` into the `nf` words at `out`: Ok(0), or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+#must_use
+fn _msk_brain_leaf_from_json(a, buf, n, out, nf, names, ty, tl): Result {
+    var w[24];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, nf, names) == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, ty, tl)); }
+    memcpy(out, &w, 8 * nf);
+    return Ok(0);
+}
+
+# Appends SexHormoneState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_sex_hormone_state_to_json_a(a, sb, p: *MskSexHormoneState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 2, &_MSK_SEX_HORMONE_STATE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_sex_hormone_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_sex_hormone_state_to_json(sb, p: *MskSexHormoneState): Result {
+    return msk_sex_hormone_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a SexHormoneState from the `n`-byte document at `buf` by serde's rules (both fields required; by name, or the
+# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_sex_hormone_state_from_json_a(a, buf, n, out: *MskSexHormoneState): Result {
+    return _msk_brain_leaf_from_json(a, buf, n, out, 2, &_MSK_SEX_HORMONE_STATE_FIELDS, "SexHormoneState", 15);
+}
+
+# msk_sex_hormone_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_sex_hormone_state_from_json(buf, n, out: *MskSexHormoneState): Result {
+    return msk_sex_hormone_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends InteroceptiveState `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_interoceptive_state_to_json_a(a, sb, p: *MskInteroceptiveState): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 3, &_MSK_INTEROCEPTIVE_STATE_FIELDS) != 0) {
+        return Err(MSK_ERR_OUT_OF_MEMORY);
+    }
+    return Ok(0);
+}
+
+# msk_interoceptive_state_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_interoceptive_state_to_json(sb, p: *MskInteroceptiveState): Result {
+    return msk_interoceptive_state_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an InteroceptiveState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
+# the 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_interoceptive_state_from_json_a(a, buf, n, out: *MskInteroceptiveState): Result {
+    return _msk_brain_leaf_from_json(a, buf, n, out, 3, &_MSK_INTEROCEPTIVE_STATE_FIELDS, "InteroceptiveState", 18);
+}
+
+# msk_interoceptive_state_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_interoceptive_state_from_json(buf, n, out: *MskInteroceptiveState): Result {
+    return msk_interoceptive_state_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends AgeProfile `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_age_profile_to_json_a(a, sb, p: *MskAgeProfile): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 1, &_MSK_AGE_PROFILE_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_age_profile_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_age_profile_to_json(sb, p: *MskAgeProfile): Result {
+    return msk_age_profile_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an AgeProfile from the `n`-byte document at `buf` by serde's rules (age_years required; by name, or the
+# 1-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_age_profile_from_json_a(a, buf, n, out: *MskAgeProfile): Result {
+    return _msk_brain_leaf_from_json(a, buf, n, out, 1, &_MSK_AGE_PROFILE_FIELDS, "AgeProfile", 10);
+}
+
+# msk_age_profile_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_age_profile_from_json(buf, n, out: *MskAgeProfile): Result {
+    return msk_age_profile_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends TdLearner `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_td_learner_to_json_a(a, sb, p: *MskTdLearner): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 3, &_MSK_TD_LEARNER_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_td_learner_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_td_learner_to_json(sb, p: *MskTdLearner): Result {
+    return msk_td_learner_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a TdLearner from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_td_learner_from_json_a(a, buf, n, out: *MskTdLearner): Result {
+    return _msk_brain_leaf_from_json(a, buf, n, out, 3, &_MSK_TD_LEARNER_FIELDS, "TdLearner", 9);
+}
+
+# msk_td_learner_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_td_learner_from_json(buf, n, out: *MskTdLearner): Result {
+    return msk_td_learner_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends OpponentProcess `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_opponent_process_to_json_a(a, sb, p: *MskOpponentProcess): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 3, &_MSK_OPPONENT_PROCESS_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_opponent_process_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_opponent_process_to_json(sb, p: *MskOpponentProcess): Result {
+    return msk_opponent_process_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads an OpponentProcess from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_opponent_process_from_json_a(a, buf, n, out: *MskOpponentProcess): Result {
+    return _msk_brain_leaf_from_json(a, buf, n, out, 3, &_MSK_OPPONENT_PROCESS_FIELDS, "OpponentProcess", 15);
+}
+
+# msk_opponent_process_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_opponent_process_from_json(buf, n, out: *MskOpponentProcess): Result {
+    return msk_opponent_process_from_json_a(default_alloc(), buf, n, out);
+}
+
+# ── Debug (D11, ADR 004) ──
+#
+# Each leaf type's Debug is the derive's struct of f64 fields (`_msk_dbg_f64_fields`), at depth 0 here; BrainState's
+# writer nests them at its depth.
+
+# The Debug result of a leaf writer's -1 / 0.
+#must_use
+fn _msk_brain_dbg_result(e): Result {
+    if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends AppliedModulation `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it (the derive prints the private
+# fields too), on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_applied_modulation_debug(a, sb, alt, p: *MskAppliedModulation): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "AppliedModulation", p, 4, &_MSK_APPLIED_MODULATION_FIELDS);
+    return _msk_brain_dbg_result(e);
+}
+
+# Appends SexHormoneState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_sex_hormone_state_debug(a, sb, alt, p: *MskSexHormoneState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "SexHormoneState", p, 2, &_MSK_SEX_HORMONE_STATE_FIELDS);
+    return _msk_brain_dbg_result(e);
+}
+
+# Appends InteroceptiveState `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_interoceptive_state_debug(a, sb, alt, p: *MskInteroceptiveState): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "InteroceptiveState", p, 3, &_MSK_INTEROCEPTIVE_STATE_FIELDS);
+    return _msk_brain_dbg_result(e);
+}
+
+# Appends AgeProfile `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_age_profile_debug(a, sb, alt, p: *MskAgeProfile): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "AgeProfile", p, 1, &_MSK_AGE_PROFILE_FIELDS);
+    return _msk_brain_dbg_result(e);
+}
+
+# Appends TdLearner `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_td_learner_debug(a, sb, alt, p: *MskTdLearner): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "TdLearner", p, 3, &_MSK_TD_LEARNER_FIELDS);
+    return _msk_brain_dbg_result(e);
+}
+
+# Appends OpponentProcess `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_opponent_process_debug(a, sb, alt, p: *MskOpponentProcess): Result {
+    var e = _msk_dbg_f64_fields(a, sb, alt, 0, "OpponentProcess", p, 3, &_MSK_OPPONENT_PROCESS_FIELDS);
+    return _msk_brain_dbg_result(e);
+}

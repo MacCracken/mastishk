@@ -83,6 +83,8 @@ include "src/spike_heap.cyr"
 include "src/spiking.cyr"
 include "src/coupling_data.cyr"
 include "src/coupling.cyr"
+include "src/brain_data.cyr"
+include "src/brain.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -2501,11 +2503,13 @@ fn _par_sleep_text(fp, fl): i64 {
     return 1;
 }
 
-# ── plain-state rows: inflammation, gut_brain, autonomic, regions ──────────────────────
-# src/inflammation.cyr, src/gut_brain.cyr and src/autonomic.cyr (M3 part 4) and src/regions.cyr (M4): plain states of
-# f64 words, through one dispatcher by kind — 1 InflammationState, 2 GutBrainState, 3 AutonomicState, 11 PfcState,
-# 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState, 16 RewardCircuitState,
-# 17 LocusCoeruleusState, 18 RapheState, 19 AccState, 20 InsulaState, 21 DmnState (dmn.rs), 22 EegState (eeg.rs).
+# ── plain-state rows: inflammation, gut_brain, autonomic, regions, brain's leaf types ──
+# src/inflammation.cyr, src/gut_brain.cyr and src/autonomic.cyr (M3 part 4), src/regions.cyr (M4) and src/brain.cyr
+# (M6 part 2): plain states of f64 words, through one dispatcher by kind — 1 InflammationState, 2 GutBrainState,
+# 3 AutonomicState, 11 PfcState, 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState,
+# 16 RewardCircuitState, 17 LocusCoeruleusState, 18 RapheState, 19 AccState, 20 InsulaState, 21 DmnState (dmn.rs),
+# 22 EegState (eeg.rs), 23 AppliedModulation, 24 SexHormoneState, 25 InteroceptiveState, 26 AgeProfile, 27 TdLearner,
+# 28 OpponentProcess (brain.rs).
 
 var _par_pl[64];
 
@@ -2513,7 +2517,10 @@ var _par_pl[64];
 fn _par_pl_n(kind): i64 {
     if (kind == 3 || kind == 17 || kind == 19) { return 3; }
     if (kind == 18) { return 2; }
-    if (kind == 20 || kind == 21) { return 4; }
+    if (kind == 20 || kind == 21 || kind == 23) { return 4; }
+    if (kind == 24) { return 2; }
+    if (kind == 26) { return 1; }
+    if (kind == 25 || kind == 27 || kind == 28) { return 3; }
     if (kind >= 11) { return 5; }
     return 4;
 }
@@ -2535,6 +2542,12 @@ fn _par_pl_default(kind, w) {
     if (kind == 20) { msk_insula_state_default(w); }
     if (kind == 21) { msk_dmn_state_default(w); }
     if (kind == 22) { msk_eeg_state_default(w); }
+    if (kind == 23) { msk_applied_modulation_default(w); }
+    if (kind == 24) { msk_sex_hormone_state_default(w); }
+    if (kind == 25) { msk_interoceptive_state_default(w); }
+    if (kind == 26) { msk_age_profile_default(w); }
+    if (kind == 27) { msk_td_learner_default(w); }
+    if (kind == 28) { msk_opponent_process_default(w); }
     return 0;
 }
 
@@ -2553,13 +2566,18 @@ fn _par_pl_tick(kind, w, dt: f64): Result {
     if (kind == 19) { return msk_acc_state_tick(w, dt); }
     if (kind == 20) { return msk_insula_state_tick(w, dt); }
     if (kind == 21) { return msk_dmn_state_tick(w, dt); }
+    if (kind == 28) {
+        msk_opponent_process_tick(w, dt);
+        return Ok(0);
+    }
     return msk_cerebellum_state_tick(w, dt);
 }
 
 # Plain state `kind`'s multi-argument function `k` on `w`, its arguments the `na` f64 words at `args`: 17, 0
 # tick_toward(resting, dt); 18, 0 tick(serotonin, dt), 1 tick_with_autoreceptor(serotonin, ht1a, dt); 20, 0
 # update_from_body(sympathetic, sickness, dt), which returns nothing (Ok(0) here); 21, 0 meditate(dt), 1
-# update_rumination(valence, dt); 22, 0 tick_toward(the target's five powers, dt). Err(-1) for no such function.
+# update_rumination(valence, dt); 22, 0 tick_toward(the target's five powers, dt); 25, 0
+# update_from_autonomic(balance, dt), which returns nothing (Ok(0) here). Err(-1) for no such function.
 #must_use
 fn _par_pl_call(kind, w, k, na, args): Result {
     var a0: f64 = load64(args);
@@ -2580,6 +2598,10 @@ fn _par_pl_call(kind, w, k, na, args): Result {
         var a5: f64 = load64(args + 40);
         return msk_eeg_state_tick_toward(w, &tg, a5);
     }
+    if (kind == 25 && k == 0 && na == 2) {
+        msk_interoceptive_state_update_from_autonomic(w, a0, a1);
+        return Ok(0);
+    }
     return Err(0 - 1);
 }
 
@@ -2592,13 +2614,14 @@ fn _par_pl_call_index(kind, mp, ml, na): i64 {
     if (kind == 21 && _par_eq(mp, ml, "meditate") == 1) { store64(na, 1); return 0; }
     if (kind == 21 && _par_eq(mp, ml, "update_rumination") == 1) { store64(na, 2); return 1; }
     if (kind == 22 && _par_eq(mp, ml, "tick_toward") == 1) { store64(na, 6); return 0; }
+    if (kind == 25 && _par_eq(mp, ml, "update_from_autonomic") == 1) { store64(na, 2); return 0; }
     return 0 - 1;
 }
 
 # Action `k` of plain state `kind` on `w` with argument x, in the source's declaration order: 1, 0 infect; 11, 0
 # exert_control, 1 load_working_memory; 12, 0 perceive_threat, 1 perceive_stimulus, 2 condition_fear, 3
 # extinguish_fear; 13, 0 encode, 1 provide_context; 14, 0 initiate_action, 1 suppress_action, 2 receive_reward; 15,
-# 0 signal_error, 1 practice. 1, or 0 when there is no such action.
+# 0 signal_error, 1 practice; 27, 0 update; 28, 0 trigger. 1, or 0 when there is no such action.
 fn _par_pl_act(kind, w, k, x: f64): i64 {
     if (kind == 1 && k == 0) { msk_inflammation_state_infect(w, x); return 1; }
     if (kind == 11 && k == 0) { msk_pfc_state_exert_control(w, x); return 1; }
@@ -2623,6 +2646,8 @@ fn _par_pl_act(kind, w, k, x: f64): i64 {
     if (kind == 20 && k == 0) { msk_insula_state_signal_disgust(w, x); return 1; }
     if (kind == 21 && k == 0) { msk_dmn_state_engage_task(w, x); return 1; }
     if (kind == 21 && k == 1) { msk_dmn_state_rest(w, x); return 1; }
+    if (kind == 27 && k == 0) { msk_td_learner_update(w, x); return 1; }
+    if (kind == 28 && k == 0) { msk_opponent_process_trigger(w, x); return 1; }
     return 0;
 }
 
@@ -2651,6 +2676,8 @@ fn _par_pl_act_index(kind, mp, ml): i64 {
     if (kind == 20 && _par_eq(mp, ml, "signal_disgust") == 1) { return 0; }
     if (kind == 21 && _par_eq(mp, ml, "engage_task") == 1) { return 0; }
     if (kind == 21 && _par_eq(mp, ml, "rest") == 1) { return 1; }
+    if (kind == 27 && _par_eq(mp, ml, "update") == 1) { return 0; }
+    if (kind == 28 && _par_eq(mp, ml, "trigger") == 1) { return 0; }
     return 0 - 1;
 }
 
@@ -2705,6 +2732,16 @@ fn _par_pl_read(kind, w, mp, ml): i64 {
         return 1;
     } elif (kind == 22 && _par_eq(mp, ml, "total_power") == 1) {
         r = msk_eeg_state_total_power(w);
+    } elif (kind == 25 && _par_eq(mp, ml, "anxiety_contribution") == 1) {
+        r = msk_interoceptive_state_anxiety_contribution(w);
+    } elif (kind == 26 && _par_eq(mp, ml, "pfc_maturation") == 1) {
+        r = msk_age_profile_pfc_maturation(w);
+    } elif (kind == 26 && _par_eq(mp, ml, "dopamine_capacity") == 1) {
+        r = msk_age_profile_dopamine_capacity(w);
+    } elif (kind == 26 && _par_eq(mp, ml, "deep_sleep_capacity") == 1) {
+        r = msk_age_profile_deep_sleep_capacity(w);
+    } elif (kind == 28 && _par_eq(mp, ml, "net_hedonic") == 1) {
+        r = msk_opponent_process_net_hedonic(w);
     } else {
         found = 0;
     }
@@ -2728,6 +2765,12 @@ fn _par_pl_to_json(kind, sb, w): i64 {
     if (kind == 20) { var td, vd = msk_insula_state_to_json(sb, w); return is_err_result(td); }
     if (kind == 21) { var te, ve = msk_dmn_state_to_json(sb, w); return is_err_result(te); }
     if (kind == 22) { var tf, vf = msk_eeg_state_to_json(sb, w); return is_err_result(tf); }
+    if (kind == 23) { var tg, vg = msk_applied_modulation_to_json(sb, w); return is_err_result(tg); }
+    if (kind == 24) { var th, vh = msk_sex_hormone_state_to_json(sb, w); return is_err_result(th); }
+    if (kind == 25) { var ti, vi = msk_interoceptive_state_to_json(sb, w); return is_err_result(ti); }
+    if (kind == 26) { var tj, vj = msk_age_profile_to_json(sb, w); return is_err_result(tj); }
+    if (kind == 27) { var tk, vk = msk_td_learner_to_json(sb, w); return is_err_result(tk); }
+    if (kind == 28) { var tl, vl = msk_opponent_process_to_json(sb, w); return is_err_result(tl); }
     var t8, v8 = msk_cerebellum_state_to_json(sb, w);
     return is_err_result(t8);
 }
@@ -2748,6 +2791,12 @@ fn _par_pl_debug(kind, a, sb, alt, w): i64 {
     if (kind == 20) { var td, vd = msk_insula_state_debug(a, sb, alt, w); return is_err_result(td); }
     if (kind == 21) { var te, ve = msk_dmn_state_debug(a, sb, alt, w); return is_err_result(te); }
     if (kind == 22) { var tf, vf = msk_eeg_state_debug(a, sb, alt, w); return is_err_result(tf); }
+    if (kind == 23) { var tg, vg = msk_applied_modulation_debug(a, sb, alt, w); return is_err_result(tg); }
+    if (kind == 24) { var th, vh = msk_sex_hormone_state_debug(a, sb, alt, w); return is_err_result(th); }
+    if (kind == 25) { var ti, vi = msk_interoceptive_state_debug(a, sb, alt, w); return is_err_result(ti); }
+    if (kind == 26) { var tj, vj = msk_age_profile_debug(a, sb, alt, w); return is_err_result(tj); }
+    if (kind == 27) { var tk, vk = msk_td_learner_debug(a, sb, alt, w); return is_err_result(tk); }
+    if (kind == 28) { var tl, vl = msk_opponent_process_debug(a, sb, alt, w); return is_err_result(tl); }
     var t8, v8 = msk_cerebellum_state_debug(a, sb, alt, w);
     return is_err_result(t8);
 }
@@ -2769,6 +2818,12 @@ fn _par_pl_from_json(kind, a, dp, n, w): Result {
     if (kind == 20) { return msk_insula_state_from_json_a(a, dp, n, w); }
     if (kind == 21) { return msk_dmn_state_from_json_a(a, dp, n, w); }
     if (kind == 22) { return msk_eeg_state_from_json_a(a, dp, n, w); }
+    if (kind == 23) { return msk_applied_modulation_from_json_a(a, dp, n, w); }
+    if (kind == 24) { return msk_sex_hormone_state_from_json_a(a, dp, n, w); }
+    if (kind == 25) { return msk_interoceptive_state_from_json_a(a, dp, n, w); }
+    if (kind == 26) { return msk_age_profile_from_json_a(a, dp, n, w); }
+    if (kind == 27) { return msk_td_learner_from_json_a(a, dp, n, w); }
+    if (kind == 28) { return msk_opponent_process_from_json_a(a, dp, n, w); }
     return msk_cerebellum_state_from_json_a(a, dp, n, w);
 }
 
@@ -2793,6 +2848,10 @@ fn _par_pl_track(kind, tr): i64 {
         }
         return 5;
     }
+    if (kind == 23 || kind == 24 || kind == 26) { return 0; }
+    if (kind == 25) { store64(tr, 1); return 1; }
+    if (kind == 27) { store64(tr, 0); return 1; }
+    if (kind == 28) { store64(tr, 0); store64(tr + 8, 1); store64(tr + 16, 2); return 3; }
     store64(tr, 0);
     store64(tr + 8, 2);
     store64(tr + 16, 4);
@@ -2971,6 +3030,15 @@ fn _par_plain(kind, fp, fl, ty): i64 {
         if (dp == 0) { return 0 - 1; }
         var t2, v2 = _par_pl_from_json(kind, _par_jarena, dp, load64(&lw), w);
         _par_got_result_words(t2, v2, w, nf);
+        return 1;
+    }
+    # TdLearner's td_error(reward, next_value), the one reading with arguments.
+    if (kind == 27 && _par_eq(mp, ml, "td_error") == 1 && n == nf + 2) {
+        _par_load_words(w, 0, nf);
+        var rw: f64 = _par_in(nf);
+        var nv: f64 = _par_in(nf + 1);
+        var te: f64 = msk_td_learner_td_error(w, rw, nv);
+        _par_got_f(te);
         return 1;
     }
     # A reading: of the state (a region's), or of the fields the row names (the M3 part 4 modules').
@@ -4360,6 +4428,34 @@ fn _par_coupling(fp, fl): i64 {
     return 0;
 }
 
+# ── brain (M6 part 2: the leaf types) ──
+# src/brain.cyr: the two private helpers (scale_odds's level and factor; lc_resting_tonic's stage, i:), then the six
+# leaf types through the plain-state dispatcher, kinds 23–28.
+
+# The brain rows.
+fn _par_brain(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "brain::scale_odds") == 1 && n == 2) {
+        var lv: f64 = _par_in(0);
+        var fa: f64 = _par_in(1);
+        var so: f64 = _msk_brain_scale_odds(lv, fa);
+        _par_got_f(so);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "brain::lc_resting_tonic") == 1 && n == 1) {
+        var lc: f64 = _msk_brain_lc_resting_tonic(_par_in(0));
+        _par_got_f(lc);
+        return 1;
+    }
+    var r = _par_plain(23, fp, fl, "brain::AppliedModulation::");
+    if (r == 0) { r = _par_plain(24, fp, fl, "brain::SexHormoneState::"); }
+    if (r == 0) { r = _par_plain(25, fp, fl, "brain::InteroceptiveState::"); }
+    if (r == 0) { r = _par_plain(26, fp, fl, "brain::AgeProfile::"); }
+    if (r == 0) { r = _par_plain(27, fp, fl, "brain::TdLearner::"); }
+    if (r == 0) { r = _par_plain(28, fp, fl, "brain::OpponentProcess::"); }
+    return r;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -4388,6 +4484,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "circuit") == 1) { return _par_circuit(fp, fl); }
     if (_par_eq(mp, ml, "spiking") == 1) { return _par_spiking(fp, fl); }
     if (_par_eq(mp, ml, "coupling") == 1) { return _par_coupling(fp, fl); }
+    if (_par_eq(mp, ml, "brain") == 1) { return _par_brain(fp, fl); }
     return 0;
 }
 

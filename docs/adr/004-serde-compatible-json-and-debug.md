@@ -139,6 +139,16 @@ field read but folded away, and a `BinaryHeap`:
 Its rows are model-checked as before: 9 `to_json` and 9 `debug` texts (class A), 9 runs with mid-run reloads and 59
 documents read and ticked (class T).
 
+## As built (M6 part 2, 2026-12-03)
+
+brain.rs's six leaf types are structs of f64 words on the shared helpers (`_msk_jw_f64_fields`,
+`_msk_jr_f64_fields`, `_msk_dbg_f64_fields`). `AppliedModulation` has private fields; serde's and Debug's derives
+write them all the same, so the port does too (ADR 002 row 21). Its `serotonin_baseline_offset` carries
+`#[serde(default)]`: an object without it reads 0.0, and so does the 3-entry sequence form, because serde's derive takes
+a missing tail element's default (`_msk_jr_f64_fields_opt`, as CouplingParams' `max_step_seconds`). Each type's rows
+come from gen.py's plain-state model, which now takes a type's per-field serde defaults (`PLAIN_SERDE`): 10 `to_json`
+and 10 `debug` texts each (class A), and 22–24 documents each.
+
 ## Consequences
 
 - **Positive**

@@ -6,13 +6,13 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 260 ported; 42 at M6, 23 at M7.
+**325 Rust tests:** 267 ported; 35 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
 | `src/autonomic.rs` | 3 | 3 | 0 | — |
 | `src/biochemistry.rs` | 7 | 0 | 0 | 7 (M7) |
-| `src/brain.rs` | 24 | 0 | 0 | 24 (M6) |
+| `src/brain.rs` | 24 | 1 | 0 | 23 (M6) |
 | `src/bridge.rs` | 15 | 0 | 0 | 15 (M7) |
 | `src/chronobiology.rs` | 16 | 16 | 0 | — |
 | `src/circuit.rs` | 16 | 16 | 0 | — |
@@ -29,8 +29,8 @@
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
 | `src/spiking.rs` | 32 | 32 | 0 | — |
-| `tests/integration.rs` | 36 | 17 | 0 | 18 (M6), 1 (M7) |
-| **Total** | **325** | **260** | **0** | |
+| `tests/integration.rs` | 36 | 23 | 0 | 12 (M6), 1 (M7) |
+| **Total** | **325** | **267** | **0** | |
 
 ## Where each is ported
 
@@ -39,6 +39,7 @@
 | `src/autonomic.rs` `test_default_parasympathetic_dominant` | `tests/autonomic.tcyr` `default_parasympathetic_dominant` |
 | `src/autonomic.rs` `test_hrv_reflects_balance` | `tests/autonomic.tcyr` `hrv_reflects_balance` |
 | `src/autonomic.rs` `test_serde_roundtrip` | `tests/autonomic.tcyr` `serde_roundtrip` |
+| `src/brain.rs` `test_scale_odds` | `tests/brain.tcyr` `scale_odds` |
 | `src/chronobiology.rs` `test_alertness` | `tests/chronobiology.tcyr` `alertness` |
 | `src/chronobiology.rs` `test_car_follows_wake_time` | `tests/chronobiology.tcyr` `car_follows_wake_time` |
 | `src/chronobiology.rs` `test_car_rise_and_timing` | `tests/chronobiology.tcyr` `car_rise_and_timing` |
@@ -279,6 +280,8 @@
 | `src/spiking.rs` `test_stdp_pair_counted_once` | `tests/spiking.tcyr` `stdp_pair_counted_once` |
 | `src/spiking.rs` `test_stdp_strengthens_causal` | `tests/spiking.tcyr` `stdp_strengthens_causal` |
 | `src/spiking.rs` `test_zero_delay_spike_is_delivered` | `tests/spiking.tcyr` `zero_delay_spike_is_delivered` |
+| `tests/integration.rs` `test_age_dopamine_decline` | `tests/brain.tcyr` `age_dopamine_decline` |
+| `tests/integration.rs` `test_age_pfc_maturation_curve` | `tests/brain.tcyr` `age_pfc_maturation_curve` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_circuit_serde_roundtrip` | `tests/circuit.tcyr` `circuit_serde_roundtrip` |
 | `tests/integration.rs` `test_dmn_state_serde_roundtrip` | `tests/dmn.tcyr` `serde_roundtrip` |
@@ -289,8 +292,12 @@
 | `tests/integration.rs` `test_hpa_state_serde_roundtrip` | `tests/hpa.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_hpa_stress_cascade_propagates` | `tests/hpa.tcyr` `hpa_stress_cascade_propagates` |
 | `tests/integration.rs` `test_neurotransmitter_profile_serde_roundtrip` | `tests/neurotransmitter.tcyr` `profile_serde_roundtrip` |
+| `tests/integration.rs` `test_serde_age_profile` | `tests/brain.tcyr` `serde_age_profile` |
 | `tests/integration.rs` `test_serde_bcm_rule` | `tests/spiking.tcyr` `serde_rules` |
+| `tests/integration.rs` `test_serde_coupling_params` | `tests/coupling.tcyr` `serde_coupling_params` |
 | `tests/integration.rs` `test_serde_drug_profile` | `tests/pharmacology.tcyr` `serde_drug_profile` |
+| `tests/integration.rs` `test_serde_interoceptive_state` | `tests/brain.tcyr` `serde_interoceptive_state` |
+| `tests/integration.rs` `test_serde_sex_hormone_state` | `tests/brain.tcyr` `serde_sex_hormone_state` |
 | `tests/integration.rs` `test_serde_stdp_rule` | `tests/spiking.tcyr` `serde_rules` |
 | `tests/integration.rs` `test_sleep_pressure_rises_during_wake` | `tests/sleep.tcyr` `sleep_pressure_rises` |
 | `tests/integration.rs` `test_sleep_state_serde_roundtrip` | `tests/sleep.tcyr` `serde_roundtrip` |

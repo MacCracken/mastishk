@@ -89,6 +89,39 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **brain, the leaf types** (M6 part 2) — `src/brain.cyr`, the first part of `brain.rs`'s port:
+  - `MskAppliedModulation` (the tick's record of the modulation it layered on the profile), `MskSexHormoneState`,
+    `MskInteroceptiveState`, `MskAgeProfile`, `MskTdLearner` and `MskOpponentProcess`, with their Defaults, serde
+    codecs and Debug. AppliedModulation's fields are private in Rust and ordinary fields here (ADR 002 row 21); its
+    `serotonin_baseline_offset` reads as 0.0 when absent, by name or from a 3-entry sequence;
+  - their methods, each transcribed in the source's operation order: `update_from_autonomic` and
+    `anxiety_contribution`; `pfc_maturation`, `dopamine_capacity` and `deep_sleep_capacity`; `update` (with Rust's
+    TRACE event) and `td_error`; and the opponent process's `tick`, `trigger` and `net_hedonic`.
+    `update_from_autonomic` and the opponent `tick` check no `dt` and return nothing, as in Rust;
+  - the private helpers BrainState's tick calls, `_msk_brain_scale_odds` and `_msk_brain_lc_resting_tonic`; a stage
+    that is no SleepStage takes the `_` arm, 0.0 (ADR 002 row 9);
+  - the field names, the Defaults and the LC's sleep-stage arms are generated (`src/brain_data.cyr`).
+- **The brain rows** — 3,798 golden rows, all ok on ELF (C 1,921, B 1,590, A 272, T 15; `tests/golden/brain.tsv`):
+  - every method over its inputs' edges (NaN, ±inf, −0, subnormal, every `dt` edge; ages either side of 18, 20, 40
+    and 60; the anxiety clamp at an error of 2/3 and one ulp either side);
+  - runs as class T: interoceptive learning at 1 s, 16 ms and 60 s, TD updates to both clamps, and the opponent
+    process's tolerance over 20 triggers;
+  - the six types' JSON, Debug and 136 documents;
+  - `scale_odds` over 300 level and factor pairs, and `lc_resting_tonic` over every stage and five integers outside
+    the enum.
+- **`tests/brain.tcyr`** (61 assertions) — brain.rs's `test_scale_odds` and tests/integration.rs's five leaf-type
+  tests (two on AgeProfile's curves, three serde round trips). Added: the Defaults, each method's limits, a stage
+  outside the enum, bit-exact round trips with a save from before `serotonin_baseline_offset`, Debug's two forms,
+  refused writers, and the TD event's text.
+- **Fuzz:** the six readers, 975 of 50,000 inputs read, every value finite.
+- **Surface parity:** the six types carry their names. brain stays scheduled until BrainState lands; counted now, 41
+  of its 51 items are present, and the 10 missing are all BrainState's. The ledger reads 267 of 325.
+- **Benchmarks** (no Rust twins: Rust benches brain.rs only through BrainState's tick), medians of three at a load of 2.4–4.9 (the `hpa_tick`
+  control at 336–358 ns): `update_from_autonomic` at dt 1 s 114 ns and the opponent process's `tick` 122 ns (two
+  correctly rounded `exp` calls each), `pfc_maturation` 61 ns (one).
+- **Tooling:** gen.py's plain-state model takes per-field serde defaults (`PLAIN_SERDE`) and private fields, a
+  reading that takes an `exp` is class C, and the brain model reads every statement it transcribes from the source
+  text (`BR_TEXTS`) before it writes a row.
 - **coupling** (M6 part 1) — `src/coupling.cyr`, the port of `coupling.rs`:
   - `MskCircuitGainParams`, `MskRegionCouplingParams` and `MskCouplingParams` (the last nesting both), with their
     Defaults, serde codecs and Debug. CouplingParams' `max_step_seconds` reads as 1.0 when absent (saves from before
@@ -570,6 +603,10 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   reuse and each helper's edges. The JSON readers join the fuzz harness, and their benches join the bench file.
 
 ### Fixed
+- **The Rust-test ledger checks spiking's and coupling's tests as due** (M6 part 2). Its list of ported modules
+  stopped at circuit, so a spiking or coupling test left unported would not have failed the gate. Adding both turned up
+  one: tests/integration.rs's `test_serde_coupling_params`, due at M6 part 1, is now ported in `tests/coupling.tcyr`
+  (54 assertions).
 - **The parity harness gates every class C row at 0 ulp.** Its bound table listed only the four math primitives, so a
   class C row of any other function was counted as measured, not compared. The neurotransmitter ticks were the first
   such rows; every one is at 0 ulp. Only the stdlib's shadow lines stay measured.

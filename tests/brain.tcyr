@@ -1,0 +1,486 @@
+# mastishk — src/brain.cyr: Rust 1.3.0's brain tests, ported (M6 part 2: the leaf types)
+# Stdlib auto-included via cyrius.cyml
+#
+# The tests that need no BrainState, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23):
+# brain.rs's test_scale_odds and tests/integration.rs's five on AgeProfile, InteroceptiveState and SexHormoneState.
+# BrainState's 23 come with it (M6 part 3). tests/golden/brain.tsv holds every method's exact values over its inputs'
+# edges, runs as class T rows and the six types' codecs; here also what no row reaches: the Defaults by name, the
+# methods' documented limits, a stage that is no SleepStage, bit-exact round trips, a save from before
+# serotonin_baseline_offset, refused writers, and the TD event's text.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
+include "src/brain_data.cyr"
+include "src/brain.cyr"
+
+# |a − b| < f32::EPSILON (Rust's tolerance in these tests).
+fn near(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < _MSK_GUARD_EPSILON) { return 1; }
+    return 0;
+}
+
+# |a − b| < 1e-6 (test_scale_odds's tolerance).
+fn near6(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < 0.000001) { return 1; }
+    return 0;
+}
+
+# 1 when the call's Result is Ok.
+fn ok(t) {
+    if (is_err_result(t) == 1) { return 0; }
+    return 1;
+}
+
+# ── the Rust tests ──
+
+# rust src/brain.rs: test_scale_odds
+fn scale_odds() {
+    test_group("brain: test_scale_odds");
+    var a: f64 = _msk_brain_scale_odds(0.5, 1.0);
+    var b: f64 = _msk_brain_scale_odds(0.5, 3.0);
+    var c: f64 = _msk_brain_scale_odds(0.8, 0.5);
+    var d: f64 = _msk_brain_scale_odds(1.0, 0.0);
+    var e: f64 = _msk_brain_scale_odds(0.0, 10.0);
+    assert_eq(near6(a, 0.5), 1, "scale_odds(0.5, 1) = 0.5");
+    assert_eq(near6(b, 0.75), 1, "scale_odds(0.5, 3) = 0.75");
+    assert_eq(c < 0.8, 1, "scale_odds(0.8, 0.5) < 0.8");
+    assert_eq(near6(d, 0.0), 1, "scale_odds(1, 0) = 0 (no production)");
+    assert_eq(near6(e, 0.0), 1, "scale_odds(0, 10) = 0");
+    return 0;
+}
+
+# rust tests/integration.rs: test_age_pfc_maturation_curve
+fn age_pfc_maturation_curve() {
+    test_group("brain: tests/integration.rs test_age_pfc_maturation_curve");
+    var teen: MskAgeProfile;
+    teen.age_years = 15.0;
+    var adult: MskAgeProfile;
+    adult.age_years = 30.0;
+    var elder: MskAgeProfile;
+    elder.age_years = 70.0;
+    var t: f64 = msk_age_profile_pfc_maturation(&teen);
+    var a: f64 = msk_age_profile_pfc_maturation(&adult);
+    var e: f64 = msk_age_profile_pfc_maturation(&elder);
+    assert_eq(t < a, 1, "a teen's PFC is less mature than an adult's");
+    assert_eq(e < a, 1, "an elder's declines");
+    return 0;
+}
+
+# rust tests/integration.rs: test_age_dopamine_decline
+fn age_dopamine_decline() {
+    test_group("brain: tests/integration.rs test_age_dopamine_decline");
+    var young: MskAgeProfile;
+    young.age_years = 30.0;
+    var old: MskAgeProfile;
+    old.age_years = 60.0;
+    var y: f64 = msk_age_profile_dopamine_capacity(&young);
+    var o: f64 = msk_age_profile_dopamine_capacity(&old);
+    assert_eq(near(y, 1.0), 1, "full capacity at 30");
+    assert_eq(o < 1.0, 1, "less at 60");
+    return 0;
+}
+
+# rust tests/integration.rs: test_serde_interoceptive_state
+fn serde_interoceptive_state() {
+    test_group("brain: tests/integration.rs test_serde_interoceptive_state");
+    var s: MskInteroceptiveState;
+    msk_interoceptive_state_default(&s);
+    var sb = str_builder_new();
+    var t, v = msk_interoceptive_state_to_json(sb, &s);
+    var s2: MskInteroceptiveState;
+    var t2, v2 = msk_interoceptive_state_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(ok(t) == 1 && ok(t2) == 1, 1, "written and read");
+    assert_eq(near(s2.prediction_error, s.prediction_error), 1, "prediction_error survives");
+    return 0;
+}
+
+# rust tests/integration.rs: test_serde_age_profile
+fn serde_age_profile() {
+    test_group("brain: tests/integration.rs test_serde_age_profile");
+    var a: MskAgeProfile;
+    a.age_years = 45.0;
+    var sb = str_builder_new();
+    var t, v = msk_age_profile_to_json(sb, &a);
+    var a2: MskAgeProfile;
+    var t2, v2 = msk_age_profile_from_json(load64(sb), load64(sb + 8), &a2);
+    assert_eq(ok(t) == 1 && ok(t2) == 1, 1, "written and read");
+    assert_eq(near(a2.age_years, 45.0), 1, "45 years survive");
+    return 0;
+}
+
+# rust tests/integration.rs: test_serde_sex_hormone_state
+fn serde_sex_hormone_state() {
+    test_group("brain: tests/integration.rs test_serde_sex_hormone_state");
+    var h: MskSexHormoneState;
+    msk_sex_hormone_state_default(&h);
+    var sb = str_builder_new();
+    var t, v = msk_sex_hormone_state_to_json(sb, &h);
+    var h2: MskSexHormoneState;
+    var t2, v2 = msk_sex_hormone_state_from_json(load64(sb), load64(sb + 8), &h2);
+    assert_eq(ok(t) == 1 && ok(t2) == 1, 1, "written and read");
+    assert_eq(near(h2.estradiol, h.estradiol), 1, "estradiol survives");
+    return 0;
+}
+
+# ── beyond the Rust tests ──
+
+# The six Defaults, field by field (Rust's literals).
+fn defaults() {
+    test_group("brain: the leaf types' Defaults");
+    var m: MskAppliedModulation;
+    msk_applied_modulation_default(&m);
+    assert_eq(m.serotonin_synthesis_multiplier == 1.0 && m.serotonin_synthesis_applied == 1.0, 1,
+      "AppliedModulation: both ratios 1.0");
+    assert_eq(m.dopamine_baseline_offset == 0.0 && m.serotonin_baseline_offset == 0.0, 1, "and both offsets 0.0");
+    var h: MskSexHormoneState;
+    msk_sex_hormone_state_default(&h);
+    assert_eq(h.estradiol == 0.5 && h.testosterone == 0.5, 1, "SexHormoneState: 0.5, 0.5");
+    var i: MskInteroceptiveState;
+    msk_interoceptive_state_default(&i);
+    assert_eq(i.body_prediction == 0.5 && i.prediction_error == 0.0 && i.interoceptive_accuracy == 0.5, 1,
+      "InteroceptiveState: 0.5, 0.0, 0.5");
+    var a: MskAgeProfile;
+    msk_age_profile_default(&a);
+    assert_eq(a.age_years == 30.0, 1, "AgeProfile: 30 years");
+    var td: MskTdLearner;
+    msk_td_learner_default(&td);
+    assert_eq(td.value_estimate == 0.3 && td.learning_rate == 0.1 && td.discount == 0.95, 1,
+      "TdLearner: 0.3, 0.1, 0.95");
+    var o: MskOpponentProcess;
+    msk_opponent_process_default(&o);
+    assert_eq(o.a_process == 0.0 && o.b_process == 0.0 && o.b_strength == 0.1, 1, "OpponentProcess: 0.0, 0.0, 0.1");
+    return 0;
+}
+
+# The prediction error tracks |prediction − actual| · accuracy and the prediction learns the actual state; the
+# anxiety contribution is 1.5 · error, saturating at an error of 2/3.
+fn interoception() {
+    test_group("brain: InteroceptiveState");
+    var s: MskInteroceptiveState;
+    msk_interoceptive_state_default(&s);
+    s.interoceptive_accuracy = 1.0;
+    msk_interoceptive_state_update_from_autonomic(&s, 0.9, 1.0);
+    var e1: f64 = s.prediction_error;
+    assert_eq(e1 > 0.0 && e1 < 0.4, 1, "an error opens toward |0.5 − 0.9|");
+    assert_eq(s.body_prediction > 0.5 && s.body_prediction < 0.9, 1, "and the prediction moves toward 0.9");
+    var k = 0;
+    while (k < 600) {
+        msk_interoceptive_state_update_from_autonomic(&s, 0.9, 1.0);
+        k = k + 1;
+    }
+    var bp: f64 = s.body_prediction;
+    var pe: f64 = s.prediction_error;
+    assert_eq(near6(bp, 0.9) == 1 && pe < 0.001, 1, "learned: prediction 0.9, error gone");
+    s.prediction_error = 2.0 / 3.0;
+    var ax: f64 = msk_interoceptive_state_anxiety_contribution(&s);
+    assert_eq(ax <= 1.0 && ax > 0.999, 1, "anxiety 1.5 · 2/3, at the clamp");
+    s.prediction_error = 0.2;
+    var a2: f64 = msk_interoceptive_state_anxiety_contribution(&s);
+    assert_eq(near(a2, 0.3), 1, "anxiety 1.5 · 0.2 = 0.3");
+    var z: MskInteroceptiveState;
+    msk_interoceptive_state_default(&z);
+    msk_interoceptive_state_update_from_autonomic(&z, 0.7, 0.0);
+    assert_eq(z.prediction_error == 0.0 && z.body_prediction == 0.5, 1, "dt 0 changes nothing");
+    return 0;
+}
+
+# The age curves' limits: maturation 0.5 at 18, dopamine capacity 1.0 to 40 then down to its 0.5 floor at 90, deep
+# sleep 1.0 to 20 then down to its 0.3 floor at 107.5.
+fn age_limits() {
+    test_group("brain: AgeProfile's limits");
+    var a: MskAgeProfile;
+    a.age_years = 18.0;
+    var m: f64 = msk_age_profile_pfc_maturation(&a);
+    assert_eq(m == 0.5, 1, "maturation 0.5 at 18 (the logistic's midpoint)");
+    a.age_years = 40.0;
+    var d40: f64 = msk_age_profile_dopamine_capacity(&a);
+    a.age_years = 50.0;
+    var d50: f64 = msk_age_profile_dopamine_capacity(&a);
+    a.age_years = 95.0;
+    var d95: f64 = msk_age_profile_dopamine_capacity(&a);
+    assert_eq(d40 == 1.0 && near(d50, 0.9) == 1 && d95 == 0.5, 1, "dopamine 1.0 at 40, 0.9 at 50, floor 0.5");
+    a.age_years = 20.0;
+    var s20: f64 = msk_age_profile_deep_sleep_capacity(&a);
+    a.age_years = 5.0;
+    var s5: f64 = msk_age_profile_deep_sleep_capacity(&a);
+    a.age_years = 120.0;
+    var s120: f64 = msk_age_profile_deep_sleep_capacity(&a);
+    assert_eq(s20 == 1.0 && s5 == 1.0 && s120 == 0.3, 1, "deep sleep 1.0 to 20, floor 0.3");
+    return 0;
+}
+
+# update moves the estimate by learning_rate · rpe within 0–1; td_error is reward + discount · next − value within
+# −1–1.
+fn td_learner() {
+    test_group("brain: TdLearner");
+    var td: MskTdLearner;
+    msk_td_learner_default(&td);
+    msk_td_learner_update(&td, 0.5);
+    assert_eq(near(td.value_estimate, 0.35), 1, "0.3 + 0.1 · 0.5");
+    msk_td_learner_update(&td, 100.0);
+    assert_eq(td.value_estimate == 1.0, 1, "clamped at 1");
+    msk_td_learner_update(&td, -100.0);
+    assert_eq(td.value_estimate == 0.0, 1, "clamped at 0");
+    msk_td_learner_default(&td);
+    var e: f64 = msk_td_learner_td_error(&td, 0.5, 0.4);
+    assert_eq(near(e, 0.58), 1, "0.5 + 0.95 · 0.4 − 0.3");
+    var hi: f64 = msk_td_learner_td_error(&td, 5.0, 5.0);
+    var lo: f64 = msk_td_learner_td_error(&td, -5.0, 0.0);
+    assert_eq(hi == 1.0 && lo == -1.0, 1, "clamped to −1–1");
+    return 0;
+}
+
+# A trigger raises both processes (b by the strength before it) and the strength; tick decays a fast and b slowly;
+# repeated triggers build tolerance.
+fn opponent_process() {
+    test_group("brain: OpponentProcess");
+    var o: MskOpponentProcess;
+    msk_opponent_process_default(&o);
+    msk_opponent_process_trigger(&o, 0.5);
+    assert_eq(o.a_process == 0.5 && near(o.b_process, 0.05) == 1 && near(o.b_strength, 0.105) == 1, 1,
+      "a 0.5, b 0.5 · 0.1, strength 0.1 + 0.005");
+    var n0: f64 = msk_opponent_process_net_hedonic(&o);
+    assert_eq(near(n0, 0.45), 1, "net hedonic 0.45");
+    msk_opponent_process_tick(&o, 2.0);
+    assert_eq(o.a_process < 0.01 && o.b_process > 0.03, 1, "after 2 s: a gone (τ 0.5 s), b lingers (τ 5 s)");
+    var n1: f64 = msk_opponent_process_net_hedonic(&o);
+    assert_eq(n1 < 0.0, 1, "the after-effect is dysphoric");
+    var k = 0;
+    while (k < 50) {
+        msk_opponent_process_trigger(&o, 1.0);
+        msk_opponent_process_tick(&o, 10.0);
+        k = k + 1;
+    }
+    assert_eq(o.b_strength > 0.55 && o.b_strength <= 1.0, 1, "50 full triggers build tolerance");
+    msk_opponent_process_trigger(&o, 100.0);
+    assert_eq(o.a_process == 1.0 && o.b_process == 1.0 && o.b_strength == 1.0, 1, "each capped at 1");
+    return 0;
+}
+
+# lc_resting_tonic per stage, and 0.0 for a stage that is no SleepStage (ADR 002 row 9).
+fn lc_resting_tonic() {
+    test_group("brain: lc_resting_tonic");
+    var w: f64 = _msk_brain_lc_resting_tonic(MSK_SLEEP_STAGE_WAKE);
+    var n1: f64 = _msk_brain_lc_resting_tonic(MSK_SLEEP_STAGE_NREM1);
+    var n2: f64 = _msk_brain_lc_resting_tonic(MSK_SLEEP_STAGE_NREM2);
+    var n3: f64 = _msk_brain_lc_resting_tonic(MSK_SLEEP_STAGE_NREM3);
+    var r: f64 = _msk_brain_lc_resting_tonic(MSK_SLEEP_STAGE_REM);
+    var x: f64 = _msk_brain_lc_resting_tonic(MSK_SLEEP_STAGE_COUNT);
+    assert_eq(w == MSK_REGIONS_LOCUS_COERULEUS_STATE_WAKE_RESTING_TONIC && n1 == 0.15 && n2 == 0.15, 1,
+      "Wake the LC's resting tonic, NREM1 and NREM2 0.15");
+    assert_eq(n3 == 0.1 && r == 0.02 && x == 0.0, 1, "NREM3 0.1, REM 0.02, no stage 0.0");
+    return 0;
+}
+
+# Every type through JSON bit for bit (−0 and a 17-digit value included); AppliedModulation from a save without
+# serotonin_baseline_offset, and as a sequence of 3 (read) or 5 (refused); a refused document leaves *out.
+fn round_trips() {
+    test_group("brain: the leaf types through serde");
+    var sb = str_builder_new();
+    var z: f64 = 0.0;
+    var nz: f64 = -z;
+    var m: MskAppliedModulation;
+    m.serotonin_synthesis_multiplier = 0.1 + 0.2;
+    m.serotonin_synthesis_applied = nz;
+    m.dopamine_baseline_offset = -0.05;
+    m.serotonin_baseline_offset = 1.0 / 3.0;
+    var t, v = msk_applied_modulation_to_json(sb, &m);
+    var m2: MskAppliedModulation;
+    var t2, v2 = msk_applied_modulation_from_json(load64(sb), load64(sb + 8), &m2);
+    assert_eq(ok(t2) == 1 && memeq(&m, &m2, 32) == 1, 1, "AppliedModulation bit for bit");
+    var ob = str_builder_new();
+    str_builder_add_cstr(ob, "{\"serotonin_synthesis_multiplier\":0.9,\"serotonin_synthesis_applied\":0.95,");
+    str_builder_add_cstr(ob, "\"dopamine_baseline_offset\":0}");
+    var m3: MskAppliedModulation;
+    var t3, v3 = msk_applied_modulation_from_json(load64(ob), load64(ob + 8), &m3);
+    assert_eq(ok(t3) == 1 && m3.serotonin_synthesis_applied == 0.95 && m3.serotonin_baseline_offset == 0.0, 1,
+      "a save without serotonin_baseline_offset reads it as 0.0");
+    var t4, v4 = msk_applied_modulation_from_json("[1.5,1.25,-0.5]", 15, &m3);
+    assert_eq(ok(t4) == 1 && m3.serotonin_synthesis_multiplier == 1.5 && m3.serotonin_baseline_offset == 0.0, 1,
+      "the sequence form of 3");
+    var t5, v5 = msk_applied_modulation_from_json("[1,1,0,0,0]", 11, &m3);
+    assert_eq(v5 == MSK_ERR_DESERIALIZE && m3.serotonin_synthesis_multiplier == 1.5, 1, "of 5 refused, *out kept");
+    var h: MskSexHormoneState;
+    h.estradiol = nz;
+    h.testosterone = 0.1 + 0.2;
+    store64(sb + 8, 0);
+    var t6, v6 = msk_sex_hormone_state_to_json(sb, &h);
+    var h2: MskSexHormoneState;
+    var t7, v7 = msk_sex_hormone_state_from_json(load64(sb), load64(sb + 8), &h2);
+    assert_eq(ok(t7) == 1 && memeq(&h, &h2, 16) == 1, 1, "SexHormoneState bit for bit");
+    var i: MskInteroceptiveState;
+    i.body_prediction = 2.0 / 3.0;
+    i.prediction_error = nz;
+    i.interoceptive_accuracy = 0.1 + 0.2;
+    store64(sb + 8, 0);
+    var t8, v8 = msk_interoceptive_state_to_json(sb, &i);
+    var i2: MskInteroceptiveState;
+    var t9, v9 = msk_interoceptive_state_from_json(load64(sb), load64(sb + 8), &i2);
+    assert_eq(ok(t9) == 1 && memeq(&i, &i2, 24) == 1, 1, "InteroceptiveState bit for bit");
+    var td: MskTdLearner;
+    td.value_estimate = 0.1 + 0.2;
+    td.learning_rate = nz;
+    td.discount = 1.0 / 3.0;
+    store64(sb + 8, 0);
+    var ta, va = msk_td_learner_to_json(sb, &td);
+    var td2: MskTdLearner;
+    var tb, vb = msk_td_learner_from_json(load64(sb), load64(sb + 8), &td2);
+    assert_eq(ok(tb) == 1 && memeq(&td, &td2, 24) == 1, 1, "TdLearner bit for bit");
+    var o: MskOpponentProcess;
+    o.a_process = 1.0 / 3.0;
+    o.b_process = nz;
+    o.b_strength = 0.1 + 0.2;
+    store64(sb + 8, 0);
+    var tc, vc = msk_opponent_process_to_json(sb, &o);
+    var o2: MskOpponentProcess;
+    var td3, vd3 = msk_opponent_process_from_json(load64(sb), load64(sb + 8), &o2);
+    assert_eq(ok(td3) == 1 && memeq(&o, &o2, 24) == 1, 1, "OpponentProcess bit for bit");
+    var ag: MskAgeProfile;
+    ag.age_years = 107.5;
+    var t10, v10 = msk_age_profile_from_json("{\"age_years\":null}", 18, &ag);
+    assert_eq(v10 == MSK_ERR_DESERIALIZE && ag.age_years == 107.5, 1, "AgeProfile: null refused, *out kept");
+    var t11, v11 = msk_age_profile_from_json("[42]", 4, &ag);
+    assert_eq(ok(t11) == 1 && ag.age_years == 42.0, 1, "AgeProfile's sequence form of 1");
+    return 0;
+}
+
+# Debug's two forms: the derive's struct text, the private fields included.
+fn debug_text() {
+    test_group("brain: Debug");
+    var sb = str_builder_new();
+    var m: MskAppliedModulation;
+    msk_applied_modulation_default(&m);
+    var t, v = msk_applied_modulation_debug(default_alloc(), sb, 0, &m);
+    var w1 = "AppliedModulation { serotonin_synthesis_multiplier: 1.0, serotonin_synthesis_applied: 1.0, ";
+    assert_eq(ok(t) == 1 && memeq(load64(sb), w1, strlen(w1)) == 1, 1, "AppliedModulation, its fields shown");
+    store64(sb + 8, 0);
+    var a: MskAgeProfile;
+    a.age_years = 30.0;
+    var t2, v2 = msk_age_profile_debug(default_alloc(), sb, 1, &a);
+    var w2 = "AgeProfile {\n    age_years: 30.0,\n}";
+    assert_eq(load64(sb + 8) == strlen(w2) && memeq(load64(sb), w2, strlen(w2)) == 1, 1, "AgeProfile, {:#?}");
+    return 0;
+}
+
+# Every writer into an 8-byte builder on a refusing allocator: Err(MSK_ERR_OUT_OF_MEMORY), never an exit, never past
+# the buffer.
+fn refused_writers() {
+    test_group("brain: a refused grow is Err(OutOfMemory), never an exit");
+    var a = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var sb = &hdr;
+    var m: MskAppliedModulation;
+    msk_applied_modulation_default(&m);
+    var h: MskSexHormoneState;
+    msk_sex_hormone_state_default(&h);
+    var i: MskInteroceptiveState;
+    msk_interoceptive_state_default(&i);
+    var g: MskAgeProfile;
+    msk_age_profile_default(&g);
+    var td: MskTdLearner;
+    msk_td_learner_default(&td);
+    var o: MskOpponentProcess;
+    msk_opponent_process_default(&o);
+    var bad = 0;
+    var t1, v1 = msk_applied_modulation_to_json_a(a, sb, &m);
+    var t2, v2 = msk_sex_hormone_state_to_json_a(a, sb, &h);
+    var t3, v3 = msk_interoceptive_state_to_json_a(a, sb, &i);
+    var t4, v4 = msk_age_profile_to_json_a(a, sb, &g);
+    var t5, v5 = msk_td_learner_to_json_a(a, sb, &td);
+    var t6, v6 = msk_opponent_process_to_json_a(a, sb, &o);
+    if (v1 != MSK_ERR_OUT_OF_MEMORY || v2 != MSK_ERR_OUT_OF_MEMORY || v3 != MSK_ERR_OUT_OF_MEMORY) { bad = 1; }
+    if (v4 != MSK_ERR_OUT_OF_MEMORY || v5 != MSK_ERR_OUT_OF_MEMORY || v6 != MSK_ERR_OUT_OF_MEMORY) { bad = 1; }
+    assert_eq(bad, 0, "the six JSON writers");
+    var u1, w1 = msk_applied_modulation_debug(a, sb, 0, &m);
+    var u2, w2 = msk_sex_hormone_state_debug(a, sb, 1, &h);
+    var u3, w3 = msk_interoceptive_state_debug(a, sb, 0, &i);
+    var u4, w4 = msk_age_profile_debug(a, sb, 1, &g);
+    var u5, w5 = msk_td_learner_debug(a, sb, 0, &td);
+    var u6, w6 = msk_opponent_process_debug(a, sb, 1, &o);
+    if (w1 != MSK_ERR_OUT_OF_MEMORY || w2 != MSK_ERR_OUT_OF_MEMORY || w3 != MSK_ERR_OUT_OF_MEMORY) { bad = 1; }
+    if (w4 != MSK_ERR_OUT_OF_MEMORY || w5 != MSK_ERR_OUT_OF_MEMORY || w6 != MSK_ERR_OUT_OF_MEMORY) { bad = 1; }
+    assert_eq(bad, 0, "the six Debug writers");
+    assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
+    return 0;
+}
+
+# TdLearner::update's TRACE event (Rust's `trace!` fields in Display form); none at INFO.
+fn events() {
+    test_group("brain: the TD event");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var td: MskTdLearner;
+    td.value_estimate = 0.25;
+    td.learning_rate = 0.5;
+    td.discount = 0.95;
+    msk_td_learner_update(&td, 0.5);
+    assert_eq(_ev_is("mastishk::brain: TD update value=0.5 rpe=0.5"), 1, "TD update");
+    _msk_log_apply(LOG_INFO);
+    var before = _ev_count;
+    msk_td_learner_update(&td, 0.5);
+    assert_eq(_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    return 0;
+}
+
+# ── the events' capture ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 when the last event's message is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
+# Runs the brain suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    scale_odds();
+    age_pfc_maturation_curve();
+    age_dopamine_decline();
+    serde_interoceptive_state();
+    serde_age_profile();
+    serde_sex_hormone_state();
+    defaults();
+    interoception();
+    age_limits();
+    td_learner();
+    opponent_process();
+    lc_resting_tonic();
+    round_trips();
+    debug_text();
+    refused_writers();
+    events();
+    return assert_summary();
+}
+
+var exit_code = main();

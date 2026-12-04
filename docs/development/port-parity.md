@@ -989,3 +989,44 @@ every row).
   PE and aarch64, one parity summary across them, warning-free; function coverage 99% (473 of 476); P5 on ELF with 0
   allocations attempted; surface parity 0 missing (coupling 30 of 30), the ledger 260 of 325 with every due test
   ported.
+
+### 4.24 brain's leaf types (M6 part 2, 2026-12-03)
+
+- **Rows:** 3,798, all ok (C 1,921, B 1,590, A 272, T 15).
+  - **Class C** where an `exp` is taken: InteroceptiveState's `update_from_autonomic` over 10 states × 120 argument
+    pairs (ten balances, 0.5, ±0, 1, 0.7, 0.2, 2, −1, NaN and inf, by twelve `dt`s from −inf to 10³⁰, a subnormal
+    among them), AgeProfile's
+    `pfc_maturation` over 101 ages, OpponentProcess's `tick` over 31 states × every `dt` edge. Neither method checks
+    `dt` in Rust, so a negative or non-finite `dt` is computed, not refused, and the rows hold what IEEE gives.
+  - **Class B:** the actions (`update`, `trigger`), readings (`anxiety_contribution` at an error of 2/3 and one ulp
+    either side, `dopamine_capacity` and `deep_sleep_capacity` either side of 40, 20 and their floors, `net_hedonic`),
+    `td_error` over 20 states × 24 pairs, and the private `scale_odds` over 300 level and factor pairs (a NaN factor is
+    0 through `max`, so it gives 0.0; a −0 level stays −0).
+  - **Class A:** the Defaults, the six types' JSON and Debug, 136 documents (AppliedModulation read without
+    `serotonin_baseline_offset` by name and as a 3-entry sequence; 5 entries refused), and `lc_resting_tonic` per
+    stage and for 5, 6, −1, 99 and 2⁶² (0.0, the `_` arm).
+  - **Class T:** 15 runs: the interoceptive prediction learning at 1 s, 16 ms and 60 s and through a NaN `dt`; TD
+    updates to both clamps and through NaN; the opponent process's decay and tolerance over 20 triggers.
+- **The model** reads every statement it transcribes from brain.rs's text (`BR_TEXTS`, 17 groups), the LC's arms
+  from `lc_resting_tonic`'s `match` (refusing a `_` arm, which the source has not), and the six types' fields and
+  serde attributes (`plain_default`, which now accepts private fields and PLAIN_SERDE's per-field defaults).
+- **Tests:** brain.rs's `test_scale_odds` and the integration file's five leaf-type tests (15 assertions), and 46 more:
+  the Defaults by name, each method's limits (maturation exactly 0.5 at 18; the dopamine floor at 90, the deep-sleep
+  floor at 107.5; `trigger` capping all three fields), the LC for a stage outside the enum, bit-exact round trips,
+  Debug's two forms, refused writers, the TD event's text.
+- **The ledger's due list:** `rust_test_ledger.py` listed modules through circuit as ported, so spiking's and
+  coupling's tests were not checked as due. Both are now listed; the check found `test_serde_coupling_params` due and
+  unported since M6 part 1, now ported. The ledger reads 267 of 325.
+- **Fuzz:** the six readers, 975 of 50,000 inputs read, every word finite.
+- **Surface parity:** brain stays scheduled until BrainState; with brain counted as ported, 41 of its 51 items are
+  present and the 10 missing are BrainState's (the struct, its serde and Debug, `tick`, `wake_up`, `fall_asleep`,
+  `administer_drug`, `arousal`, `stress`).
+- **Benches** (no Rust twins: Rust benches brain.rs only through BrainState's tick; medians of three at a load of
+  2.4–4.9, the `hpa_tick` control at 336–358 ns): `update_from_autonomic` at dt 1 s 114 ns and the opponent
+  process's `tick` 122 ns, each two correctly rounded `exp` calls (~50 ns each) and a few flops; `pfc_maturation`
+  61 ns, one `exp` and a division. The coupling twins measured 48 and 18 ns at this load, within noise of part 1's
+  46 and 17.
+- **Gates:** `scripts/gates.sh` exits 0 in 402 s on its first run: 110,368 rows ok and 16 accepted on ELF, `--bounds`,
+  PE and aarch64, one parity summary across them, warning-free; function coverage 99% (519 of 522); P5 on ELF with 0
+  allocations attempted; surface parity 0 missing, the ledger 267 of 325 with every due test ported (spiking and
+  coupling now among the checked modules).

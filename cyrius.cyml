@@ -95,4 +95,6 @@ modules = [
     "src/spiking.cyr",
     "src/coupling_data.cyr",
     "src/coupling.cyr",
+    "src/brain_data.cyr",
+    "src/brain.cyr",
 ]

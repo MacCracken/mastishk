@@ -79,7 +79,9 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
 | `src/spiking_data.cyr` | 8 lists and 38 consts | the seven types' field names (SpikingNetwork's 11 as Debug lists them; serde skips `spiked`) and SpikingNeuron's variants; the four Izhikevich presets and the LIF, STDP and BCM Defaults |
 | `tests/golden/coupling.tsv` | 15,555 | M6 part 1: the three parameter structs' Defaults and the sleep stage's targets (class A); every coupling over its inputs' edges, one step, sampled deterministically from each function's product of edge values (class C where an `exp` is taken, else B); the Rust tests' loops and longer runs (class T); the arousal coupling through circuit op streams; the structs' JSON, Debug and documents |
 | `src/coupling_data.cyr` | 3 lists and 44 consts | the three parameter structs' field names, their Defaults (max_step_seconds through `default_max_step_seconds()`) and sleep_neurotransmitter_targets's arms, one const per stage and transmitter |
-| `tests/golden/modules.txt` | 9 | The module list the harness reads |
+| `tests/golden/brain.tsv` | 3,798 | M6 part 2: brain.rs's six leaf types — each Default, `to_json`, `debug` and documents (an AppliedModulation without `serotonin_baseline_offset` among them); InteroceptiveState's `update_from_autonomic` over 120 argument pairs and AgeProfile's `pfc_maturation` (class C: the `exp`s by MPFR); OpponentProcess's `tick` over every `dt` edge (class C); the actions, readings and `td_error` (class B); runs (class T); and the private `scale_odds` (class B) and `lc_resting_tonic` (class A, an outside stage included) |
+| `src/brain_data.cyr` | 6 lists and 20 consts | the six leaf types' field names and their Defaults' literals, and lc_resting_tonic's four sleep-stage arms |
+| `tests/golden/modules.txt` | 22 | The module list the harness reads |
 | `src/constants.cyr` | 54 consts | Every scalar const as a Cyrius const: `MSK_<MODULE>_[<SCOPE>_]<NAME>` for a public one, `_MSK_…` for a private one, under its Rust doc comment |
 | `tests/parity_const.cyr` | — | The harness's `const` dispatcher, one comparison per constant |
 

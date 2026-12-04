@@ -545,6 +545,23 @@ fn round_trips() {
     return 0;
 }
 
+# rust tests/integration.rs: test_serde_coupling_params
+fn serde_coupling_params() {
+    test_group("coupling: tests/integration.rs test_serde_coupling_params");
+    var c: MskCouplingParams;
+    msk_coupling_params_default(&c);
+    var sb = str_builder_new();
+    var t, v = msk_coupling_params_to_json(sb, &c);
+    assert_eq(ok(t), 1, "CouplingParams::default() writes");
+    var c2: MskCouplingParams;
+    var t2, v2 = msk_coupling_params_from_json(load64(sb), load64(sb + 8), &c2);
+    assert_eq(ok(t2), 1, "and reads back");
+    var d: f64 = c2.dmn_hpa_gain - c.dmn_hpa_gain;
+    var ad: f64 = f64_abs(d);
+    assert_eq(ad < _MSK_GUARD_EPSILON, 1, "dmn_hpa_gain survives (within f32::EPSILON)");
+    return 0;
+}
+
 # Every writer into an 8-byte builder on a refusing allocator: Err(MSK_ERR_OUT_OF_MEMORY), never an exit, never past
 # the buffer.
 fn refused_writers() {
@@ -682,6 +699,7 @@ fn main() {
     sleep_coupling_touches_five();
     refusals_leave_state();
     round_trips();
+    serde_coupling_params();
     refused_writers();
     events();
     return assert_summary();

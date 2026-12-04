@@ -26,7 +26,7 @@ check = "--check" in sys.argv[2:]
 out_path = root / "docs/development/rust-test-ledger.md"
 
 PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology", "hpa", "chronobiology", "sleep",
-          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit"]
+          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit", "spiking", "coupling"]
 MILESTONE = {
     "error": "M1", "logging": "M1",
     "neurotransmitter": "M2a", "receptor": "M2a", "pharmacology": "M2b",

@@ -94,6 +94,12 @@ TYPES = {
     "CircuitGainParams": ("MskCircuitGainParams", "circuit_gain_params"),
     "CouplingParams": ("MskCouplingParams", "coupling_params"),
     "RegionCouplingParams": ("MskRegionCouplingParams", "region_coupling_params"),
+    "AppliedModulation": ("MskAppliedModulation", "applied_modulation"),
+    "SexHormoneState": ("MskSexHormoneState", "sex_hormone_state"),
+    "InteroceptiveState": ("MskInteroceptiveState", "interoceptive_state"),
+    "AgeProfile": ("MskAgeProfile", "age_profile"),
+    "TdLearner": ("MskTdLearner", "td_learner"),
+    "OpponentProcess": ("MskOpponentProcess", "opponent_process"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {
