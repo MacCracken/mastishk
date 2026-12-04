@@ -85,6 +85,8 @@ include "src/coupling_data.cyr"
 include "src/coupling.cyr"
 include "src/brain_data.cyr"
 include "src/brain.cyr"
+include "src/bridge_data.cyr"
+include "src/bridge.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
 
@@ -2517,7 +2519,7 @@ fn _par_sleep_text(fp, fl): i64 {
 # 3 AutonomicState, 11 PfcState, 12 AmygdalaState, 13 HippocampusState, 14 BasalGangliaState, 15 CerebellumState,
 # 16 RewardCircuitState, 17 LocusCoeruleusState, 18 RapheState, 19 AccState, 20 InsulaState, 21 DmnState (dmn.rs),
 # 22 EegState (eeg.rs), 23 AppliedModulation, 24 SexHormoneState, 25 InteroceptiveState, 26 AgeProfile, 27 TdLearner,
-# 28 OpponentProcess (brain.rs).
+# 28 OpponentProcess (brain.rs), 29 BrainMoodEffect (bridge.rs; codecs and Debug only).
 
 var _par_pl[64];
 
@@ -2529,6 +2531,7 @@ fn _par_pl_n(kind): i64 {
     if (kind == 24) { return 2; }
     if (kind == 26) { return 1; }
     if (kind == 25 || kind == 27 || kind == 28) { return 3; }
+    if (kind == 29) { return 28; }
     if (kind >= 11) { return 5; }
     return 4;
 }
@@ -2779,6 +2782,7 @@ fn _par_pl_to_json(kind, sb, w): i64 {
     if (kind == 26) { var tj, vj = msk_age_profile_to_json(sb, w); return is_err_result(tj); }
     if (kind == 27) { var tk, vk = msk_td_learner_to_json(sb, w); return is_err_result(tk); }
     if (kind == 28) { var tl, vl = msk_opponent_process_to_json(sb, w); return is_err_result(tl); }
+    if (kind == 29) { var tm, vm = msk_brain_mood_effect_to_json(sb, w); return is_err_result(tm); }
     var t8, v8 = msk_cerebellum_state_to_json(sb, w);
     return is_err_result(t8);
 }
@@ -2805,6 +2809,7 @@ fn _par_pl_debug(kind, a, sb, alt, w): i64 {
     if (kind == 26) { var tj, vj = msk_age_profile_debug(a, sb, alt, w); return is_err_result(tj); }
     if (kind == 27) { var tk, vk = msk_td_learner_debug(a, sb, alt, w); return is_err_result(tk); }
     if (kind == 28) { var tl, vl = msk_opponent_process_debug(a, sb, alt, w); return is_err_result(tl); }
+    if (kind == 29) { var tm, vm = msk_brain_mood_effect_debug(a, sb, alt, w); return is_err_result(tm); }
     var t8, v8 = msk_cerebellum_state_debug(a, sb, alt, w);
     return is_err_result(t8);
 }
@@ -2832,6 +2837,7 @@ fn _par_pl_from_json(kind, a, dp, n, w): Result {
     if (kind == 26) { return msk_age_profile_from_json_a(a, dp, n, w); }
     if (kind == 27) { return msk_td_learner_from_json_a(a, dp, n, w); }
     if (kind == 28) { return msk_opponent_process_from_json_a(a, dp, n, w); }
+    if (kind == 29) { return msk_brain_mood_effect_from_json_a(a, dp, n, w); }
     return msk_cerebellum_state_from_json_a(a, dp, n, w);
 }
 
@@ -4518,7 +4524,7 @@ fn _par_bs_field_off(k): i64 {
 # amygdala.perceive_threat(x); 10 neurotransmitter.fire_dopamine_burst(x); 11 circadian.set_photoperiod(x) — then its
 # arousal, its stress and the whole state. A refused synapse or tick ends the row with its error. A lone `v:0` is no
 # op. Op 12 (part 3c) writes the brain as JSON and reads it back; op 13 (part 3d) appends a snapshot digest
-# (_par_bs_snap) to the row's outputs.
+# (_par_bs_snap) to the row's outputs; op 14 (M7 part 1) appends brain_mood_modifiers' 28 values.
 fn _par_bs_run(b): i64 {
     var r = _par_bs_build(b);
     if (r == 2) { return 1; }
@@ -4671,6 +4677,11 @@ fn _par_bs_build(b): i64 {
         } elif (op == 13) {
             _par_bs_snap(b);
             k = k + 1;
+        } elif (op == 14) {
+            var me[224];
+            msk_brain_mood_modifiers(b, &me);
+            _par_got_words(&me, 28);
+            k = k + 1;
         } else {
             msk_brain_state_drop(b);
             return 0 - 1;
@@ -4762,6 +4773,126 @@ fn _par_brain(fp, fl): i64 {
     return r;
 }
 
+# ── bridge (M7 part 1) ──
+# src/bridge.cyr: each single-state function's row is the state's words (the sleep state's with its integers), in, and
+# the f64 (the EEG band, i:) out; brain_mood_modifiers' a brain built by _par_bs_build's ops, its 28 values out;
+# `brain_mood_modifiers::run` a brain run with op 14's snapshots; BrainMoodEffect's codecs as plain-state kind 29.
+
+# The words of bridge function `name`'s state (its count into *nw) and its index (0–29, bridge.rs's order), or -1.
+fn _par_brg_fn(mp, ml, nw): i64 {
+    var k = 0 - 1;
+    var n = 49;
+    if (_par_eq(mp, ml, "serotonin_mood_effect") == 1) { k = 0; }
+    if (_par_eq(mp, ml, "dopamine_reward_sensitivity") == 1) { k = 1; }
+    if (_par_eq(mp, ml, "norepinephrine_arousal") == 1) { k = 2; }
+    if (_par_eq(mp, ml, "gaba_glutamate_anxiety") == 1) { k = 3; }
+    if (_par_eq(mp, ml, "acetylcholine_focus") == 1) { k = 4; }
+    if (_par_eq(mp, ml, "endorphin_pain_dampening") == 1) { k = 5; }
+    if (_par_eq(mp, ml, "cortisol_stress_amplifier") == 1) { k = 6; }
+    if (_par_eq(mp, ml, "allostatic_load_fraction") == 1) { k = 7; }
+    if (_par_eq(mp, ml, "sleep_debt_energy_penalty") == 1) { k = 8; }
+    if (_par_eq(mp, ml, "sleep_stage_recovery_rate") == 1) { k = 9; }
+    if (_par_eq(mp, ml, "melatonin_sleep_pressure") == 1) { k = 10; }
+    if (_par_eq(mp, ml, "rumination_stress_input") == 1) { k = 11; }
+    if (_par_eq(mp, ml, "meditation_regulation_boost") == 1) { k = 12; }
+    if (_par_eq(mp, ml, "pfc_executive_function") == 1) { k = 13; }
+    if (_par_eq(mp, ml, "pfc_working_memory") == 1) { k = 14; }
+    if (_par_eq(mp, ml, "amygdala_fear_level") == 1) { k = 15; }
+    if (_par_eq(mp, ml, "amygdala_emotional_salience") == 1) { k = 16; }
+    if (_par_eq(mp, ml, "hippocampus_learning_rate") == 1) { k = 17; }
+    if (_par_eq(mp, ml, "hippocampus_context") == 1) { k = 18; }
+    if (_par_eq(mp, ml, "basal_ganglia_action_drive") == 1) { k = 19; }
+    if (_par_eq(mp, ml, "basal_ganglia_habit_level") == 1) { k = 20; }
+    if (_par_eq(mp, ml, "cerebellum_motor_quality") == 1) { k = 21; }
+    if (_par_eq(mp, ml, "cerebellum_timing") == 1) { k = 22; }
+    if (_par_eq(mp, ml, "inflammation_sickness") == 1) { k = 23; }
+    if (_par_eq(mp, ml, "sympathetic_activation") == 1) { k = 24; }
+    if (_par_eq(mp, ml, "parasympathetic_activation") == 1) { k = 25; }
+    if (_par_eq(mp, ml, "heart_rate_variability") == 1) { k = 26; }
+    if (_par_eq(mp, ml, "interoceptive_anxiety") == 1) { k = 27; }
+    if (_par_eq(mp, ml, "eeg_dominant_band") == 1) { k = 28; }
+    if (_par_eq(mp, ml, "seasonal_serotonin_modifier") == 1) { k = 29; }
+    if (k >= 6 && k <= 7) { n = 17; }
+    if (k >= 8 && k <= 9) { n = 7; }
+    if (k == 10 || k == 29) { n = 7; }
+    if (k >= 11 && k <= 12) { n = 4; }
+    if (k >= 13 && k <= 22) { n = 5; }
+    if (k == 23) { n = 4; }
+    if (k >= 24 && k <= 27) { n = 3; }
+    if (k == 28) { n = 5; }
+    store64(nw, n);
+    return k;
+}
+
+# Bridge function `k` on the state at `w`: its f64's bits (the EEG band's value for k = 28).
+fn _par_brg_call(k, w): i64 {
+    var r: f64 = 0.0;
+    if (k == 0) { r = msk_serotonin_mood_effect(w); }
+    if (k == 1) { r = msk_dopamine_reward_sensitivity(w); }
+    if (k == 2) { r = msk_norepinephrine_arousal(w); }
+    if (k == 3) { r = msk_gaba_glutamate_anxiety(w); }
+    if (k == 4) { r = msk_acetylcholine_focus(w); }
+    if (k == 5) { r = msk_endorphin_pain_dampening(w); }
+    if (k == 6) { r = msk_cortisol_stress_amplifier(w); }
+    if (k == 7) { r = msk_allostatic_load_fraction(w); }
+    if (k == 8) { r = msk_sleep_debt_energy_penalty(w); }
+    if (k == 9) { r = msk_sleep_stage_recovery_rate(w); }
+    if (k == 10) { r = msk_melatonin_sleep_pressure(w); }
+    if (k == 11) { r = msk_rumination_stress_input(w); }
+    if (k == 12) { r = msk_meditation_regulation_boost(w); }
+    if (k == 13) { r = msk_pfc_executive_function(w); }
+    if (k == 14) { r = msk_pfc_working_memory(w); }
+    if (k == 15) { r = msk_amygdala_fear_level(w); }
+    if (k == 16) { r = msk_amygdala_emotional_salience(w); }
+    if (k == 17) { r = msk_hippocampus_learning_rate(w); }
+    if (k == 18) { r = msk_hippocampus_context(w); }
+    if (k == 19) { r = msk_basal_ganglia_action_drive(w); }
+    if (k == 20) { r = msk_basal_ganglia_habit_level(w); }
+    if (k == 21) { r = msk_cerebellum_motor_quality(w); }
+    if (k == 22) { r = msk_cerebellum_timing(w); }
+    if (k == 23) { r = msk_inflammation_sickness(w); }
+    if (k == 24) { r = msk_sympathetic_activation(w); }
+    if (k == 25) { r = msk_parasympathetic_activation(w); }
+    if (k == 26) { r = msk_heart_rate_variability(w); }
+    if (k == 27) { r = msk_interoceptive_anxiety(w); }
+    if (k == 28) { return msk_eeg_dominant_band(w); }
+    if (k == 29) { r = msk_seasonal_serotonin_modifier(w); }
+    return r;
+}
+
+# The bridge rows.
+fn _par_bridge(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "bridge::brain_mood_modifiers") == 1) {
+        var b = _par_bs_buf();
+        var r = _par_bs_build(b);
+        if (r == 2) { return 1; }
+        if (r != 1) { return r; }
+        var e[224];
+        msk_brain_mood_modifiers(b, &e);
+        _par_got_words(&e, 28);
+        msk_brain_state_drop(b);
+        return 1;
+    }
+    if (_par_eq(fp, fl, "bridge::brain_mood_modifiers::run") == 1) { return _par_bs_run(_par_bs_buf()); }
+    var pre = "bridge::";
+    var pl = strlen(pre);
+    if (fl <= pl || memeq(fp, pre, pl) == 0) { return 0; }
+    var nw[8];
+    var k = _par_brg_fn(fp + pl, fl - pl, &nw);
+    if (k < 0) { return _par_plain(29, fp, fl, "bridge::BrainMoodEffect::"); }
+    if (n != load64(&nw)) { return 0 - 1; }
+    var w[392];
+    _par_load_words(&w, 0, n);
+    var x = _par_brg_call(k, &w);
+    if (k == 28) {
+        _par_got_i(x);
+    } else {
+        _par_got_f(x);
+    }
+    return 1;
+}
+
 # ── the hooks tests/parity_core.cyr calls ───────────────────────────────────────────
 
 # Fills the got list for one row: 1 handled, 0 pending, -1 unusable.
@@ -4791,6 +4922,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "spiking") == 1) { return _par_spiking(fp, fl); }
     if (_par_eq(mp, ml, "coupling") == 1) { return _par_coupling(fp, fl); }
     if (_par_eq(mp, ml, "brain") == 1) { return _par_brain(fp, fl); }
+    if (_par_eq(mp, ml, "bridge") == 1) { return _par_bridge(fp, fl); }
     return 0;
 }
 

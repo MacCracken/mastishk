@@ -89,6 +89,25 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **bridge** (M7 part 1) — `src/bridge.cyr`, the port of `bridge.rs`:
+  - the 30 single-state functions bhava consumes (`msk_serotonin_mood_effect` … `msk_seasonal_serotonin_modifier`),
+    each transcribed in the source's order; `msk_eeg_dominant_band` returns the band's value;
+  - `MskBrainMoodEffect` (28 f64s) with its serde codecs and Debug, and `msk_brain_mood_modifiers(state, out)`, which
+    fills one from a BrainState (ADR 002 row 23);
+  - BrainMoodEffect's field names are generated (`src/bridge_data.cyr`).
+- **The bridge rows** — 792 golden rows, all ok (B 715, A 74, T 3): each function over its state's edges (NaN, ±inf,
+  −0, subnormal, the clamps' bounds one ulp either side, a stage outside the enum), `brain_mood_modifiers` over 10
+  brain states, bhava's call shape as three sessions (frames at 60 per second for a minute; an hour at 1 s with a
+  threat and a drug; Rust's dt-independence scenario), and BrainMoodEffect's JSON, Debug and 48 documents. The model
+  checks each function's body and brain_mood_modifiers' literal against bridge.rs before writing a row.
+- **`tests/bridge.tcyr`** (29 assertions) — bridge.rs's 15 tests and the integration bridge test. Added: the composite
+  against its functions, Debug, a refused document, refused writers. **`tests/brain.tcyr`** gains brain.rs's
+  `test_outputs_independent_of_tick_rate` (181 assertions), the last brain test, so brain and bridge are both marked
+  ported: the ledger reads 318 of 325, the 7 left biochemistry's.
+- **Fuzz:** BrainMoodEffect's reader joins the brain readers (1,084 reads of 50,000 inputs for the seven).
+- **Surface parity:** bridge is ported, 35 of 35 items.
+- **Benchmarks** — Rust's `brain_mood_modifiers` twin, median of three at a load of 2.1–2.9 (the `hpa_tick` control
+  at 335–341 ns): 221 ns against 18.13 ns (12.2×), about 40 calls where Rust inlines them all.
 - **The reference sessions** (M6 part 3d; plan §6.2) — 6 golden rows, class T, all ok at 0 ulp over about 167,000
   model steps, each a digest of 22 values at every snapshot and the whole brain at its end:
   - a day and night at the consumer's defaults: awake from 07:00 for 16 h, asleep for 8, at 60 s ticks sub-stepped to

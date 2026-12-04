@@ -58,6 +58,8 @@ include "src/coupling_data.cyr"
 include "src/coupling.cyr"
 include "src/brain_data.cyr"
 include "src/brain.cyr"
+include "src/bridge_data.cyr"
+include "src/bridge.cyr"
 
 var _fz_state = 0x2545F4914F6CDD1D;
 var _fz_bad = 0;
@@ -499,10 +501,12 @@ fn fuzz_coupling(v) {
     return 0;
 }
 
-# brain.rs's six leaf-type readers on one parsed input: an accepted AppliedModulation, SexHormoneState,
-# InteroceptiveState, AgeProfile, TdLearner or OpponentProcess holds finite f64s only (its 4, 2, 3, 1, 3 or 3 words).
+# brain.rs's six leaf-type readers and bridge.rs's BrainMoodEffect reader on one parsed input: an accepted
+# AppliedModulation, SexHormoneState, InteroceptiveState, AgeProfile, TdLearner, OpponentProcess or BrainMoodEffect
+# holds finite f64s only (its 4, 2, 3, 1, 3, 3 or 28 words).
 fn fuzz_brain(v) {
-    var w[32];
+    var w[224];
+    if (_msk_jr_f64_fields(v, &w, 28, &_MSK_BRAIN_MOOD_EFFECT_FIELDS) == 1) { fz_brain_words(&w, 28); }
     if (_msk_applied_modulation_from_node(v, &w) == 1) { fz_brain_words(&w, 4); }
     if (_msk_jr_f64_fields(v, &w, 2, &_MSK_SEX_HORMONE_STATE_FIELDS) == 1) { fz_brain_words(&w, 2); }
     if (_msk_jr_f64_fields(v, &w, 3, &_MSK_INTEROCEPTIVE_STATE_FIELDS) == 1) { fz_brain_words(&w, 3); }
@@ -693,7 +697,7 @@ fn main() {
     var cap = 4096;
     var buf = alloc(cap + 1);
     _fz_arena = arena_allocator_growable(65536);
-    var seeds = alloc(8 * 64);
+    var seeds = alloc(8 * 65);
     var fzn: *MskSpikingNetwork = &_fz_net;
     msk_spiking_network_new(fzn);
     var fzl: MskLifNeuron;
@@ -890,6 +894,15 @@ fn main() {
     store64(seeds + 488, "{\"value_estimate\":0.3,\"learning_rate\":0.1,\"discount\":0.95}");
     store64(seeds + 496, fz_brain_seed(0));
     store64(seeds + 504, fz_brain_seed(1));
+    var bmb: MskBrainState;
+    var tbm, vbm = msk_brain_state_default(&bmb);
+    var bme: MskBrainMoodEffect;
+    msk_brain_mood_modifiers(&bmb, &bme);
+    msk_brain_state_drop(&bmb);
+    var bms = str_builder_new();
+    var tbs, vbs = msk_brain_mood_effect_to_json(bms, &bme);
+    str_builder_putc(bms, 0);
+    store64(seeds + 512, load64(bms));
     var i = 0;
     while (i < 50000) {
         var n = 0;
@@ -901,7 +914,7 @@ fn main() {
                 k = k + 1;
             }
         } else {
-            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(64)));
+            n = fz_mutate(buf, cap, load64(seeds + 8 * fz_below(65)));
         }
         fuzz_main(buf, n);
         fuzz_text(buf, n);
@@ -952,7 +965,7 @@ fn main() {
     fmt_int(_fz_inputs);
     print(", as a coupling parameter struct (reads, of 3 readers): ", 56);
     fmt_int(_fz_coupling);
-    print(", as a brain leaf type (reads, of 6 readers): ", 46);
+    print(", as a brain leaf type or BrainMoodEffect (reads, of 7 readers): ", 65);
     fmt_int(_fz_brain);
     print(", as a BrainState (read, then ticked): ", 39);
     fmt_int(_fz_brains);

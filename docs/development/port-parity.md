@@ -1182,3 +1182,37 @@ every row).
   allocations attempted in both halves; surface parity 0 missing, the ledger 301 of 325 with every due test ported.
   The first run, at a load rising to 8, lost `tests/debug.tcyr`'s summary under wine (exit 0, output cut: the known
   truncation; the suite is unchanged here); `cyrius test --win` then passed alone twice, and the rerun passed whole.
+
+### 4.29 bridge (M7 part 1, 2026-12-04)
+
+- **The model** checks each of the 30 single-state functions' bodies against bridge.rs's text (comments stripped,
+  whitespace folded), BrainMoodEffect's fields (28 f64s, no serde attribute, no Default), brain_mood_modifiers'
+  struct literal field by field, and that bridge.rs has no other public function, before it writes a row.
+- **Rows:** 792, all ok (B 715, A 74, T 3).
+  - **Each function** over its state's edges, the state's other words its Default's: the field read at 0, ±0, the
+    clamps' bounds and one ulp either side, values past them, NaN, ±inf, subnormal and MAX; GABA and glutamate over an
+    8 × 8 grid (zero, `f32::EPSILON`, NaN and inf among them, the inhibition ratio's guard); the stage over each
+    variant, 7 and −1 (0.0, ADR 002 row 9); the region readings over 26 states each; the EEG band over ties and NaN.
+  - **brain_mood_modifiers** over 10 brain states: the default, test and drugged brains, the integration test's
+    hour of infection, threat and rumination, REM, NREM3, a stage outside the enum, NaN and inf fields, a zero
+    GABA and glutamate, and a winter brain with a burst.
+  - **bhava's call shape** (`BrainState::default()`, ticked, then `brain_mood_modifiers`; plan §2 item 10) as three
+    sessions with op 14's 28 values along the way: a minute of 60 Hz frames, an hour at 1 s with a threat and a drug,
+    and Rust's dt-independence scenario at 1 s for 1,800 s.
+  - **BrainMoodEffect:** 10 JSON and Debug texts and 48 documents (each field missing, the sequence form, 1.x f32
+    text, refusals).
+- **Tests:** bridge.rs's 15 and the integration bridge test as written, and the composite's fields checked word for
+  word against the functions they come from. brain.rs's `test_outputs_independent_of_tick_rate` (in
+  `tests/brain.tcyr`) compares the 28 values of four tick rates over 1,800 s, skipping a non-finite one as
+  serde_json's `null` makes Rust's `as_f64` skip it. It was brain's last test: the ledger marks brain and bridge
+  ported, 318 of 325.
+- **Fuzz:** BrainMoodEffect's reader joins the six leaf readers: 1,084 reads of 50,000 inputs, every word finite.
+- **Surface parity:** bridge 35 of 35; 0 missing.
+- **Benches** (median of three at a load of 2.1–2.9, the `hpa_tick` control at 335–341 ns): the twin
+  `brain_mood_modifiers` 221 ns (217–222) against Rust's 18.13 ns (12.2×). It fills 28 fields, each a bridge
+  function's call with a region's reading or a clamp under most: about 40 calls at ~5 ns where Rust inlines all of
+  them into straight-line f32 loads and clamps.
+- **Gates:** `scripts/gates.sh` exits 0 in 542 s on its first run: 111,512 rows ok and 16 accepted on ELF,
+  `--bounds`, PE and aarch64, one parity summary across them, warning-free; function coverage 99% (598 of 601); P5
+  on ELF with 0 allocations attempted in both halves; surface parity 0 missing (bridge 35 of 35), the ledger 318 of
+  325 with every due test ported (brain and bridge among the checked modules).

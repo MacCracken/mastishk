@@ -1,0 +1,447 @@
+# bridge.cyr — the bhava bridge (Rust 1.3.0's `bridge.rs`, M7 part 1): mastishk's state mapped to values a
+# downstream emotion or personality model consumes. Every function is pure and returns an f64 (the EEG band, an
+# integer); no consumer's types leak in, and consumers map these outputs to their own.
+#
+# - Neurotransmitter → emotion: serotonin mood, dopamine reward, NE arousal, GABA / glutamate anxiety, ACh focus,
+#   endorphin pain dampening.
+# - HPA → stress: the cortisol amplifier, the allostatic load fraction.
+# - Sleep → energy: the sleep debt penalty, the stage's recovery rate, melatonin pressure.
+# - DMN → cognition: rumination as a stress input, the meditation regulation boost.
+# - The regions and body systems, and BrainMoodEffect, the composite of 28 values brain_mood_modifiers fills.
+#
+# D1: Rust's `f64::from` of an f32 field is the identity here, every state being f64 already (ADR 005). Each function
+# is transcribed in the source's operation order. BrainMoodEffect's field names come from src/bridge_data.cyr,
+# generated from the source.
+
+# ── Neurotransmitter → emotion ──
+
+# The serotonin level mapped to a mood baseline offset: clamp((level − 0.5) · 2, −1, 1); baseline serotonin (0.5) is
+# neutral (0.0). Mirrors `serotonin_mood_effect`.
+#must_use
+#pure
+fn msk_serotonin_mood_effect(state: *MskNeurotransmitterProfile): f64 {
+    var l: f64 = state.serotonin.level;
+    var d: f64 = l - 0.5;
+    var x: f64 = d * 2.0;
+    var r: f64 = _msk_clamp(x, -1.0, 1.0);
+    return r;
+}
+
+# The dopamine level as preference reinforcement strength, clamped to 0–1. Mirrors `dopamine_reward_sensitivity`.
+#must_use
+#pure
+fn msk_dopamine_reward_sensitivity(state: *MskNeurotransmitterProfile): f64 {
+    var l: f64 = state.dopamine.level;
+    var r: f64 = _msk_clamp(l, 0.0, 1.0);
+    return r;
+}
+
+# The norepinephrine level as arousal / salience gain, clamped to 0–1. Mirrors `norepinephrine_arousal`.
+#must_use
+#pure
+fn msk_norepinephrine_arousal(state: *MskNeurotransmitterProfile): f64 {
+    var l: f64 = state.norepinephrine.level;
+    var r: f64 = _msk_clamp(l, 0.0, 1.0);
+    return r;
+}
+
+# The GABA / glutamate balance as anxiety: clamp(1 − (ratio − 0.5) / 1.5, 0, 1) of the inhibition ratio, so a ratio of
+# 0.5 is panic (1.0), 1.0 moderate (0.67) and 2.0 calm (0.0). Mirrors `gaba_glutamate_anxiety`.
+#must_use
+#pure
+fn msk_gaba_glutamate_anxiety(state: *MskNeurotransmitterProfile): f64 {
+    var ratio: f64 = msk_neurotransmitter_profile_inhibition_ratio(state);
+    var d: f64 = ratio - 0.5;
+    var q: f64 = d / 1.5;
+    var x: f64 = 1.0 - q;
+    var r: f64 = _msk_clamp(x, 0.0, 1.0);
+    return r;
+}
+
+# The acetylcholine level as focus (a lower threshold for flow), clamped to 0–1. Mirrors `acetylcholine_focus`.
+#must_use
+#pure
+fn msk_acetylcholine_focus(state: *MskNeurotransmitterProfile): f64 {
+    var l: f64 = state.acetylcholine.level;
+    var r: f64 = _msk_clamp(l, 0.0, 1.0);
+    return r;
+}
+
+# The endorphin level as a stress recovery multiplier: 1 + clamp(level, 0, 1), 1.0–2.0. Mirrors
+# `endorphin_pain_dampening`.
+#must_use
+#pure
+fn msk_endorphin_pain_dampening(state: *MskNeurotransmitterProfile): f64 {
+    var l: f64 = state.endorphins.level;
+    var c: f64 = _msk_clamp(l, 0.0, 1.0);
+    var r: f64 = 1.0 + c;
+    return r;
+}
+
+# ── HPA → stress ──
+
+# Cortisol as a stress accumulation multiplier: 1 + 2 · clamp(cortisol, 0, 1), 1.0–3.0. Mirrors
+# `cortisol_stress_amplifier`.
+#must_use
+#pure
+fn msk_cortisol_stress_amplifier(hpa: *MskHpaState): f64 {
+    var c: f64 = hpa.cortisol;
+    var cc: f64 = _msk_clamp(c, 0.0, 1.0);
+    var x: f64 = cc * 2.0;
+    var r: f64 = 1.0 + x;
+    return r;
+}
+
+# The allostatic load as burnout proximity: clamp(load / 5, 0, 1), a load past 5 saturating. Mirrors
+# `allostatic_load_fraction`.
+#must_use
+#pure
+fn msk_allostatic_load_fraction(hpa: *MskHpaState): f64 {
+    var l: f64 = hpa.allostatic_load;
+    var q: f64 = l / 5.0;
+    var r: f64 = _msk_clamp(q, 0.0, 1.0);
+    return r;
+}
+
+# ── Sleep → energy ──
+
+# The sleep debt as an energy recovery penalty: clamp(debt / 24, 0, 1), 24 hours of debt the maximum. Mirrors
+# `sleep_debt_energy_penalty`.
+#must_use
+#pure
+fn msk_sleep_debt_energy_penalty(sleep: *MskSleepState): f64 {
+    var d: f64 = sleep.sleep_debt;
+    var q: f64 = d / 24.0;
+    var r: f64 = _msk_clamp(q, 0.0, 1.0);
+    return r;
+}
+
+# The sleep stage as a recovery multiplier (the sleep state's recovery_multiplier: NREM3 1.0, REM 0.5, awake 0.0; a
+# stage that is no SleepStage 0.0, ADR 002 row 9). Mirrors `sleep_stage_recovery_rate`.
+#must_use
+#pure
+fn msk_sleep_stage_recovery_rate(sleep: *MskSleepState): f64 {
+    var r: f64 = msk_sleep_state_recovery_multiplier(sleep);
+    return r;
+}
+
+# Melatonin as circadian drowsiness, clamped to 0–1. Mirrors `melatonin_sleep_pressure`.
+#must_use
+#pure
+fn msk_melatonin_sleep_pressure(circadian: *MskCircadianState): f64 {
+    var m: f64 = circadian.melatonin;
+    var r: f64 = _msk_clamp(m, 0.0, 1.0);
+    return r;
+}
+
+# ── DMN → cognition ──
+
+# Rumination as a chronic stress input, clamped to 0–1. Mirrors `rumination_stress_input`.
+#must_use
+#pure
+fn msk_rumination_stress_input(dmn: *MskDmnState): f64 {
+    var x: f64 = dmn.rumination;
+    var r: f64 = _msk_clamp(x, 0.0, 1.0);
+    return r;
+}
+
+# The meditation depth as an emotion regulation multiplier: 1 + clamp(depth, 0, 1), 1.0–2.0. Mirrors
+# `meditation_regulation_boost`.
+#must_use
+#pure
+fn msk_meditation_regulation_boost(dmn: *MskDmnState): f64 {
+    var x: f64 = dmn.meditation_depth;
+    var c: f64 = _msk_clamp(x, 0.0, 1.0);
+    var r: f64 = 1.0 + c;
+    return r;
+}
+
+# ── Brain regions ──
+
+# The PFC's impulse control (executive function). Mirrors `pfc_executive_function`.
+#must_use
+#pure
+fn msk_pfc_executive_function(pfc: *MskPfcState): f64 {
+    var r: f64 = msk_pfc_state_impulse_control(pfc);
+    return r;
+}
+
+# The PFC's available working memory capacity. Mirrors `pfc_working_memory`.
+#must_use
+#pure
+fn msk_pfc_working_memory(pfc: *MskPfcState): f64 {
+    var r: f64 = msk_pfc_state_available_capacity(pfc);
+    return r;
+}
+
+# The amygdala's threat / fear response. Mirrors `amygdala_fear_level`.
+#must_use
+#pure
+fn msk_amygdala_fear_level(amygdala: *MskAmygdalaState): f64 {
+    var r: f64 = msk_amygdala_state_threat_response(amygdala);
+    return r;
+}
+
+# The amygdala's emotional salience. Mirrors `amygdala_emotional_salience`.
+#must_use
+#pure
+fn msk_amygdala_emotional_salience(amygdala: *MskAmygdalaState): f64 {
+    var r: f64 = msk_amygdala_state_emotional_salience(amygdala);
+    return r;
+}
+
+# The hippocampus's memory formation rate. Mirrors `hippocampus_learning_rate`.
+#must_use
+#pure
+fn msk_hippocampus_learning_rate(hippocampus: *MskHippocampusState): f64 {
+    var r: f64 = msk_hippocampus_state_memory_formation_rate(hippocampus);
+    return r;
+}
+
+# The hippocampus's context representation quality. Mirrors `hippocampus_context`.
+#must_use
+#pure
+fn msk_hippocampus_context(hippocampus: *MskHippocampusState): f64 {
+    var r: f64 = msk_hippocampus_state_context_quality(hippocampus);
+    return r;
+}
+
+# The basal ganglia's net action drive (Go minus No-Go). Mirrors `basal_ganglia_action_drive`.
+#must_use
+#pure
+fn msk_basal_ganglia_action_drive(bg: *MskBasalGangliaState): f64 {
+    var r: f64 = msk_basal_ganglia_state_action_selection(bg);
+    return r;
+}
+
+# The basal ganglia's habit strength, as it stands. Mirrors `basal_ganglia_habit_level`.
+#must_use
+#pure
+fn msk_basal_ganglia_habit_level(bg: *MskBasalGangliaState): f64 {
+    var r: f64 = bg.habit_strength;
+    return r;
+}
+
+# The cerebellum's motor output quality. Mirrors `cerebellum_motor_quality`.
+#must_use
+#pure
+fn msk_cerebellum_motor_quality(cerebellum: *MskCerebellumState): f64 {
+    var r: f64 = msk_cerebellum_state_motor_output_quality(cerebellum);
+    return r;
+}
+
+# The cerebellum's timing precision. Mirrors `cerebellum_timing`.
+#must_use
+#pure
+fn msk_cerebellum_timing(cerebellum: *MskCerebellumState): f64 {
+    var r: f64 = msk_cerebellum_state_timing_quality(cerebellum);
+    return r;
+}
+
+# ── Body systems ──
+
+# Sickness behavior from neuroinflammation, as it stands. Mirrors `inflammation_sickness`.
+#must_use
+#pure
+fn msk_inflammation_sickness(inflammation: *MskInflammationState): f64 {
+    var r: f64 = inflammation.sickness_behavior;
+    return r;
+}
+
+# Sympathetic activation, as it stands. Mirrors `sympathetic_activation`.
+#must_use
+#pure
+fn msk_sympathetic_activation(autonomic: *MskAutonomicState): f64 {
+    var r: f64 = autonomic.sympathetic;
+    return r;
+}
+
+# Parasympathetic activation, as it stands. Mirrors `parasympathetic_activation`.
+#must_use
+#pure
+fn msk_parasympathetic_activation(autonomic: *MskAutonomicState): f64 {
+    var r: f64 = autonomic.parasympathetic;
+    return r;
+}
+
+# The heart rate variability proxy, as it stands; higher is better regulation. Mirrors `heart_rate_variability`.
+#must_use
+#pure
+fn msk_heart_rate_variability(autonomic: *MskAutonomicState): f64 {
+    var r: f64 = autonomic.hrv;
+    return r;
+}
+
+# The interoceptive prediction error's anxiety contribution. Mirrors `interoceptive_anxiety`.
+#must_use
+#pure
+fn msk_interoceptive_anxiety(interoception: *MskInteroceptiveState): f64 {
+    var r: f64 = msk_interoceptive_state_anxiety_contribution(interoception);
+    return r;
+}
+
+# The EEG's dominant band, an MskEegBand value. Mirrors `eeg_dominant_band`.
+#must_use
+#pure
+fn msk_eeg_dominant_band(eeg: *MskEegState): i64 {
+    return msk_eeg_state_dominant_band(eeg);
+}
+
+# The photoperiod's seasonal serotonin synthesis modifier (0.7–1.3). Mirrors `seasonal_serotonin_modifier`.
+#must_use
+#pure
+fn msk_seasonal_serotonin_modifier(circadian: *MskCircadianState): f64 {
+    var r: f64 = msk_circadian_state_serotonin_photoperiod_modifier(circadian);
+    return r;
+}
+
+# ── the composite ──
+
+# Every bhava-relevant output of a brain state, in f64: the mood offset (−1–1), reward sensitivity, arousal, anxiety,
+# focus, pain dampening (1–2×), the stress multiplier (1–3), burnout, the energy penalty, the recovery rate,
+# drowsiness, rumination stress, the regulation boost (1–2×), growth plasticity (BDNF), executive control, working
+# memory, the fear level, emotional salience, the learning rate, the action drive, the habit level, motor quality,
+# sickness behavior, sympathetic and parasympathetic activation, HRV, interoceptive anxiety and the seasonal modifier
+# (0.7–1.3). Consumers map them to their own types.
+struct MskBrainMoodEffect {
+    mood_offset: f64;
+    reward_sensitivity: f64;
+    arousal: f64;
+    anxiety: f64;
+    focus: f64;
+    pain_dampening: f64;
+    stress_multiplier: f64;
+    burnout: f64;
+    energy_penalty: f64;
+    recovery_rate: f64;
+    drowsiness: f64;
+    rumination_stress: f64;
+    regulation_boost: f64;
+    growth_plasticity: f64;
+    executive_control: f64;
+    working_memory: f64;
+    fear_level: f64;
+    emotional_salience: f64;
+    learning_rate: f64;
+    action_drive: f64;
+    habit_level: f64;
+    motor_quality: f64;
+    sickness_behavior: f64;
+    sympathetic: f64;
+    parasympathetic: f64;
+    hrv: f64;
+    interoceptive_anxiety: f64;
+    seasonal_modifier: f64;
+}
+
+#assert sizeof(MskBrainMoodEffect) == 224, "MskBrainMoodEffect: 28 f64s";
+
+# Fills *out with every bhava-relevant output of the brain at `state`, each field from its bridge function (growth
+# plasticity the profile's plasticity rate, clamped to 0–1). Mirrors `brain_mood_modifiers`, which returns the struct
+# (ADR 002 row 23).
+fn msk_brain_mood_modifiers(state: *MskBrainState, out: *MskBrainMoodEffect) {
+    var w = state;
+    var nt = w + _MSK_BS_NEUROTRANSMITTER;
+    var x: f64 = msk_serotonin_mood_effect(nt);
+    out.mood_offset = x;
+    x = msk_dopamine_reward_sensitivity(nt);
+    out.reward_sensitivity = x;
+    x = msk_norepinephrine_arousal(nt);
+    out.arousal = x;
+    x = msk_gaba_glutamate_anxiety(nt);
+    out.anxiety = x;
+    x = msk_acetylcholine_focus(nt);
+    out.focus = x;
+    x = msk_endorphin_pain_dampening(nt);
+    out.pain_dampening = x;
+    x = msk_cortisol_stress_amplifier(w + _MSK_BS_HPA);
+    out.stress_multiplier = x;
+    x = msk_allostatic_load_fraction(w + _MSK_BS_HPA);
+    out.burnout = x;
+    x = msk_sleep_debt_energy_penalty(w + _MSK_BS_SLEEP);
+    out.energy_penalty = x;
+    x = msk_sleep_stage_recovery_rate(w + _MSK_BS_SLEEP);
+    out.recovery_rate = x;
+    x = msk_melatonin_sleep_pressure(w + _MSK_BS_CIRCADIAN);
+    out.drowsiness = x;
+    x = msk_rumination_stress_input(w + _MSK_BS_DMN);
+    out.rumination_stress = x;
+    x = msk_meditation_regulation_boost(w + _MSK_BS_DMN);
+    out.regulation_boost = x;
+    var pr: f64 = msk_neurotransmitter_profile_plasticity_rate(nt);
+    x = _msk_clamp(pr, 0.0, 1.0);
+    out.growth_plasticity = x;
+    x = msk_pfc_executive_function(w + _MSK_BS_PFC);
+    out.executive_control = x;
+    x = msk_pfc_working_memory(w + _MSK_BS_PFC);
+    out.working_memory = x;
+    x = msk_amygdala_fear_level(w + _MSK_BS_AMYGDALA);
+    out.fear_level = x;
+    x = msk_amygdala_emotional_salience(w + _MSK_BS_AMYGDALA);
+    out.emotional_salience = x;
+    x = msk_hippocampus_learning_rate(w + _MSK_BS_HIPPOCAMPUS);
+    out.learning_rate = x;
+    x = msk_basal_ganglia_action_drive(w + _MSK_BS_BASAL_GANGLIA);
+    out.action_drive = x;
+    x = msk_basal_ganglia_habit_level(w + _MSK_BS_BASAL_GANGLIA);
+    out.habit_level = x;
+    x = msk_cerebellum_motor_quality(w + _MSK_BS_CEREBELLUM);
+    out.motor_quality = x;
+    x = msk_inflammation_sickness(w + _MSK_BS_INFLAMMATION);
+    out.sickness_behavior = x;
+    x = msk_sympathetic_activation(w + _MSK_BS_AUTONOMIC);
+    out.sympathetic = x;
+    x = msk_parasympathetic_activation(w + _MSK_BS_AUTONOMIC);
+    out.parasympathetic = x;
+    x = msk_heart_rate_variability(w + _MSK_BS_AUTONOMIC);
+    out.hrv = x;
+    x = msk_interoceptive_anxiety(w + _MSK_BS_INTEROCEPTION);
+    out.interoceptive_anxiety = x;
+    x = msk_seasonal_serotonin_modifier(w + _MSK_BS_CIRCADIAN);
+    out.seasonal_modifier = x;
+    return 0;
+}
+
+# ── serde and Debug (D6, D11, ADR 004) ──
+
+# Appends BrainMoodEffect `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_brain_mood_effect_to_json_a(a, sb, p: *MskBrainMoodEffect): Result {
+    if (_msk_jw_f64_fields(a, sb, p, 28, &_MSK_BRAIN_MOOD_EFFECT_FIELDS) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# msk_brain_mood_effect_to_json_a on the default allocator (a builder from str_builder_new).
+#must_use
+fn msk_brain_mood_effect_to_json(sb, p: *MskBrainMoodEffect): Result {
+    return msk_brain_mood_effect_to_json_a(default_alloc(), sb, p);
+}
+
+# Reads a BrainMoodEffect from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 28-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
+# untouched.
+#must_use
+fn msk_brain_mood_effect_from_json_a(a, buf, n, out: *MskBrainMoodEffect): Result {
+    var w[224];
+    var v = _msk_jr_parse(a, buf, n);
+    if (_msk_jr_f64_fields(v, &w, 28, &_MSK_BRAIN_MOOD_EFFECT_FIELDS) == 0) {
+        return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BrainMoodEffect", 15));
+    }
+    _msk_copy(out, &w, 224);
+    return Ok(0);
+}
+
+# msk_brain_mood_effect_from_json_a on the default allocator (the tree is never freed: for a one-off read).
+#must_use
+fn msk_brain_mood_effect_from_json(buf, n, out: *MskBrainMoodEffect): Result {
+    return msk_brain_mood_effect_from_json_a(default_alloc(), buf, n, out);
+}
+
+# Appends BrainMoodEffect `p` as Rust's `{:?}` (alt 0) or `{:#?}` (alt 1) writes it, on allocator `a`: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY).
+#must_use
+fn msk_brain_mood_effect_debug(a, sb, alt, p: *MskBrainMoodEffect): Result {
+    var names = &_MSK_BRAIN_MOOD_EFFECT_FIELDS;
+    if (_msk_dbg_f64_fields(a, sb, alt, 0, "BrainMoodEffect", p, 28, names) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}

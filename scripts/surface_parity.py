@@ -33,10 +33,11 @@ root = Path(sys.argv[1]).resolve()
 
 # The modules whose milestone has come.
 PORTED = ["error", "logging", "neurotransmitter", "receptor", "pharmacology", "hpa", "chronobiology", "sleep",
-          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit", "spiking", "coupling", "brain"]
+          "inflammation", "gut_brain", "autonomic", "regions", "dmn", "eeg", "circuit", "spiking", "coupling", "brain",
+          "bridge"]
 # The rest, with their milestone (port plan §4.1).
 SCHEDULED = {
-    "bridge": "M7", "biochemistry": "M7",
+    "biochemistry": "M7",
 }
 WIRING = {
     "lib": "module declarations and the `logging` / `biochemistry` features: the [lib] / [lib.biochemistry] lists",
@@ -100,6 +101,7 @@ TYPES = {
     "TdLearner": ("MskTdLearner", "td_learner"),
     "OpponentProcess": ("MskOpponentProcess", "opponent_process"),
     "BrainState": ("MskBrainState", "brain_state"),
+    "BrainMoodEffect": ("MskBrainMoodEffect", "brain_mood_effect"),
 }
 # Rust item -> the Cyrius names that carry it ("fn x", "const X", "enum X", "struct X"), where the rules give none.
 MAPPED = {

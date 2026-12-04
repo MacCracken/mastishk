@@ -31,7 +31,8 @@
 # `brain_state_tick` twins (part 3b) clone one each iteration. Part 3b: Rust's five BrainState tick twins: a clone
 # and one 16 ms tick of the test brain and of the bench's drugged brain; in place, the default brain and the drugged
 # brain (settled through 2 h at 60 s steps); and a 60 s tick of the default brain, sub-stepped into 60 one-second steps
-# (1,000 iterations). Part 3c (no Rust twins): the drugged bench brain written as JSON and read back.
+# (1,000 iterations). Part 3c (no Rust twins): the drugged bench brain written as JSON and read back. M7 part 1:
+# Rust's `brain_mood_modifiers` twin, on its brain_with_drugs() state.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -77,6 +78,8 @@ include "src/coupling_data.cyr"
 include "src/coupling.cyr"
 include "src/brain_data.cyr"
 include "src/brain.cyr"
+include "src/bridge_data.cyr"
+include "src/bridge.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
 fn bench_noop(): i64 { return 0; }
@@ -1257,6 +1260,17 @@ fn main(): i64 {
         i = i + 1;
     }
     bench_batch_stop(b, 1000);
+    bench_report(b);
+    # `brain_mood_modifiers`: the 28 bridge values of the same brain_with_drugs() state.
+    var bme: MskBrainMoodEffect;
+    b = bench_new("brain_mood_modifiers (Rust 18.13 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        msk_brain_mood_modifiers(&bdi, &bme);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
     bench_report(b);
     b = bench_new("brain_state_tick_with_drugs_inplace (Rust 651.72 ns)");
     bench_batch_start(b);

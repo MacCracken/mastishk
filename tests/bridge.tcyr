@@ -1,0 +1,376 @@
+# mastishk — src/bridge.cyr: Rust 1.3.0's bridge tests, ported (M7 part 1)
+# Stdlib auto-included via cyrius.cyml
+#
+# bridge.rs's 15 tests and tests/integration.rs's bridge test as they are written (D1: on f64; Rust's f64::EPSILON
+# kept). tests/golden/bridge.tsv holds every function's exact values over its state's edges, brain_mood_modifiers over
+# brain states, bhava's call shape as sessions, and BrainMoodEffect's codecs; here also what no row reaches: the
+# composite's fields against the functions they come from, its round trip and refused writers.
+
+include "src/constants.cyr"
+include "src/crmath_data.cyr"
+include "src/crmath.cyr"
+include "src/mathx.cyr"
+include "src/fmtf.cyr"
+include "src/str_debug_data.cyr"
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/json.cyr"
+include "src/debug.cyr"
+include "src/owned.cyr"
+include "src/neurotransmitter_data.cyr"
+include "src/neurotransmitter.cyr"
+include "src/receptor_data.cyr"
+include "src/receptor.cyr"
+include "src/pharmacology_data.cyr"
+include "src/pharmacology.cyr"
+include "src/hpa_data.cyr"
+include "src/hpa.cyr"
+include "src/chronobiology_data.cyr"
+include "src/chronobiology.cyr"
+include "src/sleep_data.cyr"
+include "src/sleep.cyr"
+include "src/inflammation_data.cyr"
+include "src/inflammation.cyr"
+include "src/gut_brain_data.cyr"
+include "src/gut_brain.cyr"
+include "src/autonomic_data.cyr"
+include "src/autonomic.cyr"
+include "src/regions_data.cyr"
+include "src/regions.cyr"
+include "src/dmn_data.cyr"
+include "src/dmn.cyr"
+include "src/eeg_data.cyr"
+include "src/eeg.cyr"
+include "src/circuit_data.cyr"
+include "src/circuit.cyr"
+include "src/coupling_data.cyr"
+include "src/coupling.cyr"
+include "src/brain_data.cyr"
+include "src/brain.cyr"
+include "src/bridge_data.cyr"
+include "src/bridge.cyr"
+
+# |a − b| < f64::EPSILON (Rust's tolerance in these tests).
+fn eps(a: f64, b: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < 0.0000000000000002220446049250313) { return 1; }
+    return 0;
+}
+
+# |a − b| < tol.
+fn within(a: f64, b: f64, tol: f64) {
+    var d: f64 = f64_abs(a - b);
+    if (d < tol) { return 1; }
+    return 0;
+}
+
+# 1 when 0 <= x <= 1.
+fn unit(x: f64): i64 {
+    if (x >= 0.0 && x <= 1.0) { return 1; }
+    return 0;
+}
+
+# 1 when the call's Result is Ok.
+fn ok(t) {
+    if (is_err_result(t) == 1) { return 0; }
+    return 1;
+}
+
+# rust src/bridge.rs: test_serotonin_mood_effect_range
+fn serotonin_mood_effect_range() {
+    test_group("bridge: test_serotonin_mood_effect_range");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var m0: f64 = msk_serotonin_mood_effect(&p);
+    p.serotonin.level = 0.0;
+    var m1: f64 = msk_serotonin_mood_effect(&p);
+    p.serotonin.level = 1.0;
+    var m2: f64 = msk_serotonin_mood_effect(&p);
+    assert_eq(within(m0, 0.0, 0.01), 1, "baseline (0.5) is 0.0");
+    assert_eq(within(m1, -1.0, 0.01), 1, "depleted is −1.0");
+    assert_eq(within(m2, 1.0, 0.01), 1, "saturated is +1.0");
+    return 0;
+}
+
+# rust src/bridge.rs: test_dopamine_reward_sensitivity
+fn dopamine_reward_sensitivity() {
+    test_group("bridge: test_dopamine_reward_sensitivity");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var r: f64 = msk_dopamine_reward_sensitivity(&p);
+    assert_eq(unit(r), 1, "in 0–1");
+    assert_eq(eps(r, p.dopamine.level), 1, "the dopamine level");
+    return 0;
+}
+
+# rust src/bridge.rs: test_norepinephrine_arousal
+fn norepinephrine_arousal() {
+    test_group("bridge: test_norepinephrine_arousal");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var a: f64 = msk_norepinephrine_arousal(&p);
+    assert_eq(unit(a), 1, "in 0–1");
+    return 0;
+}
+
+# rust src/bridge.rs: test_gaba_glutamate_anxiety
+fn gaba_glutamate_anxiety() {
+    test_group("bridge: test_gaba_glutamate_anxiety");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var mid: f64 = msk_gaba_glutamate_anxiety(&p);
+    assert_eq(unit(mid), 1, "in 0–1");
+    p.gaba.level = 0.9;
+    p.glutamate.level = 0.3;
+    var calm: f64 = msk_gaba_glutamate_anxiety(&p);
+    assert_eq(calm < mid, 1, "high GABA, low glutamate: calmer");
+    p.gaba.level = 0.2;
+    p.glutamate.level = 0.8;
+    var anxious: f64 = msk_gaba_glutamate_anxiety(&p);
+    assert_eq(anxious > mid, 1, "low GABA, high glutamate: more anxious");
+    return 0;
+}
+
+# rust src/bridge.rs: test_acetylcholine_focus
+fn acetylcholine_focus() {
+    test_group("bridge: test_acetylcholine_focus");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    var f: f64 = msk_acetylcholine_focus(&p);
+    assert_eq(unit(f), 1, "in 0–1");
+    return 0;
+}
+
+# rust src/bridge.rs: test_endorphin_pain_dampening_range
+fn endorphin_pain_dampening_range() {
+    test_group("bridge: test_endorphin_pain_dampening_range");
+    var p: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&p);
+    p.endorphins.level = 0.0;
+    var d0: f64 = msk_endorphin_pain_dampening(&p);
+    p.endorphins.level = 1.0;
+    var d1: f64 = msk_endorphin_pain_dampening(&p);
+    assert_eq(eps(d0, 1.0) == 1 && eps(d1, 2.0) == 1, 1, "1.0 to 2.0");
+    return 0;
+}
+
+# rust src/bridge.rs: test_cortisol_stress_amplifier_range
+fn cortisol_stress_amplifier_range() {
+    test_group("bridge: test_cortisol_stress_amplifier_range");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    h.cortisol = 0.0;
+    var lo: f64 = msk_cortisol_stress_amplifier(&h);
+    h.cortisol = 1.0;
+    var hi: f64 = msk_cortisol_stress_amplifier(&h);
+    assert_eq(eps(lo, 1.0) == 1 && eps(hi, 3.0) == 1, 1, "1.0 to 3.0");
+    return 0;
+}
+
+# rust src/bridge.rs: test_allostatic_load_fraction
+fn allostatic_load_fraction() {
+    test_group("bridge: test_allostatic_load_fraction");
+    var h: MskHpaState;
+    msk_hpa_state_default(&h);
+    var f0: f64 = msk_allostatic_load_fraction(&h);
+    h.allostatic_load = 5.0;
+    var f5: f64 = msk_allostatic_load_fraction(&h);
+    h.allostatic_load = 10.0;
+    var f10: f64 = msk_allostatic_load_fraction(&h);
+    assert_eq(eps(f0, 0.0) == 1 && eps(f5, 1.0) == 1, 1, "0 at no load, 1 at 5");
+    assert_eq(eps(f10, 1.0), 1, "clamped at 10");
+    return 0;
+}
+
+# rust src/bridge.rs: test_sleep_debt_energy_penalty
+fn sleep_debt_energy_penalty() {
+    test_group("bridge: test_sleep_debt_energy_penalty");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var p0: f64 = msk_sleep_debt_energy_penalty(&s);
+    s.sleep_debt = 12.0;
+    var p12: f64 = msk_sleep_debt_energy_penalty(&s);
+    s.sleep_debt = 24.0;
+    var p24: f64 = msk_sleep_debt_energy_penalty(&s);
+    assert_eq(eps(p0, 0.0) == 1 && eps(p12, 0.5) == 1 && eps(p24, 1.0) == 1, 1, "0, 0.5 and 1 at 0, 12 and 24 h");
+    return 0;
+}
+
+# rust src/bridge.rs: test_sleep_stage_recovery_rate
+fn sleep_stage_recovery_rate() {
+    test_group("bridge: test_sleep_stage_recovery_rate");
+    var s: MskSleepState;
+    msk_sleep_state_default(&s);
+    var w: f64 = msk_sleep_stage_recovery_rate(&s);
+    s.stage = MSK_SLEEP_STAGE_NREM3;
+    var n3: f64 = msk_sleep_stage_recovery_rate(&s);
+    s.stage = MSK_SLEEP_STAGE_REM;
+    var r: f64 = msk_sleep_stage_recovery_rate(&s);
+    assert_eq(eps(w, 0.0) == 1 && eps(n3, 1.0) == 1 && eps(r, 0.5) == 1, 1, "awake 0, NREM3 1, REM 0.5");
+    return 0;
+}
+
+# rust src/bridge.rs: test_melatonin_sleep_pressure
+fn melatonin_sleep_pressure() {
+    test_group("bridge: test_melatonin_sleep_pressure");
+    var c: MskCircadianState;
+    msk_circadian_state_default(&c);
+    var p: f64 = msk_melatonin_sleep_pressure(&c);
+    assert_eq(unit(p), 1, "in 0–1");
+    return 0;
+}
+
+# rust src/bridge.rs: test_rumination_stress_input
+fn rumination_stress_input() {
+    test_group("bridge: test_rumination_stress_input");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    d.rumination = 0.7;
+    var r: f64 = msk_rumination_stress_input(&d);
+    assert_eq(within(r, 0.7, 0.000001), 1, "0.7");
+    return 0;
+}
+
+# rust src/bridge.rs: test_meditation_regulation_boost_range
+fn meditation_regulation_boost_range() {
+    test_group("bridge: test_meditation_regulation_boost_range");
+    var d: MskDmnState;
+    msk_dmn_state_default(&d);
+    var b0: f64 = msk_meditation_regulation_boost(&d);
+    d.meditation_depth = 1.0;
+    var b1: f64 = msk_meditation_regulation_boost(&d);
+    assert_eq(eps(b0, 1.0) == 1 && eps(b1, 2.0) == 1, 1, "1.0 to 2.0");
+    return 0;
+}
+
+# rust src/bridge.rs: test_brain_mood_modifiers_all_finite
+fn brain_mood_modifiers_all_finite() {
+    test_group("bridge: test_brain_mood_modifiers_all_finite");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    var e: MskBrainMoodEffect;
+    msk_brain_mood_modifiers(&b, &e);
+    var bad = 0;
+    var k = 0;
+    while (k < 14) {
+        if (_msk_is_finite(load64(&e + 8 * k)) == 0) { bad = bad + 1; }
+        k = k + 1;
+    }
+    assert_eq(bad, 0, "the first 14 fields finite (mood_offset … growth_plasticity)");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust src/bridge.rs: test_brain_mood_modifiers_serde_roundtrip
+fn brain_mood_modifiers_serde_roundtrip() {
+    test_group("bridge: test_brain_mood_modifiers_serde_roundtrip");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    var e: MskBrainMoodEffect;
+    msk_brain_mood_modifiers(&b, &e);
+    var sb = str_builder_new();
+    var t1, v1 = msk_brain_mood_effect_to_json(sb, &e);
+    var e2: MskBrainMoodEffect;
+    var t2, v2 = msk_brain_mood_effect_from_json(load64(sb), load64(sb + 8), &e2);
+    assert_eq(ok(t1) == 1 && ok(t2) == 1, 1, "written and read");
+    assert_eq(eps(e2.mood_offset, e.mood_offset) == 1 && eps(e2.stress_multiplier, e.stress_multiplier) == 1, 1,
+      "mood_offset and stress_multiplier survive");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# rust tests/integration.rs: test_brain_mood_modifiers_all_fields_finite
+fn brain_mood_modifiers_all_fields_finite() {
+    test_group("bridge: tests/integration.rs test_brain_mood_modifiers_all_fields_finite");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    msk_inflammation_state_infect(msk_brain_state_inflammation(&b), 0.3);
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&b), 0.5);
+    b.dmn.rumination = 0.4;
+    var all = 1;
+    var k = 0;
+    while (k < 60) {
+        var tk, vk = msk_brain_state_tick(&b, 60.0);
+        if (ok(tk) == 0) { all = 0; }
+        k = k + 1;
+    }
+    assert_eq(all, 1, "an hour in 1-minute ticks");
+    var e: MskBrainMoodEffect;
+    msk_brain_mood_modifiers(&b, &e);
+    var bad = 0;
+    if (_msk_is_finite(e.mood_offset) == 0 || _msk_is_finite(e.sickness_behavior) == 0) { bad = bad + 1; }
+    if (_msk_is_finite(e.sympathetic) == 0 || _msk_is_finite(e.hrv) == 0) { bad = bad + 1; }
+    if (_msk_is_finite(e.interoceptive_anxiety) == 0 || _msk_is_finite(e.seasonal_modifier) == 0) { bad = bad + 1; }
+    if (_msk_is_finite(e.executive_control) == 0 || _msk_is_finite(e.fear_level) == 0) { bad = bad + 1; }
+    if (_msk_is_finite(e.motor_quality) == 0) { bad = bad + 1; }
+    assert_eq(bad, 0, "the nine fields Rust checks are finite");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# The composite's fields are the bridge functions' values of the brain's states, word for word; its Debug and JSON
+# carry the 28 names; both writers refuse on a refusing allocator; a refused document leaves *out.
+fn composite() {
+    test_group("bridge: BrainMoodEffect against its functions, its codecs");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&b), 0.7);
+    b.sleep.stage = MSK_SLEEP_STAGE_REM;
+    var tk, vk = msk_brain_state_tick(&b, 5.0);
+    var e: MskBrainMoodEffect;
+    msk_brain_mood_modifiers(&b, &e);
+    var f1: f64 = msk_gaba_glutamate_anxiety(msk_brain_state_neurotransmitter(&b));
+    var f2: f64 = msk_amygdala_fear_level(msk_brain_state_amygdala(&b));
+    var f3: f64 = msk_sleep_stage_recovery_rate(msk_brain_state_sleep(&b));
+    var f4: f64 = msk_seasonal_serotonin_modifier(msk_brain_state_circadian(&b));
+    assert_eq(e.anxiety == f1 && e.fear_level == f2 && e.recovery_rate == f3 && e.seasonal_modifier == f4, 1,
+      "anxiety, fear, recovery and the seasonal modifier as their functions give them");
+    assert_eq(e.recovery_rate == 0.5 && e.fear_level > 0.0, 1, "REM recovery 0.5, a threat's fear");
+    var d = str_builder_new();
+    var td, vd = msk_brain_mood_effect_debug(default_alloc(), d, 0, &e);
+    var head = "BrainMoodEffect { mood_offset: ";
+    assert_eq(memeq(load64(d), head, strlen(head)), 1, "Debug's head");
+    var keep: MskBrainMoodEffect;
+    store64(&keep, 77);
+    var tr, vr = msk_brain_mood_effect_from_json("{\"mood_offset\":0.5}", 19, &keep);
+    assert_eq(vr == MSK_ERR_DESERIALIZE && load64(&keep) == 77, 1, "a document missing 27 fields is refused");
+    var fa = fail_after_n_allocs(0);
+    var hdr[24];
+    var buf[8];
+    store64(&hdr, &buf);
+    store64(&hdr + 8, 0);
+    store64(&hdr + 16, 8);
+    var ta, va = msk_brain_mood_effect_to_json_a(fa, &hdr, &e);
+    var tb, vb = msk_brain_mood_effect_debug(fa, &hdr, 1, &e);
+    assert_eq(va == MSK_ERR_OUT_OF_MEMORY && vb == MSK_ERR_OUT_OF_MEMORY && load64(&hdr + 8) <= 8, 1,
+      "both writers refuse on a refusing allocator");
+    msk_brain_state_drop(&b);
+    return 0;
+}
+
+# Runs the bridge suite; returns the number of failed assertions.
+fn main() {
+    alloc_init();
+    serotonin_mood_effect_range();
+    dopamine_reward_sensitivity();
+    norepinephrine_arousal();
+    gaba_glutamate_anxiety();
+    acetylcholine_focus();
+    endorphin_pain_dampening_range();
+    cortisol_stress_amplifier_range();
+    allostatic_load_fraction();
+    sleep_debt_energy_penalty();
+    sleep_stage_recovery_rate();
+    melatonin_sleep_pressure();
+    rumination_stress_input();
+    meditation_regulation_boost_range();
+    brain_mood_modifiers_all_finite();
+    brain_mood_modifiers_serde_roundtrip();
+    brain_mood_modifiers_all_fields_finite();
+    composite();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

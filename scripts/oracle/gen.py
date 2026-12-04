@@ -8292,7 +8292,7 @@ def bs_stress(st):
 
 
 BS_OPS = {"set": 1, "pop": 2, "syn": 3, "drug": 4, "sleep": 5, "wake": 6, "tick": 7, "infect": 8, "threat": 9,
-          "burst": 10, "photo": 11, "reload": 12, "snap": 13}
+          "burst": 10, "photo": 11, "reload": 12, "snap": 13, "mood": 14}
 
 # A session's snapshot (op 13, M6 part 3d): arousal, stress, then these words, (field, word) with the sleep stage an
 # integer: the serotonin, dopamine, NE and ACh levels, the NE baseline and the serotonin synthesis rate; the stage,
@@ -8333,6 +8333,9 @@ def bs_run(ops, keep=False):
         ins.append(i(BS_OPS[op[0]]))
         if op[0] == "snap":
             snaps += bs_snap(st)
+            continue
+        if op[0] == "mood":
+            snaps += [f(x) for x in bme(st)]
             continue
         if op[0] == "reload":
             st = serde_bs(py_json(bs_json(st).encode()))
@@ -8918,13 +8921,268 @@ def bs_session_rows(m):
         m.row("brain::BrainState::run", "T", ins, outs)
 
 
+# ── bridge (M7 part 1) ──
+#
+# bridge.rs: 30 pure functions mapping one state each to a bhava-consumable f64 (or, for eeg_dominant_band, an
+# EegBand), `BrainMoodEffect` (28 f64 fields, each required by serde; no Default) and `brain_mood_modifiers`, which
+# fills one from a BrainState. `f64::from` of an f32 is the identity under D1. Each function's body is checked against
+# the source text (BRIDGE_FNS), and brain_mood_modifiers' struct literal field by field.
+
+BME_FIELDS = ["mood_offset", "reward_sensitivity", "arousal", "anxiety", "focus", "pain_dampening",
+              "stress_multiplier", "burnout", "energy_penalty", "recovery_rate", "drowsiness", "rumination_stress",
+              "regulation_boost", "growth_plasticity", "executive_control", "working_memory", "fear_level",
+              "emotional_salience", "learning_rate", "action_drive", "habit_level", "motor_quality",
+              "sickness_behavior", "sympathetic", "parasympathetic", "hrv", "interoceptive_anxiety",
+              "seasonal_modifier"]
+PLAIN["BrainMoodEffect"] = ("bridge", BME_FIELDS)
+
+
+def _brg_rd(ty, name):
+    return lambda s: region_reading(ty, name)(s)
+
+
+def _brg_anx(nt):
+    ratio = nt_inhibition_ratio(nt[NTW["gaba"]], nt[NTW["glutamate"]])
+    return rclamp(1.0 - (ratio - 0.5) / 1.5, 0.0, 1.0)
+
+
+# (function, the state it reads (BrainState's field), its body as bridge.rs writes it (comments stripped, whitespace
+# folded), the model on that state's words).
+BRIDGE_FNS = [
+    ("serotonin_mood_effect", "neurotransmitter",
+     "((f64::from(state.serotonin.level) - 0.5) * 2.0).clamp(-1.0, 1.0)",
+     lambda nt: rclamp((nt[NTW["serotonin"]] - 0.5) * 2.0, -1.0, 1.0)),
+    ("dopamine_reward_sensitivity", "neurotransmitter", "f64::from(state.dopamine.level).clamp(0.0, 1.0)",
+     lambda nt: rclamp(nt[NTW["dopamine"]], 0.0, 1.0)),
+    ("norepinephrine_arousal", "neurotransmitter", "f64::from(state.norepinephrine.level).clamp(0.0, 1.0)",
+     lambda nt: rclamp(nt[NTW["norepinephrine"]], 0.0, 1.0)),
+    ("gaba_glutamate_anxiety", "neurotransmitter",
+     "let ratio = f64::from(state.inhibition_ratio()); (1.0 - (ratio - 0.5) / 1.5).clamp(0.0, 1.0)", _brg_anx),
+    ("acetylcholine_focus", "neurotransmitter", "f64::from(state.acetylcholine.level).clamp(0.0, 1.0)",
+     lambda nt: rclamp(nt[NTW["acetylcholine"]], 0.0, 1.0)),
+    ("endorphin_pain_dampening", "neurotransmitter", "1.0 + f64::from(state.endorphins.level).clamp(0.0, 1.0)",
+     lambda nt: 1.0 + rclamp(nt[NTW["endorphins"]], 0.0, 1.0)),
+    ("cortisol_stress_amplifier", "hpa", "1.0 + f64::from(hpa.cortisol).clamp(0.0, 1.0) * 2.0",
+     lambda h: 1.0 + rclamp(h[2], 0.0, 1.0) * 2.0),
+    ("allostatic_load_fraction", "hpa", "(f64::from(hpa.allostatic_load) / 5.0).clamp(0.0, 1.0)",
+     lambda h: rclamp(h[4] / 5.0, 0.0, 1.0)),
+    ("sleep_debt_energy_penalty", "sleep", "(f64::from(sleep.sleep_debt) / 24.0).clamp(0.0, 1.0)",
+     lambda s: rclamp(s[2] / 24.0, 0.0, 1.0)),
+    ("sleep_stage_recovery_rate", "sleep", "f64::from(sleep.recovery_multiplier())",
+     lambda s: sl_rate("recovery_multiplier")[s[0]] if 0 <= s[0] < 5 else 0.0),
+    ("melatonin_sleep_pressure", "circadian", "f64::from(circadian.melatonin).clamp(0.0, 1.0)",
+     lambda c: rclamp(c[1], 0.0, 1.0)),
+    ("rumination_stress_input", "dmn", "f64::from(dmn.rumination).clamp(0.0, 1.0)", lambda d: rclamp(d[3], 0.0, 1.0)),
+    ("meditation_regulation_boost", "dmn", "1.0 + f64::from(dmn.meditation_depth).clamp(0.0, 1.0)",
+     lambda d: 1.0 + rclamp(d[2], 0.0, 1.0)),
+    ("pfc_executive_function", "pfc", "f64::from(pfc.impulse_control())", _brg_rd("PfcState", "impulse_control")),
+    ("pfc_working_memory", "pfc", "f64::from(pfc.available_capacity())", _brg_rd("PfcState", "available_capacity")),
+    ("amygdala_fear_level", "amygdala", "f64::from(amygdala.threat_response())",
+     _brg_rd("AmygdalaState", "threat_response")),
+    ("amygdala_emotional_salience", "amygdala", "f64::from(amygdala.emotional_salience())",
+     _brg_rd("AmygdalaState", "emotional_salience")),
+    ("hippocampus_learning_rate", "hippocampus", "f64::from(hippocampus.memory_formation_rate())",
+     _brg_rd("HippocampusState", "memory_formation_rate")),
+    ("hippocampus_context", "hippocampus", "f64::from(hippocampus.context_quality())",
+     _brg_rd("HippocampusState", "context_quality")),
+    ("basal_ganglia_action_drive", "basal_ganglia", "f64::from(bg.action_selection())",
+     _brg_rd("BasalGangliaState", "action_selection")),
+    ("basal_ganglia_habit_level", "basal_ganglia", "f64::from(bg.habit_strength)", lambda b: b[4]),
+    ("cerebellum_motor_quality", "cerebellum", "f64::from(cerebellum.motor_output_quality())",
+     _brg_rd("CerebellumState", "motor_output_quality")),
+    ("cerebellum_timing", "cerebellum", "f64::from(cerebellum.timing_quality())",
+     _brg_rd("CerebellumState", "timing_quality")),
+    ("inflammation_sickness", "inflammation", "f64::from(inflammation.sickness_behavior)", lambda x: x[3]),
+    ("sympathetic_activation", "autonomic", "f64::from(autonomic.sympathetic)", lambda a: a[0]),
+    ("parasympathetic_activation", "autonomic", "f64::from(autonomic.parasympathetic)", lambda a: a[1]),
+    ("heart_rate_variability", "autonomic", "f64::from(autonomic.hrv)", lambda a: a[2]),
+    ("interoceptive_anxiety", "interoception", "f64::from(interoception.anxiety_contribution())",
+     lambda s: rclamp(s[1] * 1.5, 0.0, 1.0)),
+    ("eeg_dominant_band", "eeg", "eeg.dominant_band()", eeg_dominant),
+    ("seasonal_serotonin_modifier", "circadian", "f64::from(circadian.serotonin_photoperiod_modifier())",
+     lambda c: cs_photoperiod_modifier(c[5])),
+]
+BRIDGE_FN = {n: (fld, fn) for n, fld, _, fn in BRIDGE_FNS}
+
+# brain_mood_modifiers' literal: each BrainMoodEffect field's expression, in BME_FIELDS' order.
+BME_LITERAL = [
+    "serotonin_mood_effect(&state.neurotransmitter)", "dopamine_reward_sensitivity(&state.neurotransmitter)",
+    "norepinephrine_arousal(&state.neurotransmitter)", "gaba_glutamate_anxiety(&state.neurotransmitter)",
+    "acetylcholine_focus(&state.neurotransmitter)", "endorphin_pain_dampening(&state.neurotransmitter)",
+    "cortisol_stress_amplifier(&state.hpa)", "allostatic_load_fraction(&state.hpa)",
+    "sleep_debt_energy_penalty(&state.sleep)", "sleep_stage_recovery_rate(&state.sleep)",
+    "melatonin_sleep_pressure(&state.circadian)", "rumination_stress_input(&state.dmn)",
+    "meditation_regulation_boost(&state.dmn)",
+    "f64::from(state.neurotransmitter.plasticity_rate()).clamp(0.0, 1.0)",
+    "pfc_executive_function(&state.pfc)", "pfc_working_memory(&state.pfc)", "amygdala_fear_level(&state.amygdala)",
+    "amygdala_emotional_salience(&state.amygdala)", "hippocampus_learning_rate(&state.hippocampus)",
+    "basal_ganglia_action_drive(&state.basal_ganglia)", "basal_ganglia_habit_level(&state.basal_ganglia)",
+    "cerebellum_motor_quality(&state.cerebellum)", "inflammation_sickness(&state.inflammation)",
+    "sympathetic_activation(&state.autonomic)", "parasympathetic_activation(&state.autonomic)",
+    "heart_rate_variability(&state.autonomic)", "interoceptive_anxiety(&state.interoception)",
+    "seasonal_serotonin_modifier(&state.circadian)",
+]
+
+
+def brg_src():
+    return rs.module_src("bridge")
+
+
+@functools.lru_cache(maxsize=None)
+def brg_check():
+    """Every bridge function's body, BrainMoodEffect's fields (all f64, no serde attribute, no Default) and
+    brain_mood_modifiers' literal, against bridge.rs's text."""
+    src = brg_src()
+    for name, _, body, _ in BRIDGE_FNS:
+        got = " ".join(rs.fn_body(src, name).split())
+        if got != "{ " + body + " }":
+            raise SystemExit(f"gen: bridge.rs's {name} changed: {got}")
+    struct = rs.block(src, r"pub struct BrainMoodEffect\b[^{;]*\{")
+    types = re.findall(r"^\s*pub \w+: (\w+),", struct, re.M)
+    cont, attrs = struct_serde("bridge", "BrainMoodEffect")
+    derive = re.search(r"#\[derive\(([^)]*)\)\]\s*pub struct BrainMoodEffect\b", src)
+    if (rs.struct_names(src, "BrainMoodEffect") != BME_FIELDS or types != ["f64"] * 28 or cont
+            or any(a for _, a in attrs) or "Default" in derive.group(1)):
+        raise SystemExit("gen: bridge.rs's BrainMoodEffect changed")
+    lit = rs.struct_fields(rs.block(rs.fn_body(src, "brain_mood_modifiers")[1:], r"BrainMoodEffect \{"))
+    if [k for k, _ in lit] != BME_FIELDS or [" ".join(v.split()) for _, v in lit] != BME_LITERAL:
+        raise SystemExit("gen: bridge.rs's brain_mood_modifiers changed")
+    if len(BRIDGE_FNS) + 1 != len(re.findall(r"^pub fn \w+", src[: src.find("#[cfg(test)]")], re.M)):
+        raise SystemExit("gen: bridge.rs's public functions changed")
+    return True
+
+
+def bme(st):
+    """brain_mood_modifiers of a BrainState model state: the 28 values in BME_FIELDS' order."""
+    out = []
+    for text in BME_LITERAL:
+        m = re.fullmatch(r"(\w+)\(&state\.(\w+)\)", text)
+        if m:
+            fld, fn = BRIDGE_FN[m.group(1)]
+            out.append(fn(st[fld]))
+        else:
+            out.append(rclamp(st["neurotransmitter"][NTW["bdnf"]], 0.0, 1.0))
+    return out
+
+
+# The row form of each state the bridge reads: its words (the sleep state's with its integers).
+def brg_toks(fld, s):
+    return sl_toks(s) if fld == "sleep" else [f(x) for x in s]
+
+
+BRG_EDGES = [0.0, -0.0, 0.25, 0.5, 0.75, 1.0, 1.5, -0.5, 2.0, 5.0, 10.0, 12.0, 24.0, 48.0, NAN, INF, -INF, SUB,
+             MAX, next_up(1.0), next_down(1.0), next_up(0.5)]
+
+
+def bridge_rows():
+    """bridge.rs (M7 part 1): each of the 30 single-state functions over its state's edges (class B; class A for the
+    EEG band), brain_mood_modifiers over brain states (class B), bhava's call shape as sessions (class T), and
+    BrainMoodEffect's JSON, Debug and documents (class A)."""
+    brg_check()
+    m = g.Module("bridge")
+    rng = Rng(0x62726731)  # "brg1"
+    D = bs_default()
+    varies = {"serotonin_mood_effect": [NTW["serotonin"]], "dopamine_reward_sensitivity": [NTW["dopamine"]],
+              "norepinephrine_arousal": [NTW["norepinephrine"]], "acetylcholine_focus": [NTW["acetylcholine"]],
+              "endorphin_pain_dampening": [NTW["endorphins"]], "cortisol_stress_amplifier": [2],
+              "allostatic_load_fraction": [4], "sleep_debt_energy_penalty": [2], "melatonin_sleep_pressure": [1],
+              "rumination_stress_input": [3], "meditation_regulation_boost": [2], "basal_ganglia_habit_level": [4],
+              "inflammation_sickness": [3], "sympathetic_activation": [0], "parasympathetic_activation": [1],
+              "heart_rate_variability": [2], "interoceptive_anxiety": [1], "seasonal_serotonin_modifier": [5]}
+    regions = {"pfc": "PfcState", "amygdala": "AmygdalaState", "hippocampus": "HippocampusState",
+               "basal_ganglia": "BasalGangliaState", "cerebellum": "CerebellumState"}
+    for name, fld, _, fn in BRIDGE_FNS:
+        base = list(D[fld])
+        states = []
+        if name in varies:
+            for x in BRG_EDGES + ([6.0, 8.0, 18.0, 16.0] if name == "seasonal_serotonin_modifier" else []):
+                s = list(base)
+                s[varies[name][0]] = x
+                states.append(s)
+        elif name == "gaba_glutamate_anxiety":
+            for gb in (0.0, 0.2, 0.5, 0.9, 1.0, NAN, -0.5, 2.0):
+                for gl in (0.0, 0.3, 0.5, 0.8, 1.0, NAN, rs.GUARD_EPSILON, INF):
+                    s = list(base)
+                    s[NTW["gaba"]], s[NTW["glutamate"]] = gb, gl
+                    states.append(s)
+        elif name == "sleep_stage_recovery_rate":
+            for st in (0, 1, 2, 3, 4, 7, -1):
+                s = list(base)
+                s[0] = st
+                states.append(s)
+        elif fld in regions:
+            states = plain_states(regions[fld], rng, [[NAN] * 5, [-0.0] * 5, [1.5, 0.5, 2.0, -1.0, 1.0],
+                                                      [1.0] * 5, [0.0] * 5])
+        else:
+            states = [list(base), [0.2] * 5, [0.3, 0.3, 0.1, 0.0, 0.0], [NAN, 0.5, 0.5, 0.5, 0.5],
+                      [0.1, 0.1, 0.1, 0.1, 0.9], [0.0] * 5]
+        for s in states:
+            out = fn(s)
+            m.row(f"bridge::{name}", "A" if name == "eeg_dominant_band" else "B", brg_toks(fld, s),
+                  [i(out)] if name == "eeg_dominant_band" else [f(out)])
+    pre = dict(ph_presets())
+    K, S = BS_K, BS_K["sleep"]
+    circuit = [("pop", "excitatory", 0.5, 0.1, True), ("pop", "inhibitory", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+               ("syn", 1, 0, -0.3)]
+    drugs = [("pop", "exc", 0.5, 0.1, True), ("pop", "inh", 0.2, 0.2, False), ("syn", 0, 1, 0.5),
+             ("drug", pre["ssri_fluoxetine"], 0.5), ("drug", pre["benzodiazepine_diazepam"], 0.3)]
+    builds = [[], circuit, drugs + [("set", K["coupling"], 18, 60.0), ("tick", 60.0, 120), ("set", K["coupling"], 18,
+                                                                                               1.0)],
+              [("infect", 0.3), ("threat", 0.5), ("set", K["dmn"], 3, 0.4), ("tick", 60.0, 60)],
+              [("set", S, 0, SL_REM), ("tick", 1.0, 30)], [("set", S, 0, 7)], [("set", S, 0, SL_NREM3)],
+              [("set", K["amygdala"], 0, NAN), ("set", K["hpa"], 4, INF), ("set", K["dmn"], 2, -0.0)],
+              [("set", K["neurotransmitter"], NTW["gaba"], 0.0), ("set", K["neurotransmitter"], NTW["glutamate"], 0.0)],
+              [("photo", 6.0), ("burst", 0.5), ("tick", 0.016, 60)]]
+    effects = []
+    for ops in builds:
+        ins, outs, st = bs_run(ops, keep=True)
+        e = bme(st)
+        effects.append(e)
+        m.row("bridge::brain_mood_modifiers", "B", ins or [g.v(0)], [f(x) for x in e])
+    # bhava's call shape: BrainState::default(), ticked, then brain_mood_modifiers: frames at 60 per second for a
+    # minute, a 1 s session over an hour with a threat and a drug, and the dt-independence scenario at 1 s.
+    sessions = [
+        [("mood",)] + [("tick", 0.016, 625), ("mood",)] * 6,
+        [("tick", 1.0, 600), ("mood",), ("threat", 0.9), ("tick", 1.0, 600), ("mood",),
+         ("drug", pre["ssri_fluoxetine"], 0.5)] + [("tick", 1.0, 600), ("mood",)] * 4,
+        circuit + [("set", K["dmn"], 3, 0.5), ("infect", 0.5), ("threat", 0.8),
+                   ("drug", pre["stimulant_methylphenidate"], 0.5), ("tick", 1.0, 1800), ("mood",)],
+    ]
+    for ops in sessions:
+        ins, outs = bs_run(ops)
+        m.row("bridge::brain_mood_modifiers::run", "T", ins, outs)
+    for e in effects:
+        m.row("bridge::BrainMoodEffect::to_json", "A", [f(x) for x in e], [g.s(plain_json("BrainMoodEffect", e))])
+        v = plain_value("BrainMoodEffect", e)
+        m.row("bridge::BrainMoodEffect::debug", "A", [f(x) for x in e],
+              [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    for doc in plain_docs("BrainMoodEffect", effects[:3]):
+        try:
+            outs = [f(x) for x in serde_plain("BrainMoodEffect", py_json(doc))]
+        except (ValueError, RecursionError):
+            outs = [g.err("Deserialize")]
+        m.row("bridge::BrainMoodEffect::from_json", "A", [g.sb(doc)], outs)
+    return m
+
+
+def bridge_data():
+    brg_check()
+    out = ["# mastishk — bridge data: BrainMoodEffect's field names", "#",
+           "# GENERATED by scripts/oracle/gen.py from mastishk 1.3.0's source (rust-old/, read as text). Do not edit.",
+           f"# Regenerate: {REGENERATE}", "#",
+           "# The name list is NUL-separated in declaration order, as Debug and serde write the fields, packed as",
+           "# little-endian words. tests/golden/bridge.tsv pins every name.", ""]
+    out += cyr_names("_MSK_BRAIN_MOOD_EFFECT_FIELDS", BME_FIELDS, "Rust: bridge::BrainMoodEffect's fields")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 MODULES = [("constants", constants), ("math", math_rows), ("error", error_rows), ("logging", logging_rows), ("json", lambda: json_rows()[0]), ("debug", debug_rows), ("neurotransmitter", neurotransmitter_rows),
            ("receptor", receptor_rows), ("pharmacology", pharmacology_rows), ("hpa", hpa_rows),
            ("chronobiology", chronobiology_rows), ("sleep", sleep_rows),
            ("inflammation", inflammation_rows), ("gut_brain", gut_brain_rows), ("autonomic", autonomic_rows),
            ("regions", regions_rows), ("dmn", dmn_rows), ("eeg", eeg_rows),
            ("circuit", circuit_rows), ("spiking", spiking_rows), ("coupling", coupling_rows),
-           ("brain", brain_rows)]
+           ("brain", brain_rows), ("bridge", bridge_rows)]
 
 
 def outputs():
@@ -8950,6 +9208,7 @@ def outputs():
     out["src/spiking_data.cyr"] = spiking_data()
     out["src/coupling_data.cyr"] = coupling_data()
     out["src/brain_data.cyr"] = brain_data()
+    out["src/bridge_data.cyr"] = bridge_data()
     out["tests/parity_const.cyr"] = parity_const()
     out["tests/golden/modules.txt"] = (
         "# mastishk golden corpus: one module per line; tests/parity.tcyr replays each\n"

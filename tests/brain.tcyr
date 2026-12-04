@@ -50,6 +50,8 @@ include "src/coupling_data.cyr"
 include "src/coupling.cyr"
 include "src/brain_data.cyr"
 include "src/brain.cyr"
+include "src/bridge_data.cyr"
+include "src/bridge.cyr"
 
 # |a − b| < f32::EPSILON (Rust's tolerance in these tests).
 fn near(a: f64, b: f64) {
@@ -273,6 +275,58 @@ fn brain_exc_inh(b: *MskBrainState, inh_rest: f64) {
     var t2, v2 = msk_neural_population_new(&pi, "inh", 3, inh_rest, 0.2, 0);
     var tb, bi = msk_circuit_add_population(c, &pi);
     var t3, v3 = msk_circuit_add_synapse(c, a, bi, 0.5);
+    return 0;
+}
+
+# test_outputs_independent_of_tick_rate's scenario at `dt`: the test circuit, rumination 0.5, an infection of 0.5, a
+# threat of 0.8 and methylphenidate 0.5, run for 1800 s; its brain_mood_modifiers into *out. 1 when every tick was Ok.
+fn independent_scenario(dt: f64, out): i64 {
+    var b: MskBrainState;
+    brain_with_circuit(&b);
+    b.dmn.rumination = 0.5;
+    msk_inflammation_state_infect(msk_brain_state_inflammation(&b), 0.5);
+    msk_amygdala_state_perceive_threat(msk_brain_state_amygdala(&b), 0.8);
+    var g = give(&b, 4, 0.5);
+    var r = run(&b, dt, 1800.0);
+    msk_brain_mood_modifiers(&b, out);
+    msk_brain_state_drop(&b);
+    return g & r;
+}
+
+# rust src/brain.rs: test_outputs_independent_of_tick_rate
+fn outputs_independent_of_tick_rate() {
+    test_group("brain: test_outputs_independent_of_tick_rate");
+    var fine[224];
+    var all = independent_scenario(0.1, &fine);
+    var dts[24];
+    var w: f64 = 1.0;
+    store64(&dts, w);
+    w = 60.0;
+    store64(&dts + 8, w);
+    w = 600.0;
+    store64(&dts + 16, w);
+    var bad = 0;
+    var j = 0;
+    while (j < 3) {
+        var coarse[224];
+        var dt: f64 = load64(&dts + 8 * j);
+        all = all & independent_scenario(dt, &coarse);
+        var k = 0;
+        while (k < 28) {
+            var a: f64 = load64(&fine + 8 * k);
+            var c: f64 = load64(&coarse + 8 * k);
+            # serde_json writes a non-finite f64 as null, which the test's as_f64 skips.
+            if (_msk_is_finite(a) == 1 && _msk_is_finite(c) == 1) {
+                var d: f64 = a - c;
+                var ad: f64 = f64_abs(d);
+                if (ad >= 0.05) { bad = bad + 1; }
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    assert_eq(all, 1, "the scenario at 0.1, 1, 60 and 600 s, every tick Ok");
+    assert_eq(bad, 0, "every mood output within 0.05 of the 0.1 s run's");
     return 0;
 }
 
@@ -1403,6 +1457,7 @@ fn main() {
     arousal_drops_during_sleep();
     wake_up_anchors_car();
     tick_no_panic();
+    outputs_independent_of_tick_rate();
     tick_negative_dt_rejected();
     tick_zero_dt();
     circadian_drives_hpa_baseline();
