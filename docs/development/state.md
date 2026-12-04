@@ -58,7 +58,9 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | M7 part 1: bridge | done 2026-12-04 |
 | M7 part 2: biochemistry, `[lib.biochemistry]` | done 2026-12-04 |
 | **M7** | **done 2026-12-04**: every Rust module ported, 325 of 325 tests |
-| M8: release 2.0.0 | next |
+| M8 part 1: the example, the nested fields' addresses | done 2026-12-04 |
+| M8 part 2: the migration guide, the user docs, `scripts/doc_examples.py` | done 2026-12-04 |
+| M8 part 3: the benchmark record, `VERSION` 2.0.0, the release | next |
 
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
@@ -692,6 +694,29 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   example identical on three, warning-free; function coverage 99% (630 of 633); P5 zero growth in both halves;
   surface parity 0 missing; the ledger 325 of 325.
 
+**M8 part 2, 2026-12-04 (the migration guide and the user docs):**
+- **`docs/guides/migration-2.0.md`**: 1.3.0's API mapped onto 2.0's. Every ADR 002 row (1–25) has its section, with
+  D1, D4 and D5, and Cyrius code beside the Rust it replaces.
+- **Ported from `rust-old/docs/`:** `docs/guides/usage.md` (1.3.0's usage guide, every Rust block in Cyrius, plus
+  logging and memory ownership) and `docs/architecture/overview.md` (2.0's module map, the tick order against
+  `src/brain.cyr`, how the port is checked).
+- **Rewritten for 2.0:** `README.md` (quick start, profiles, the verification record: surface parity 593 of 593
+  public items), `docs/guides/getting-started.md`, `CONTRIBUTING.md` and `SECURITY.md`. SECURITY's attack surface now
+  covers the JSON readers, memory and threads, and its supported versions read 2.0.x.
+- **`LICENSE`**: the GPL-3.0 text. The repository had none, not even at 1.3.0, though both manifests declare
+  GPL-3.0-only.
+- **`scripts/doc_examples.py`** (pravash's checker, with mastishk's two bundles): 22 code blocks in 6 docs, each
+  formatted, lint-clean, built warning-free against `dist/` and run to exit 0, one of them on `[lib.biochemistry]`.
+  A negative control (an undefined name, an f64 warning, a nonzero exit, misformatting) fails all four. Gates step 3c.
+  Writing the docs found two wrong claims before they shipped: that each bridge field had a brain-level function
+  (the 30 functions take one subsystem's state), and that five types own buffers (seven do).
+- **Benches:** none new. No library code changed.
+- **Gates:** `scripts/gates.sh` exits 0 in 930 s (a load that rose to 14 partway through, from another
+  process; part 1 took 555 s): the parity corpus unchanged on ELF, `--bounds`, PE and aarch64 (111,512 ok and 16
+  accepted; 1,258 ok), the example identical on three targets, step 3c's 22 docs blocks built and run (57.7 s),
+  warning-free; function coverage 99% (630 of 633); fuzz ok; P5 zero growth in both halves; surface parity 0
+  missing; the ledger 325 of 325; `cyrius audit` clean.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -713,6 +738,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
   - the example is `docs/examples/basic.cyr`, its output `docs/examples/basic.expected` (generated).
+  - the user docs: `README.md`, `docs/guides/` (getting started, usage, migration from 1.3.0) and
+    `docs/architecture/overview.md`; `scripts/doc_examples.py` builds and runs every code block in them.
 
 ## Tests
 
@@ -750,10 +777,10 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M8 part 2: `docs/guides/migration-2.0.md` (ADR 002's rows, D1, D4, the profiles) and the user docs (README,
-getting started, the usage guide and the architecture overview ported from `rust-old/docs/`). Part 3: the benchmark
-record complete (17 of 17 twins measured), `VERSION` 2.0.0, the CHANGELOG's 2.0.0 section and the release workflow.
-The example, surface parity and the test ledger are complete.
+M8 part 3, the release: the benchmark record complete (17 of 17 twins measured), `VERSION` 2.0.0 (and
+`cyrius.cyml` through `${file:VERSION}`, the bundles' version line), the CHANGELOG's 2.0.0 section, the CI and
+release workflows checked against the gates, and a final gate run on both profiles. The example, surface parity, the
+test ledger, the migration guide and the user docs are complete.
 
 Open for the maintainer:
 - The `exp` cache. A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments (60 of the

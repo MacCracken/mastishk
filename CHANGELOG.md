@@ -104,6 +104,24 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   receptor 70 of 70). Each module's suite tests its accessors (10 assertions in all).
 - **Issue draft** — an addendum to cyrius's open `fmt_float_buf` issue: in-range values next to a midpoint print the
   other digit (0.15 at 1 decimal prints `0.2`, Rust `0.1`; 494 of the 1,000 values 0.0005…0.9995 at 3 decimals).
+- **The migration guide** (M8 part 2) — `docs/guides/migration-2.0.md` maps 1.3.0's API onto 2.0's. It covers names
+  (D4), f64 (D1), the error codes, nested fields, owned buffers, out-pointers, vectors, enums, text, the spiking clock,
+  JSON, Debug, equality, logging, accuracy, the biochemistry profile (D5) and the edge cases: each of ADR 002's 25
+  rows, with Cyrius code beside the Rust it replaces.
+- **The user docs, ported** (M8 part 2) — `docs/guides/usage.md` and `docs/architecture/overview.md` are 1.3.0's
+  usage guide and architecture overview in Cyrius. The guide adds a logging section and says who owns which memory.
+  The overview's module map is 2.0's files, its tick order points at `src/brain.cyr`, and it adds how the port is
+  checked. The README is rewritten for 2.0.0, with a quick start, the profiles and the verification record.
+  Getting started, CONTRIBUTING and SECURITY drop the port-in-progress and Rust-only text: SECURITY's attack surface
+  now covers the JSON readers, memory and threads.
+- **`scripts/doc_examples.py`** (M8 part 2) — pravash's checker with mastishk's two bundles: every ```` ```cyrius ````
+  block in the README, the guides and the architecture pages is formatted, lint-clean, built warning-free against
+  `dist/` and run to exit 0. A block with `fn main` is a whole program, written as a consumer includes the bundle;
+  any other block is the body of one. 22 blocks in 6 docs, one of them on `[lib.biochemistry]`. A negative control
+  (an undefined name, an f64 warning, a nonzero exit, misformatting) fails all four. `scripts/gates.sh` runs it as
+  step 3c.
+- **LICENSE** — the GPL-3.0 text (the canonical `gpl-3.0.txt`, as rasayan carries it). `Cargo.toml` and
+  `cyrius.cyml` declared GPL-3.0-only, but the repository had no license file, not even at 1.3.0.
 - **biochemistry** (M7 part 2, completing M7) — `src/biochemistry.cyr`, the port of `biochemistry.rs`, in the new
   `[lib.biochemistry]` bundle (`dist/mastishk-biochemistry.cyr`: `[lib]` plus the module; its consumer includes
   rasayan 2.0.1's bundle ahead of it, port plan D5):

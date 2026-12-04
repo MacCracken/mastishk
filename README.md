@@ -2,16 +2,18 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क — brain) — computational neuroscience engine for AGNOS
 
-> **Porting to Cyrius.** mastishk 2.0.0 is a port to the Cyrius language, in progress. The Rust 1.3.0 crate, described
-> below, is frozen in `rust-old/` and stays on crates.io as 1.x. The plan is
-> [`docs/development/mastishk-port-plan.md`](docs/development/mastishk-port-plan.md), and progress is in
-> [`docs/development/state.md`](docs/development/state.md).
+> **Cyrius 2.0.0.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, frozen in
+> [`rust-old/`](rust-old/) as its functional spec. The Rust crate stays on
+> [crates.io](https://crates.io/crates/mastishk) as 1.x for Rust consumers. Every Rust module, test, benchmark and
+> example has a Cyrius counterpart. The
+> [migration guide](docs/guides/migration-2.0.md) maps the API, and the [state](docs/development/state.md) and
+> [port plan](docs/development/mastishk-port-plan.md) record how the port was verified.
 
 World-class behavioral-timescale brain simulation: 12 neurotransmitters, 19 receptor subtypes, 10 brain regions, pharmacology with 6 drug presets, spiking neural networks, and a tick-rate-independent integrated brain state tick. Parameters are drawn from the neuroscience literature (see the roadmap for known accuracy gaps).
 
-Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration).
+Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration). bhava uses the Rust crate 1.x today; none of the five consumes the Cyrius port yet.
 
-## Modules (19)
+## Modules
 
 | Module | Description |
 |--------|-------------|
@@ -30,59 +32,102 @@ Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bod
 | `autonomic` | Sympathetic/parasympathetic reciprocal inhibition, HRV proxy |
 | `eeg` | Delta/theta/alpha/beta/gamma band powers derived from brain state |
 | `coupling` | 15+ cross-module coupling functions with tunable parameters |
-| `brain` | Unified `BrainState` with 30+ step tick, `AgeProfile`, `InteroceptiveState`, `SexHormoneState`, `TdLearner`, `OpponentProcess` |
-| `bridge` | 28-field `BrainMoodEffect` composite for downstream consumers (bhava/kiran/joshua) |
+| `brain` | Unified `MskBrainState` with a 30+ step tick, `MskAgeProfile`, `MskInteroceptiveState`, `MskSexHormoneState`, `MskTdLearner`, `MskOpponentProcess` |
+| `bridge` | 28-field `MskBrainMoodEffect` composite for downstream consumers (bhava/kiran/joshua) |
+| `biochemistry` | Precursor-driven synthesis kinetics on [rasayan](https://github.com/MacCracken/rasayan) (`[lib.biochemistry]` only) |
 
-## Features
+Each module is `src/<module>.cyr`. Names carry the `msk_` prefix: `BrainState` → `MskBrainState`, `brain.tick(dt)` →
+`msk_brain_state_tick(&brain, dt)`, `SleepStage::Rem` → `MSK_SLEEP_STAGE_REM` (D4).
+[ADR 002](docs/adr/002-port-api-divergences.md) lists every deliberate difference from the Rust API.
+- **f64 throughout**, where 1.3.0 kept f32 state, which stalled the slow processes at frame rates (ADR 005).
+- **Correctly rounded transcendentals**, with the same bits on every target (ADR 003).
+- **No aborts:** every fallible call returns a `Result` with an `MSK_ERR_*` code, and the library never exits the
+  process.
 
-| Feature | Default | Description |
-|---------|---------|-------------|
-| `std` | yes | Standard library support |
-| `logging` | no | Structured logging via `MASTISHK_LOG` env var |
-| `biochemistry` | no | Precursor-driven synthesis kinetics via [rasayan](https://crates.io/crates/rasayan) |
-| `full` | -- | Enables all features |
+## Profiles
 
-## Quick Start
+| Profile | Bundle | Holds | Rust 1.3.0 feature |
+|---------|--------|-------|--------------------|
+| `[lib]` | `dist/mastishk.cyr` | every module above but `biochemistry`, and structured logging through `MASTISHK_LOG` (sakshi) | `std` (default), `logging` |
+| `[lib.biochemistry]` | `dist/mastishk-biochemistry.cyr` | `[lib]` and `biochemistry`, on rasayan 2.0.1 (declare it too) | `biochemistry`, `full` |
+
+## Quick start
+
+Declare mastishk in your `cyrius.cyml`. `cyrius deps` vendors the bundle into `lib/`, with the stdlib modules it
+needs:
 
 ```toml
-[dependencies]
-mastishk = "1"
+[deps.mastishk]
+git = "https://github.com/MacCracken/mastishk.git"
+tag = "2.0.0"
+modules = ["dist/mastishk.cyr"]
 ```
 
-Requires Rust 1.100+ (edition 2024).
+```cyrius
+include "lib/mastishk.cyr"
 
-```rust
-use mastishk::brain::BrainState;
-use mastishk::bridge::brain_mood_modifiers;
+# A default brain, one second of simulation, and its outputs.
+fn main(): i64 {
+    alloc_init();
 
-// Create a default brain (all subsystems at resting state)
-let mut brain = BrainState::default();
+    # Create a default brain (all subsystems at resting state)
+    var brain: MskBrainState;
+    if (is_ok(msk_brain_state_default(&brain)) == 0) { return 1; }
 
-// Advance 1 second — all 30+ tick steps execute in causal order
-brain.tick(1.0).unwrap();
+    # Advance 1 second: every step of the tick executes in causal order
+    if (is_ok(msk_brain_state_tick(&brain, 1.0)) == 0) { return 1; }
 
-// Query composite outputs
-println!("Arousal: {:.2}", brain.arousal());
-println!("Stress: {:.2}", brain.stress());
+    # Query composite outputs
+    var arousal: f64 = msk_brain_state_arousal(&brain);
+    var stress: f64 = msk_brain_state_stress(&brain);
 
-// Get all outputs for downstream consumers
-let effect = brain_mood_modifiers(&brain);
-println!("Mood: {:.2}, Anxiety: {:.2}", effect.mood_offset, effect.anxiety);
+    # Get all outputs for downstream consumers
+    var effect: MskBrainMoodEffect;
+    msk_brain_mood_modifiers(&brain, &effect);
+    var mood: f64 = effect.mood_offset;
+    var anxiety: f64 = effect.anxiety;
+
+    msk_brain_state_drop(&brain);
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);
 ```
 
-## Key Design Principles
+[`docs/examples/basic.cyr`](docs/examples/basic.cyr) is 1.3.0's `examples/basic.rs`, with its output in
+`basic.expected`. Rust 1.3.0: `mastishk = "1"` in `Cargo.toml` (its README is at the tag
+[`1.3.0`](https://github.com/MacCracken/mastishk/tree/1.3.0)).
+
+## Key design principles
 
 - **No clock ownership** — accepts `dt` from the caller (kiran game engine, joshua agents). Caller controls simulation speed, pause, time-skip
-- **Tick-rate independent** — the same simulated time gives the same result at 60 fps or one tick per minute; long `dt`s are sub-stepped (`coupling.max_step_seconds`)
+- **Tick-rate independent** — the same simulated time gives the same result at 60 fps or one tick per minute; long `dt`s are sub-stepped (`coupling.max_step_seconds`), and f64 state keeps the slow processes moving at every rate
 - **Biologically grounded** — parameters from neuroscience literature, validated by two external domain audits
-- **Composable** — use `BrainState` for the full system, or individual modules with `coupling.rs` functions
-- **Two timescales** — `BrainState` at seconds (behavioral), `SpikingNetwork` at milliseconds (neural)
-- **Serializable** — all types implement `Serialize + Deserialize` with backward-compatible `#[serde(default)]`
+- **Composable** — use `MskBrainState` for the full system, or individual modules with `src/coupling.cyr`'s functions
+- **Two timescales** — `MskBrainState` at seconds (behavioral), `MskSpikingNetwork` at milliseconds (neural)
+- **Serializable** — every serde type reads and writes serde_json's documents byte for byte, and 1.x saves load
+- **Yours to own** — states are structs you declare; the seven that hold buffers are cloned with `_clone` and released with `_drop`, and a steady-state tick allocates nothing
+
+## Verification
+
+The port is checked against accuracy, not against Rust's output: no Rust runs anywhere (ADR 001).
+- **The golden corpus** holds 112,786 rows. Each is the spec's formula evaluated in binary64 with correctly rounded
+  primitives (MPFR) by the Python models in `scripts/oracle/`. On x86_64 ELF, Windows PE and aarch64, all but 16
+  match within their tolerance class. The 16 are JSON reader rows that differ on purpose: inputs serde_json reads
+  that bayan, the JSON reader underneath, refuses or reads otherwise (ADR 004). serde_json never writes them.
+- **The Rust tests:** all 325 are ported ([the ledger](docs/development/rust-test-ledger.md)).
+- **The public surface:** all 593 of `rust-old/src`'s public items have their Cyrius names
+  (`scripts/surface_parity.py`).
+- **The docs:** the example prints its generated expected output on all three targets, and every code block in this
+  README and the guides builds and runs (`scripts/doc_examples.py`).
+
+[`state.md`](docs/development/state.md) keeps the current counts.
 
 ## Architecture
 
 ```text
-mastishk (this) -> bridge.rs -> f64 outputs
+mastishk (this) -> src/bridge.cyr -> f64 outputs
   |-> bhava     — emotion/personality (BrainMoodEffect -> MoodVector/StressState)
   |-> bodh      — psychology (cognition, perception, learning)
   |-> kiran     — game engine (NPC neurochemistry, provides dt)
@@ -93,18 +138,26 @@ mastishk (this) -> bridge.rs -> f64 outputs
 ## Development
 
 ```bash
-make check     # fmt + clippy + test + audit
-make bench     # Run benchmarks with history tracking
-make coverage  # Generate coverage report
-make doc       # Build documentation
+cyrius deps --features biochemistry           # resolve dependencies (vendors lib/; biochemistry: the optional rasayan)
+cyrius build src/main.cyr build/mastishk      # compile
+python3 -I -B scripts/oracle/gen.py --write . # write the golden corpus (never committed) before cyrius test
+cyrius test                                   # tests/*.tcyr, the golden parity corpus among them
+cyrius bench                                  # benchmarks (docs/benchmarks-rust-v-cyrius.md)
+cyrius distlib --all                          # the two bundles in dist/
+bash scripts/gates.sh                         # every gate, on x86_64 ELF, PE and aarch64
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the cleanliness check, and [CLAUDE.md](CLAUDE.md) for the process.
 
 ## Documentation
 
-- [Architecture Overview](docs/architecture/overview.md)
+- [Getting Started](docs/guides/getting-started.md)
 - [Usage Guide](docs/guides/usage.md)
+- [Migrating from 1.3.0](docs/guides/migration-2.0.md)
+- [Architecture Overview](docs/architecture/overview.md)
+- [Decisions (ADRs)](docs/adr/)
 - [Development Roadmap](docs/development/roadmap.md)
-- [API Documentation](https://docs.rs/mastishk)
+- [Benchmarks: Rust vs Cyrius](docs/benchmarks-rust-v-cyrius.md)
 
 ## License
 

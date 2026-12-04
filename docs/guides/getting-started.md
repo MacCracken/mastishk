@@ -1,39 +1,86 @@
 # Getting started with mastishk
 
-mastishk is being ported from Rust (1.3.0, frozen in `rust-old/`) to Cyrius, as 2.0.0. Until the port is done, this
-guide covers building and checking the repository. The plan is
-[`../development/mastishk-port-plan.md`](../development/mastishk-port-plan.md), and progress is in
-[`../development/state.md`](../development/state.md).
+## Using the library
 
-## Build and check
+Declare mastishk in your `cyrius.cyml`, then include the bundle of the profile you need:
+- **`[lib]`:** `dist/mastishk.cyr` holds the science and logging.
+- **`[lib.biochemistry]`:** `dist/mastishk-biochemistry.cyr` adds precursor-driven synthesis. Declare rasayan 2.0.1
+  too, and include its bundle first.
+
+`cyrius deps` vendors the bundle into `lib/`, with the stdlib modules it needs:
+
+```toml
+[deps.mastishk]
+git = "https://github.com/MacCracken/mastishk.git"
+tag = "2.0.0"
+modules = ["dist/mastishk.cyr"]
+```
+
+```cyrius
+include "lib/mastishk.cyr"
+
+# The smallest program: a default transmitter profile, ticked for one second.
+fn main(): i64 {
+    alloc_init();
+    var profile: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&profile);
+    var t, code = msk_neurotransmitter_profile_tick_all(&profile, 1.0);
+    if (is_err_result(t) == 1) { return 1; }   # code is an MSK_ERR_* code; msk_error_name(code) names it
+    var dopamine: f64 = profile.dopamine.level;
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);
+```
+
+[`../examples/basic.cyr`](../examples/basic.cyr) is a complete program with output. From this repository:
 
 ```sh
-cyrius deps                                   # vendor the pinned stdlib into lib/ and write cyrius.lock
-cyrius build src/main.cyr build/mastishk      # compile
-cyrius test                                   # tests/*.tcyr
-cyrius bench                                  # tests/*.bcyr
-cyrius audit                                  # fmt, lint, docs, tests, bench
+cyrius distlib --all
+cyrius build docs/examples/basic.cyr build/basic && ./build/basic
 ```
+
+Next:
+- [`usage.md`](usage.md): patterns for the brain, stimuli, drugs, the bridge, spiking networks, serialization and
+  tuning.
+- [`migration-2.0.md`](migration-2.0.md): coming from the Rust crate 1.3.0, it maps its API onto this one.
+
+## Building and testing
+
+```sh
+cyrius deps --features biochemistry           # resolve dependencies (biochemistry: the optional rasayan)
+cyrius build src/main.cyr build/mastishk      # compile
+python3 -I -B scripts/oracle/gen.py --write . # write the golden corpus (never committed) before cyrius test
+cyrius test                                   # tests/*.tcyr, the golden parity corpus among them
+cyrius bench                                  # benchmarks
+cyrius distlib --all                          # dist/mastishk.cyr and dist/mastishk-biochemistry.cyr
+bash scripts/gates.sh                         # every gate, on x86_64 ELF, PE and aarch64
+```
+
+The reference tooling needs Python 3 and MPFR (`libmpfr.so.6`), and the three-target gates need `wine` and
+`qemu-aarch64`.
 
 ## Layout
 
-- **`src/`**: one file per module, `src/<module>.cyr`, with generated data beside it as `src/<module>_data.cyr`. No
-  file includes another. The `[lib]` list in `cyrius.cyml` is the concatenation order, and `cyrius distlib` bundles
-  it into `dist/mastishk.cyr`.
-- **`tests/`**: `.tcyr` suites (auto-discovered by `cyrius test`), `.bcyr` benches and `.fcyr` fuzz harnesses. From
-  M0 part 2, `tests/parity.tcyr` replays the golden corpus.
-- **`scripts/oracle/`** (from M0 part 2): the Python reference tooling. It writes `tests/golden/`, which is not
-  committed; its digests are.
-- **`rust-old/`**: the Rust 1.3.0 crate, the functional spec. It is read as text, and never edited, compiled or run.
+- **`src/`:** one file per module, `src/<module>.cyr`, with its generated data beside it as `src/<module>_data.cyr`.
+  No file includes another. The `[lib]` list in `cyrius.cyml` is the concatenation order, and `cyrius distlib`
+  bundles it.
+- **`tests/`:** the Rust tests, ported (`tests/<module>.tcyr`, each `# rust …` marker naming the Rust test it ports).
+  `tests/parity.tcyr` and `tests/parity_biochemistry.tcyr` replay the golden corpus, and the `.bcyr` and `.fcyr`
+  files are the benchmarks and fuzz harnesses.
+- **`scripts/oracle/`:** the Python models that write the golden corpus (`tests/golden/`, never committed; its
+  digests are) and the generated files, on MPFR.
+- **`rust-old/`:** the Rust 1.3.0 crate, the functional spec. It is read as text, and never edited, compiled or run.
 
-## Adding a module
+[`../architecture/overview.md`](../architecture/overview.md) has the module map and the tick order.
 
-Follow the port plan's milestone for it:
+## Changing something
 
-1. Write the Python model from the Rust text.
-2. Transcribe the Cyrius module.
-3. Add it to `[lib]` in dependency order.
-4. Port its Rust tests.
-5. Check that the golden rows pass on three targets.
+1. Follow the work loop in [`../../CLAUDE.md`](../../CLAUDE.md): one module at a time, then the cleanliness check.
+2. A golden value is the function's accurate value. Change the model in `scripts/oracle/gen.py` and regenerate,
+   never a golden or generated file by hand.
+3. Add the tests and benchmarks, then run `bash scripts/gates.sh`. Record the change in the CHANGELOG and
+   [`../development/state.md`](../development/state.md).
 
-[`../../CLAUDE.md`](../../CLAUDE.md) has the rules: the `msk_` prefix, f64 hygiene and the toolchain workarounds.
+See [`../adr/template.md`](../adr/template.md) when a non-trivial design choice deserves an ADR.

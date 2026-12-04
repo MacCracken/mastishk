@@ -1,0 +1,180 @@
+# Architecture overview
+
+> **Mastishk** (Sanskrit: मस्तिष्क, brain): computational neuroscience engine
+
+mastishk 2.0's layout and data flow. This is 1.3.0's overview (`rust-old/docs/architecture/overview.md`) for the
+Cyrius port.
+
+## Module map
+
+`src/` holds one file per Rust module. A module's generated constants, defaults and name tables sit beside it as
+`src/<module>_data.cyr`. No file includes another: `cyrius.cyml`'s `[lib]` list is the concatenation order, and
+`cyrius distlib --all` bundles it into `dist/mastishk.cyr` (`[lib.biochemistry]` into
+`dist/mastishk-biochemistry.cyr`).
+
+```
+mastishk/
+├── src/                        — in [lib] order
+│   │  ── Foundations ──
+│   ├── constants.cyr           — every Rust const and Default literal, generated from rust-old/'s text
+│   ├── crmath_data.cyr, crmath.cyr — correctly rounded exp, ln, pow and cos (vendored from kimiya 2.0.1)
+│   ├── mathx.cyr               — Rust's NaN semantics (min, max, clamp, fmod, rem_euclid, `as u64`),
+│   │                             f64 π and ln 2, the f32::EPSILON guard
+│   ├── fmtf.cyr                — shortest f64 text (serde_json's and Debug's digits; from rasayan 2.0.1)
+│   ├── str_debug_data.cyr      — the characters rustc's {:?} escapes (vendored from pravash 2.0.1)
+│   ├── error.cyr               — MSK_ERR_* codes, their names and messages, Rust's Display writers
+│   ├── logging.cyr             — MASTISHK_LOG and the level-gated event helpers (sakshi)
+│   ├── json.cyr, debug.cyr     — the JSON and Debug primitives every type's codec is built from
+│   ├── owned.cyr               — freelist-owned buffers: grow, clone, drop
+│   │
+│   │  ── Core neuroscience ──
+│   ├── neurotransmitter.cyr    — 12 transmitters: monoamines, GABA/glutamate, neuropeptides,
+│   │                             ACh, histamine, endocannabinoid, orexin, BDNF. Tonic + phasic DA
+│   ├── hpa.cyr                 — CRH→ACTH→cortisol cascade, allostatic load, sensitization/kindling
+│   ├── chronobiology.cyr       — SCN pacemaker, melatonin, asymmetric cortisol CAR,
+│   │                             temperature, photoperiod/seasonal effects
+│   ├── sleep.cyr               — Borbély two-process model, NREM/REM ultradian cycles,
+│   │                             adenosine, automated stage transitions
+│   ├── dmn.cyr                 — DMN/TPN anticorrelation, rumination, meditation
+│   │
+│   │  ── Pharmacology ──
+│   ├── receptor.cyr            — 19 receptor subtypes; desensitization (agonist) and
+│   │                             upregulation (antagonist) ODE, solved exactly per step
+│   ├── pharmacology.cyr        — drug profiles, PK lifecycle, Hill equation, transporters
+│   │                             (SERT/DAT/NET), 6 preset drugs, removable effect ledger
+│   │
+│   │  ── Body systems ──
+│   ├── inflammation.cyr        — microglia, cytokines, sickness behavior, IDO pathway
+│   ├── gut_brain.cyr           — enteric serotonin, vagal tone, microbiome
+│   ├── autonomic.cyr           — sympathetic/parasympathetic, HRV proxy
+│   │
+│   │  ── Brain regions ──
+│   ├── regions.cyr             — PFC (executive/WM), amygdala (threat/fear),
+│   │                             hippocampus (memory), basal ganglia (Go/NoGo/habits),
+│   │                             cerebellum (motor/timing), VTA/NAc reward circuit,
+│   │                             locus coeruleus (sleep-gated NE), raphe, ACC, insula
+│   │
+│   │  ── Advanced ──
+│   ├── eeg.cyr                 — delta/theta/alpha/beta/gamma band powers
+│   ├── circuit.cyr             — rate-model neural populations, synapses, Hebbian plasticity
+│   ├── spike_heap.cyr          — std's BinaryHeap, transcribed, for the in-flight spikes
+│   ├── spiking.cyr             — Izhikevich + LIF neurons, SpikingNetwork, STDP, BCM rule
+│   │
+│   │  ── Integration ──
+│   ├── coupling.cyr            — cross-module coupling functions + parameter structs
+│   ├── brain.cyr               — BrainState (sub-stepped tick), AgeProfile, InteroceptiveState,
+│   │                             SexHormoneState, TdLearner, OpponentProcess
+│   ├── bridge.cyr              — f64 outputs for bhava/kiran/joshua (the 28-field
+│   │                             BrainMoodEffect composite)
+│   └── biochemistry.cyr        — rasayan precursor kinetics ([lib.biochemistry] only)
+│
+├── tests/
+│   ├── <module>.tcyr           — the 325 Rust tests ported (the 36 integration tests among the modules'
+│   │                             suites), each naming its Rust test (`# rust <file>: <test>`)
+│   ├── parity.tcyr, parity_biochemistry.tcyr — replay the golden corpus (tests/golden/, generated)
+│   ├── mastishk.bcyr, biochemistry.bcyr — the 17 Rust benchmarks' twins, and more
+│   └── mastishk.fcyr, biochemistry.fcyr — fuzz harnesses
+├── scripts/
+│   ├── oracle/                 — the Python reference: gen.py writes the golden corpus and the generated
+│   │                             files from rust-old/'s text, on MPFR
+│   ├── probes/                 — the M0 probes (sub-stepping, layout, heap, solve, soak, f32 stall, …)
+│   ├── gates.sh                — every gate, on x86_64 ELF, PE and aarch64
+│   └── surface_parity.py, rust_test_ledger.py, doc_examples.py — the parity bookkeeping and the docs' code
+├── docs/
+│   ├── architecture/overview.md — this file
+│   ├── guides/                 — getting started, usage, migration from 1.3.0
+│   ├── examples/basic.cyr      — 1.3.0's examples/basic.rs, with its expected output
+│   ├── adr/                    — the decisions (001–005)
+│   └── development/            — the port plan, state, roadmap, parity record, test ledger
+└── rust-old/                   — the Rust 1.3.0 crate: the functional spec, read as text only
+```
+
+## BrainState tick order
+
+`msk_brain_state_tick(&brain, dt)` checks `dt` first: a NaN or ±∞ is refused, and so is a negative one. It then
+splits `dt` into equal sub-steps of at most `coupling.max_step_seconds` (default 1 s). Each sub-step
+(`_msk_brain_state_step` in `src/brain.cyr`, whose comments keep the source's own step numbers) runs:
+
+```
+ 0. Remove last step's modulations (brain-level, then drug effects)
+ 1. Circadian tick (master clock)
+ 2. Circadian → HPA (cortisol baseline from wake-anchored CAR)
+ 3. Sleep → NT (stage-driven baselines: ACh, 5-HT, histamine, orexin)
+ 4. Source nuclei: LC (resting tonic gated by sleep stage) sets NE baseline;
+    raphe autoreceptor tracks 5-HT, scaled by 5-HT1A availability
+ 5. Pharmacology (PK, net agonist/antagonist receptor adaptation, drug effects)
+ 6. Brain-level modulation: one smoothed serotonin-synthesis multiplier
+    (raphe × gut × photoperiod × IDO depletion × estradiol) scales synthesis
+    rate and shifts the steady-state baseline (odds mapping); sickness → DA
+ 7. NT tick (relaxation toward baselines); phasic DA delivered → TD RPE
+ 8. Testosterone → amygdala
+ 9. NT → Amygdala, Hippocampus, PFC (age scales the WM target)
+10. Amygdala → HPA, DMN → HPA, inflammation → HPA, HPA tick
+11. Gut-brain → inflammation, inflammation tick, gut-brain tick
+12. NT → Basal Ganglia, Cerebellum
+13. Region ticks (amygdala, hippocampus, PFC, BG, cerebellum, reward, DMN)
+14. TD learning, opponent process, ACC, insula
+15. Autonomic coupling + tick, interoceptive prediction error
+16. Arousal → circuit (NE×glutamate gain + GABA PAM)
+17. Sleep tick (Borbély adenosine + stage transitions, carrying over time)
+18. EEG target derivation + smooth transition
+```
+
+The tick is a transcription: the same operation order, sub-step count and clamps as 1.3.0's. Single-step rows and
+trajectories in the golden corpus check it at the bit.
+
+### Modulation without accumulation
+
+Drug effects (`MskPharmacologyState`'s effect ledger) and brain-level modulations (`MskBrainState.modulation`, an
+`MskAppliedModulation`) are recorded as they are applied, removed at the start of the next step, and recomputed from
+the current state. So they don't compound per tick, and they vanish when their cause does. Values a consumer sets
+directly, such as a character's dopamine baseline, persist underneath.
+
+## How the port is checked
+
+```
+rust-old/ (1.3.0's text) ──► scripts/oracle/gen.py ──► tests/golden/*.tsv (each function's accurate value, MPFR)
+        │                         │                              │
+        │                         └──► src/*_data.cyr, src/constants.cyr, docs/examples/basic.expected
+        │                                                        ▼
+        └──► src/*.cyr (transcribed) ──► dist/mastishk.cyr ──► tests/parity.tcyr on ELF, PE, aarch64
+```
+
+- **The reference:** each golden value is the spec's formula, in the source's operation order, evaluated in binary64
+  with correctly rounded primitives. No Rust runs anywhere (ADR 001).
+- **Tolerance classes:** a row is compared within its class. A is exact, B arithmetic, C transcendental (0 ulp
+  against MPFR) and T a trajectory. A class is never widened to make a row pass.
+- **Bookkeeping:** surface parity maps every Rust public item to its Cyrius name, the test ledger maps all 325 Rust
+  tests, and `scripts/doc_examples.py` builds and runs every code block in the README and the guides.
+
+## Downstream consumers
+
+```
+mastishk (this) → src/bridge.cyr → f64 outputs
+  ├─→ bhava     — emotion/personality (BrainMoodEffect → MoodVector/StressState)
+  ├─→ bodh      — psychology (cognition, perception, learning)
+  ├─→ kiran     — game engine (NPC neurochemistry, provides dt)
+  ├─→ joshua    — agent characters (personality grounded in neuroscience)
+  └─→ agnosai   — agent orchestration (cognitive state modeling)
+```
+
+bhava uses the Rust crate 1.x today. None of the five consumes the Cyrius port yet
+([`state.md`](../development/state.md) keeps the current list).
+
+## Design principles
+
+- **No clock ownership**: mastishk accepts `dt` from the caller. The game engine or agent system owns the clock.
+- **Biologically grounded**: parameters from the neuroscience literature, validated by external domain review.
+- **Composable**: use `MskBrainState` for the full system, or the modules' own states with `src/coupling.cyr`'s
+  functions.
+- **Tickable**: every model advances with `msk_<type>_tick(&state, dt)`. A tick that checks its `dt` returns a
+  `Result` whose `Err` is an `MSK_ERR_*` code, wherever 1.3.0's returned `Result<(), MastishkError>`.
+- **Tick-rate independent**: results agree at 60 fps, 1 Hz and coarse ticks, through sub-stepping, exact
+  exponential updates and f64 state (ADR 005).
+- **Accurate**: correctly rounded transcendentals, the same bits on every target (ADR 003).
+- **Serializable**: every serde type of 1.3.0 reads and writes serde_json's documents, and 1.x saves load (ADR 004).
+- **Extensible**: enums are append-only integers whose values are never renumbered.
+- **Observable**: `src/bridge.cyr` exposes the 28-field `MskBrainMoodEffect` for downstream consumers.
+- **No aborts**: library code never exits the process. Errors are values, and a refused allocation is
+  `Err(MSK_ERR_OUT_OF_MEMORY)` with the state unchanged.
+- **Two timescales**: BrainState at seconds, SpikingNetwork at milliseconds (standalone).

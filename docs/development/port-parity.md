@@ -1286,3 +1286,31 @@ every row).
   read 111,512 ok with 16 accepted and 1,258 ok, one set of summaries; the example matches `basic.expected` on
   ELF, PE and aarch64; warning-free; coverage 99% (630 of 633); P5 zero growth; surface parity 0 missing, the
   ledger 325 of 325.
+
+### 4.32 The docs' code (M8 part 2, 2026-12-04)
+
+- **The check:** `scripts/doc_examples.py` (pravash 2.0.1's, with mastishk's two bundles) takes every
+  ```` ```cyrius ```` block in the README, `docs/guides/` and `docs/architecture/`. A block with `fn main` is a whole
+  program, written as a consumer includes the bundle (`lib/mastishk.cyr`, `lib/mastishk-biochemistry.cyr` after
+  rasayan's `lib/rasayan.cyr`), pointed at `dist/`; any other is the body of `main` after the `[lib]` bundle. Each is
+  formatted (`cyrius fmt --check`), lint-clean, built warning-free and run to exit 0 on x86_64. The example stays in
+  step 3b, on three targets.
+- **The blocks:** 22 in 6 docs (README 1, getting started 1, usage 12, migration 8; the overview and the
+  architecture index have none), one on `[lib.biochemistry]`. They cover the brain's default, tick, clone, drop and
+  JSON round trip; every stimulus of 1.3.0's usage guide; the six presets administered; the bridge; a spiking network
+  with STDP under a current clamp (neuron 0 spikes at 4.0, 26.5 and 74.0 ms; the last interval is 21 Hz, as 1.3.0's
+  comment says for I = 10); the coupling parameters, three levels deep; the HPA kinetics in place; a refused `dt`
+  and its code; the standalone pharmacology loop; Debug; the error Display writer; and the biochemistry flux.
+- **Negative control:** a scratch page with four bad blocks fails all four, each with its reason: an undefined name
+  (the build refuses), an f64 arithmetic warning (the build warns), `return 1` (the exit) and a misindented line
+  (fmt).
+- **What it caught while the docs were written:** two lint failures (code lines past 120 columns) and two missing
+  final newlines in the checker's own whole programs; two wrong claims, found by reading the code the text
+  described (each bridge field having a brain-level function; five owning types, where there are seven).
+- **Three-level nested writes** (`brain.coupling.circuit_gain.k_ne = 0.5`, `brain.hpa.kinetics.cortisol_half_life_s`)
+  were checked first in a scratch program against the row-25 accessors' pointers: each store lands in its field.
+- **Gates:** `scripts/gates.sh` exits 0 in 930 s (a load that rose to 14 partway through, from another
+  process; part 1 took 555 s): the parity corpus unchanged on ELF, `--bounds`, PE and aarch64 (111,512 ok and 16
+  accepted; 1,258 ok), the example identical on three targets, step 3c's 22 docs blocks built and run (57.7 s),
+  warning-free; function coverage 99% (630 of 633); fuzz ok; P5 zero growth in both halves; surface parity 0
+  missing; the ledger 325 of 325; `cyrius audit` clean.

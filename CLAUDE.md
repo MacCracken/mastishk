@@ -52,10 +52,11 @@ python3 -I -B scripts/oracle/logging_xcheck.py .  # MASTISHK_LOG's forms against
 python3 -I -B scripts/oracle/json_xcheck.py .     # the JSON model against serde_json (rasayan's and pravash's rows)
 python3 -I -B scripts/oracle/debug_xcheck.py .    # the Debug models against rustc (pravash's recordings)
 python3 -I -B scripts/vendor_str_debug.py . --check  # src/str_debug_data.cyr against pravash's tag 2.0.1
+python3 -I -B scripts/doc_examples.py .           # every ```cyrius block in the README and docs builds and runs
 ```
 
-Generated files are never edited by hand: `src/constants.cyr`, `src/<module>_data.cyr`, `tests/parity_const.cyr` (gen.py),
-`docs/examples/basic.expected` (gen.py), `src/crmath.cyr`, `src/crmath_data.cyr` (vendor_crmath.py) and
+Generated files are never edited by hand: `src/constants.cyr`, `src/<module>_data.cyr`, `tests/parity_const.cyr` and
+`docs/examples/basic.expected` (gen.py), `src/crmath.cyr` and `src/crmath_data.cyr` (vendor_crmath.py), and
 `src/str_debug_data.cyr` (vendor_str_debug.py).
 
 ## Development Process

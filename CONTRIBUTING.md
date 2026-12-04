@@ -2,9 +2,9 @@
 
 Thank you for your interest in contributing to Mastishk.
 
-mastishk is being ported from Rust to Cyrius as 2.0.0. The Rust 1.3.0 crate is frozen in `rust-old/` as the
-functional spec, and is not edited. New work follows the port plan,
-[`docs/development/mastishk-port-plan.md`](docs/development/mastishk-port-plan.md), one milestone part at a time.
+mastishk 2.0 is a Cyrius library, the port of the Rust crate 1.3.0. The Rust crate is frozen in `rust-old/` as the
+functional spec: it is read as text, and never edited, compiled or run. The port's decisions are in
+[`docs/development/mastishk-port-plan.md`](docs/development/mastishk-port-plan.md) and [`docs/adr/`](docs/adr/), and
 [`CLAUDE.md`](CLAUDE.md) holds the rules.
 
 ## Development Workflow
@@ -12,21 +12,22 @@ functional spec, and is not edited. New work follows the port plan,
 1. Fork and clone the repository
 2. Create a feature branch from `main`
 3. Make your changes
-4. Run the cleanliness check below, and `bash scripts/gates.sh` once it exists (M0 part 3)
+4. Run the cleanliness check below, then `bash scripts/gates.sh`
 5. Open a pull request
 
 ## Prerequisites
 
 - The Cyrius toolchain at the version pinned in `cyrius.cyml` (`[package].cyrius`), installed with the upstream
   installer
-- Python 3 and MPFR (`libmpfr.so.6`) for the reference tooling in `scripts/oracle/` (M0 part 2 onward)
+- Python 3 and MPFR (`libmpfr.so.6`) for the reference tooling in `scripts/oracle/`
 - For the three-target gates: `wine` (x86_64 PE) and `qemu-aarch64`
 
 ## Cleanliness check
 
 ```sh
-cyrius deps --locked
+cyrius deps --locked --features biochemistry
 cyrius build src/main.cyr build/mastishk
+python3 -I -B scripts/oracle/gen.py --write .   # the golden corpus, before cyrius test
 cyrius test                 # warning-free, not just passing
 cyrius test --bounds
 cyrius bench
@@ -34,13 +35,16 @@ cyrius audit                # fmt, lint, docs, tests, bench
 cyrius coverage --exec      # target ≥ 80 % of functions
 ```
 
-## Porting a module
+## Changing a module
 
-1. Write the module's Python model in `scripts/oracle/gen.py` from the Rust text, before the Cyrius code
-2. Write `src/<module>.cyr` (and any generated `src/<module>_data.cyr`), and add it to `[lib]` in dependency order
-3. Port every Rust test for the module into `tests/<module>.tcyr`, and twin its benchmarks
-4. Make the golden rows pass on x86_64 ELF, PE and aarch64
-5. Record any divergence from Rust as a row in ADR 002
+1. A golden value is the function's accurate value: change the model in `scripts/oracle/gen.py`, and regenerate
+   (`python3 -I -B scripts/oracle/gen.py --write .`), never a golden or generated file by hand
+2. Change `src/<module>.cyr` to match, keeping the source's operation order in every stateful or iterative function
+3. Add tests to `tests/<module>.tcyr` and benchmarks to `tests/mastishk.bcyr`, and make the golden rows pass on
+   x86_64 ELF, PE and aarch64
+4. Record any divergence from 1.3.0's behaviour as a row in ADR 002, and any change to the API in the
+   [migration guide](docs/guides/migration-2.0.md)
+5. Every code block in the README and the guides must still build and run (`python3 -I -B scripts/doc_examples.py .`)
 
 ## Code Style
 

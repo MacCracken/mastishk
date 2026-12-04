@@ -152,6 +152,10 @@ echo "--- example failures $exfail ($(elapsed "$s" "$e") s)"
 TIMES+=("$(elapsed "$s" "$e") s  docs/examples/basic.cyr on three targets")
 [ "$exfail" -eq 0 ] || FAILED+=("docs/examples/basic.cyr ($exfail)")
 
+# ── 3c. The docs' code (M8): every ```cyrius block in the README, the guides and the architecture pages ────────────
+# Each is formatted, lint-clean, builds warning-free against dist/ and exits 0 on x86_64 (scripts/doc_examples.py).
+PAT='DOC|doc examples' run python3 -I -B scripts/doc_examples.py .
+
 # ── 4. Benchmarks, fuzzing, coverage, hygiene, lock, audit ───────────────────────────────────────────────────────
 PAT='passed|failed|ns avg' TAILN=14 run cyrius bench
 grep -qE '^=== [1-9][0-9]* passed, 0 failed ===$' "$OUT/step.out" || FAILED+=("cyrius bench (no clean summary)")
