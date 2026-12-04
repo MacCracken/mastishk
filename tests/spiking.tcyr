@@ -1,11 +1,15 @@
-# mastishk — src/spiking.cyr: Rust 1.3.0's spiking tests, ported (M5a: the neurons and the rules)
+# mastishk — src/spiking.cyr: Rust 1.3.0's spiking tests, ported (M5a: the neurons and the rules; M5b part 1: the
+# network)
 # Stdlib auto-included via cyrius.cyml
 #
-# spiking.rs's 13 neuron and rule tests, as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as
-# 2^-23). Its network tests come with the network (M5b). tests/golden/spiking.tsv holds every function's exact values,
-# the Izhikevich sub-step counts, the LIF refractory split's boundaries and the firing runs as class T rows; here also
-# what no row reaches: the 10^7 ms Izhikevich step (2·10^7 sub-steps), the tagged SpikingNeuron and a kind that is no
-# variant, bit-exact round trips, and refused allocations.
+# spiking.rs's tests as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23): the 13 neuron
+# and rule tests, the network's 16 that need no serde (its three serde tests come with its codecs, M5b part 2), and
+# tests/integration.rs's standalone network and the two rules' round trips. tests/golden/spiking.tsv holds every
+# function's exact values, the Izhikevich sub-step counts, the LIF refractory split's boundaries, the firing runs and
+# networks built and run (every Rust test's, both Rust benches' for 10^4 ticks) as class T rows; here also what no row
+# reaches: the 10^7 ms Izhikevich step (2·10^7 sub-steps), the tagged SpikingNeuron and a kind that is no variant,
+# bit-exact round trips, the network's deep clone and drop, no allocation in a steady network tick, refused
+# allocations, and the events' text.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -19,6 +23,7 @@ include "src/json.cyr"
 include "src/debug.cyr"
 include "src/owned.cyr"
 include "src/spiking_data.cyr"
+include "src/spike_heap.cyr"
 include "src/spiking.cyr"
 
 # |a − b| < f32::EPSILON (Rust's tolerance in these tests).
@@ -364,6 +369,710 @@ fn refused_growth() {
     return 0;
 }
 
+# ── the network (M5b) ──
+
+# Adds a regular-spiking Izhikevich neuron to network `p`; returns its index.
+fn net_iz(p: *MskSpikingNetwork) {
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&n, &iz);
+    var t, v = msk_spiking_network_add_neuron(p, &n);
+    return v;
+}
+
+# Adds a fast-spiking Izhikevich neuron to network `p`; returns its index.
+fn net_fs(p: *MskSpikingNetwork) {
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_fast_spiking(&iz);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&n, &iz);
+    var t, v = msk_spiking_network_add_neuron(p, &n);
+    return v;
+}
+
+# Adds a default LIF neuron to network `p`; returns its index.
+fn net_lif(p: *MskSpikingNetwork) {
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_lif(&n, &lf);
+    var t, v = msk_spiking_network_add_neuron(p, &n);
+    return v;
+}
+
+# The Rust tests' spike_now: neuron k becomes a regular-spiking Izhikevich neuron at v = 31, past its threshold.
+fn spike_now(p: *MskSpikingNetwork, k) {
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    iz.v = 31.0;
+    msk_spiking_neuron_izhikevich(msk_spiking_network_neuron(p, k), &iz);
+    return 0;
+}
+
+# 1 if neuron k spiked on the network's last tick.
+fn last_has(p: *MskSpikingNetwork, k) {
+    var nn[8];
+    var lp = msk_spiking_network_last_spikes(p, &nn);
+    var j = 0;
+    while (j < load64(&nn)) {
+        if (load64(lp + 8 * j) == k) { return 1; }
+        j = j + 1;
+    }
+    return 0;
+}
+
+# Ticks the network once by dt ms; 1 on Ok.
+fn net_tick(p: *MskSpikingNetwork, dt: f64) {
+    var t, v = msk_spiking_network_tick(p, dt);
+    if (is_err_result(t) == 1) { return 0; }
+    return 1;
+}
+
+# The Rust tests' firing_rate_hz: neuron k's spike rate (Hz) over `ms` ms of 0.5 ms ticks.
+fn rate_hz(p: *MskSpikingNetwork, k, ms): f64 {
+    var spikes = 0;
+    var j = 0;
+    while (j < 2 * ms) {
+        net_tick(p, 0.5);
+        spikes = spikes + last_has(p, k);
+        j = j + 1;
+    }
+    var sf: f64 = f64_from(spikes);
+    var mf: f64 = f64_from(ms);
+    var hz: f64 = sf * 1000.0;
+    var r: f64 = hz / mf;
+    return r;
+}
+
+# The weight of the network's synapse j.
+fn net_weight(p: *MskSpikingNetwork, j): f64 {
+    var s = msk_spiking_network_synapse(p, j);
+    var w: f64 = load64(s + 16);
+    return w;
+}
+
+# rust src/spiking.rs: test_spiking_network_propagates
+fn spiking_network_propagates() {
+    test_group("spiking: test_spiking_network_propagates");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 5.0, 1.0);
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    iz.v = 29.0;
+    msk_spiking_neuron_izhikevich(msk_spiking_network_neuron(&net, a), &iz);
+    var b_spiked = 0;
+    var k = 0;
+    while (k < 100 && b_spiked == 0) {
+        net_tick(&net, 0.5);
+        b_spiked = last_has(&net, b);
+        k = k + 1;
+    }
+    assert_eq(b_spiked == 1 || net.time_ms > 10.0, 1, "B receives A's spikes");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_stdp_strengthens_causal
+fn stdp_strengthens_causal() {
+    test_group("spiking: test_stdp_strengthens_causal");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_iz(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 0.5, 0.5);
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(&net, &rule);
+    var w0: f64 = net_weight(&net, 0);
+    spike_now(&net, a);
+    net_tick(&net, 0.5);
+    spike_now(&net, b);
+    net_tick(&net, 0.5);
+    var w1: f64 = net_weight(&net, 0);
+    assert_eq(w1 >= w0, 1, "a causal pair strengthens the synapse");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_zero_delay_spike_is_delivered
+fn zero_delay_spike_is_delivered() {
+    test_group("spiking: test_zero_delay_spike_is_delivered");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 100.0, 0.0);
+    spike_now(&net, a);
+    net_tick(&net, 0.5);
+    assert_eq(last_has(&net, a), 1, "A spikes");
+    net_tick(&net, 0.5);
+    assert_eq(last_has(&net, b), 1, "the zero-delay spike arrives on the next tick");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_stdp_pair_counted_once
+fn stdp_pair_counted_once() {
+    test_group("spiking: test_stdp_pair_counted_once");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_iz(&net);
+    var c = net_iz(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 0.5, 0.5);
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(&net, &rule);
+    spike_now(&net, a);
+    net_tick(&net, 0.5);
+    spike_now(&net, b);
+    net_tick(&net, 0.5);
+    var after: f64 = net_weight(&net, 0);
+    assert_eq(after > 0.5, 1, "causal pairing potentiates");
+    var k = 0;
+    while (k < 5) {
+        spike_now(&net, c);
+        net_tick(&net, 0.5);
+        k = k + 1;
+    }
+    var w: f64 = net_weight(&net, 0);
+    assert_eq(near(w, after), 1, "an unrelated spike does not re-apply the pair");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_stdp_never_flips_sign
+fn stdp_never_flips_sign() {
+    test_group("spiking: test_stdp_never_flips_sign");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_iz(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 0.005, 0.5);
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    rule.a_minus = 1.0;
+    msk_spiking_network_set_stdp(&net, &rule);
+    spike_now(&net, b);
+    net_tick(&net, 0.5);
+    spike_now(&net, a);
+    net_tick(&net, 0.5);
+    var w: f64 = net_weight(&net, 0);
+    assert_eq(w >= 0.0, 1, "LTD far past the weight stops at 0");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_network_tolerates_directly_pushed_neurons_and_bad_synapses
+fn network_tolerates_directly_pushed_neurons_and_bad_synapses() {
+    test_group("spiking: test_network_tolerates_directly_pushed_neurons_and_bad_synapses");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_lif(&net);
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    iz.v = 31.0;
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&n, &iz);
+    var t, v = msk_spiking_network_push_neuron(&net, &n);
+    var s: MskSpikingSynapse;
+    s.from = 1;
+    s.to = 9;
+    s.weight = 1.0;
+    s.delay_ms = 1.0;
+    var t2, v2 = msk_spiking_network_push_synapse(&net, &s);
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(&net, &rule);
+    var ok = 0;
+    var k = 0;
+    while (k < 10) {
+        ok = ok + net_tick(&net, 0.5);
+        k = k + 1;
+    }
+    assert_eq(ok, 10, "every tick succeeds");
+    assert_eq(net.time_ms > 0.0, 1, "time advances");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_overlapping_spikes_all_delivered
+fn overlapping_spikes_all_delivered() {
+    test_group("spiking: test_overlapping_spikes_all_delivered");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 100.0, 5.0);
+    var b_spikes = 0;
+    var k = 0;
+    while (k < 40) {
+        if (k == 0 || k == 6) { spike_now(&net, a); }
+        net_tick(&net, 0.5);
+        b_spikes = b_spikes + last_has(&net, b);
+        k = k + 1;
+    }
+    assert_eq(b_spikes, 2, "both spikes arrive");
+    assert_eq(msk_spiking_network_spikes_in_flight(&net), 0, "none left in flight");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_clock_keeps_precision_after_hours
+fn clock_keeps_precision_after_hours() {
+    test_group("spiking: test_clock_keeps_precision_after_hours");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 100.0, 1.0);
+    net.time_ms = 20000000.0;
+    spike_now(&net, a);
+    var at = 0 - 1;
+    var k = 0;
+    while (k < 16) {
+        net_tick(&net, 0.25);
+        if (at < 0 && last_has(&net, b) == 1) { at = k; }
+        k = k + 1;
+    }
+    assert_eq(at, 4, "delivered 1 ms (4 ticks) later");
+    var want: f64 = 20000004.0;
+    var d: f64 = f64_abs(net.time_ms - want);
+    assert_eq(d < 0.000001, 1, "the clock at 2e7 + 4 ms");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_external_input_drives_tonic_firing
+fn external_input_drives_tonic_firing() {
+    test_group("spiking: test_external_input_drives_tonic_firing");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var rs = net_iz(&net);
+    var lif = net_lif(&net);
+    var r0: f64 = rate_hz(&net, rs, 500);
+    assert_eq(r0 < _MSK_GUARD_EPSILON, 1, "silent without input");
+    var t, v = msk_spiking_network_set_input(&net, rs, 10.0);
+    var t2, v2 = msk_spiking_network_set_input(&net, lif, 1.2);
+    var settle: f64 = rate_hz(&net, rs, 500);
+    var hz: f64 = rate_hz(&net, rs, 2000);
+    assert_eq(hz >= 15.0 && hz <= 30.0, 1, "RS at I = 10 fires at 15-30 Hz");
+    var i0: f64 = msk_spiking_network_input(&net, rs);
+    assert_eq(near(i0, 10.0), 1, "input reads back");
+    msk_spiking_network_clear_inputs(&net);
+    var settle2: f64 = rate_hz(&net, rs, 500);
+    var r1: f64 = rate_hz(&net, rs, 1000);
+    assert_eq(r1 < _MSK_GUARD_EPSILON, 1, "clearing silences it");
+    var i1: f64 = msk_spiking_network_input(&net, lif);
+    assert_eq(near(i1, 0.0), 1, "and reads 0");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_external_input_matches_standalone_neuron
+fn external_input_matches_standalone_neuron() {
+    test_group("spiking: test_external_input_matches_standalone_neuron");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_fs(&net);
+    var t, v = msk_spiking_network_set_input(&net, a, 7.5);
+    var alone: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_fast_spiking(&alone);
+    var differ = 0;
+    var k = 0;
+    while (k < 4000) {
+        net_tick(&net, 0.5);
+        var s = msk_izhikevich_neuron_tick(&alone, 7.5, 0.5);
+        if (last_has(&net, a) != s) { differ = differ + 1; }
+        k = k + 1;
+    }
+    assert_eq(differ, 0, "the clamped neuron spikes as a standalone one");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_external_input_adds_to_synaptic_input
+fn external_input_adds_to_synaptic_input() {
+    test_group("spiking: test_external_input_adds_to_synaptic_input");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 5.0, 0.5);
+    var only: MskSpikingNetwork;
+    var tc, vc = msk_spiking_network_clone(&only, &net);
+    var t2, v2 = msk_spiking_network_set_input(&only, a, 10.0);
+    var r1: f64 = rate_hz(&only, b, 1000);
+    assert_eq(r1 < _MSK_GUARD_EPSILON, 1, "the synapse alone does not fire B");
+    var t3, v3 = msk_spiking_network_set_input(&net, b, 0.9);
+    var r2: f64 = rate_hz(&net, b, 500);
+    assert_eq(r2 < _MSK_GUARD_EPSILON, 1, "the clamp alone does not fire B");
+    var t4, v4 = msk_spiking_network_set_input(&net, a, 10.0);
+    var r3: f64 = rate_hz(&net, b, 1000);
+    assert_eq(r3 > 0.0, 1, "together they do");
+    msk_spiking_network_drop(&only);
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_input_validation
+fn input_validation() {
+    test_group("spiking: test_input_validation");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_lif(&net);
+    var t, v = msk_spiking_network_set_input(&net, 1, 1.0);
+    assert_eq(v, MSK_ERR_INVALID_CIRCUIT, "an index out of bounds");
+    var nan: f64 = f64_from(0) / 0.0;
+    var t2, v2 = msk_spiking_network_set_input(&net, 0, nan);
+    assert_eq(v2, MSK_ERR_INVALID_CIRCUIT, "NaN");
+    var inf: f64 = 1.0 / 0.0;
+    var t3, v3 = msk_spiking_network_set_input(&net, 0, inf);
+    assert_eq(v3, MSK_ERR_INVALID_CIRCUIT, "inf");
+    var two[16];
+    var c1: f64 = 1.0;
+    var c2: f64 = 2.0;
+    store64(&two, c1);
+    store64(&two + 8, c2);
+    var t4, v4 = msk_spiking_network_set_inputs(&net, &two, 2);
+    assert_eq(v4, MSK_ERR_INVALID_CIRCUIT, "two currents for one neuron");
+    var one[8];
+    store64(&one, nan);
+    var t5, v5 = msk_spiking_network_set_inputs(&net, &one, 1);
+    assert_eq(v5, MSK_ERR_INVALID_CIRCUIT, "a NaN current");
+    var i0: f64 = msk_spiking_network_input(&net, 0);
+    assert_eq(near(i0, 0.0), 1, "a refused input does not apply");
+    var c3: f64 = 1.5;
+    store64(&one, c3);
+    var t6, v6 = msk_spiking_network_set_inputs(&net, &one, 1);
+    var i1: f64 = msk_spiking_network_input(&net, 0);
+    assert_eq(is_err_result(t6) == 0 && near(i1, 1.5) == 1, 1, "set_inputs applies");
+    var i2: f64 = msk_spiking_network_input(&net, 99);
+    assert_eq(near(i2, 0.0), 1, "out of bounds reads 0");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_input_on_directly_pushed_neuron
+fn input_on_directly_pushed_neuron() {
+    test_group("spiking: test_input_on_directly_pushed_neuron");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_lif(&net);
+    var t, v = msk_spiking_network_set_input(&net, 0, 1.2);
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_lif(&n, &lf);
+    var t2, v2 = msk_spiking_network_push_neuron(&net, &n);
+    net_tick(&net, 0.5);
+    var i1: f64 = msk_spiking_network_input(&net, 1);
+    assert_eq(near(i1, 0.0), 1, "a pushed neuron has no input");
+    var t3, v3 = msk_spiking_network_set_input(&net, 1, 1.2);
+    var r1: f64 = rate_hz(&net, 1, 500);
+    assert_eq(r1 > 0.0, 1, "its input drives it");
+    var r0: f64 = rate_hz(&net, 0, 500);
+    assert_eq(r0 > 0.0, 1, "and the first neuron's still does");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# The Rust test's driven recurrent network: 20 Izhikevich neurons (every fifth fast-spiking at input 5, the rest
+# regular-spiking at 6), each projecting to the next and the seventh next (−2 from every fifth, else 3; 1 ms), STDP.
+fn build_driven20(p: *MskSpikingNetwork) {
+    msk_spiking_network_new(p);
+    var k = 0;
+    while (k < 20) {
+        var c: f64 = 6.0;
+        if (k % 5 == 0) {
+            net_fs(p);
+            c = 5.0;
+        } else {
+            net_iz(p);
+        }
+        var t, v = msk_spiking_network_set_input(p, k, c);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 20) {
+        var w: f64 = 3.0;
+        if (k % 5 == 0) { w = -2.0; }
+        var t2, v2 = msk_spiking_network_add_synapse(p, k, (k + 1) % 20, w, 1.0);
+        var t3, v3 = msk_spiking_network_add_synapse(p, k, (k + 7) % 20, w, 1.0);
+        k = k + 1;
+    }
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(p, &rule);
+    return 0;
+}
+
+# rust src/spiking.rs: test_driven_recurrent_network_stays_active
+fn driven_recurrent_network_stays_active() {
+    test_group("spiking: test_driven_recurrent_network_stays_active");
+    var net: MskSpikingNetwork;
+    build_driven20(&net);
+    var late = 0;
+    var k = 0;
+    while (k < 20000) {
+        net_tick(&net, 0.5);
+        if (k >= 18000) { late = late + net.n_last_spiked; }
+        k = k + 1;
+    }
+    assert_eq(late >= 50 && late < 2000, 1, "active in the last second, not saturated");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_network_negative_dt_rejected
+fn network_negative_dt_rejected() {
+    test_group("spiking: test_network_negative_dt_rejected");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var t, v = msk_spiking_network_tick(&net, -1.0);
+    assert_eq(v, MSK_ERR_NEGATIVE_TIME_DELTA, "NegativeTimeDelta");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust src/spiking.rs: test_network_invalid_synapse
+fn network_invalid_synapse() {
+    test_group("spiking: test_network_invalid_synapse");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, 0, 99, 1.0, 1.0);
+    assert_eq(v, MSK_ERR_INVALID_CIRCUIT, "InvalidCircuit");
+    assert_eq(net.n_synapses, 0, "nothing added");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust tests/integration.rs: test_spiking_standalone_simulation
+fn spiking_standalone_simulation() {
+    test_group("spiking: tests/integration.rs test_spiking_standalone_simulation");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 3.0, 1.0);
+    var a_spikes = 0;
+    var k = 0;
+    while (k < 2000) {
+        net_tick(&net, 0.5);
+        a_spikes = a_spikes + last_has(&net, a);
+        var nw = msk_spiking_network_neuron(&net, a);
+        if (load64(nw) == MSK_SPIKING_NEURON_IZHIKEVICH) {
+            var v0: f64 = load64(nw + 8);
+            var v1: f64 = v0 + 5.0;
+            store64(nw + 8, v1);
+        }
+        k = k + 1;
+    }
+    assert_eq(a_spikes > 0, 1, "A spikes");
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# rust tests/integration.rs: test_serde_stdp_rule, test_serde_bcm_rule
+fn serde_rules() {
+    test_group("spiking: tests/integration.rs test_serde_stdp_rule, test_serde_bcm_rule");
+    var sb = str_builder_new();
+    var s: MskStdpRule;
+    msk_stdp_rule_default(&s);
+    var t, v = msk_stdp_rule_to_json(sb, &s);
+    var s2: MskStdpRule;
+    var t2, v2 = msk_stdp_rule_from_json(load64(sb), load64(sb + 8), &s2);
+    assert_eq(is_err_result(t2) == 0 && near(s2.a_plus, s.a_plus) == 1, 1, "StdpRule");
+    var b: MskBcmRule;
+    msk_bcm_rule_default(&b);
+    store64(sb + 8, 0);
+    var t3, v3 = msk_bcm_rule_to_json(sb, &b);
+    var b2: MskBcmRule;
+    var t4, v4 = msk_bcm_rule_from_json(load64(sb), load64(sb + 8), &b2);
+    assert_eq(is_err_result(t4) == 0 && near(b2.theta_m, b.theta_m) == 1, 1, "BcmRule");
+    return 0;
+}
+
+# Clones are deep and drops empty: a clone ticks on alone, the original keeps its own buffers; accessors out of range
+# are 0; set_stdp(0) clears the rule.
+fn network_ownership() {
+    test_group("spiking: the network's clone, drop and accessors");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 100.0, 3.0);
+    spike_now(&net, a);
+    net_tick(&net, 0.5);
+    var d: MskSpikingNetwork;
+    var tc, vc = msk_spiking_network_clone(&d, &net);
+    assert_eq(is_err_result(tc) == 0 && d.n_in_flight == 1 && d.in_flight != net.in_flight, 1,
+      "the clone has its own heap, the spike in flight copied");
+    assert_eq(d.neurons != net.neurons && memeq(d.neurons, net.neurons, 240) == 1, 1, "and its own neurons");
+    var k = 0;
+    while (k < 8) {
+        net_tick(&d, 0.5);
+        k = k + 1;
+    }
+    assert_eq(d.n_in_flight == 0 && net.n_in_flight == 1, 1, "the clone delivers alone");
+    msk_spiking_network_drop(&net);
+    assert_eq(net.n_neurons == 0 && net.neurons == 0 && net.in_flight == 0, 1, "drop empties");
+    msk_spiking_network_drop(&net);
+    assert_eq(d.n_neurons, 2, "the clone survives the original's drop");
+    assert_eq(msk_spiking_network_neuron(&d, 2) == 0 && msk_spiking_network_synapse(&d, -1) == 0, 1,
+      "out of range is 0");
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(&d, &rule);
+    assert_eq(d.has_stdp == 1 && d.stdp.tau_plus == 20.0, 1, "set_stdp sets the rule");
+    msk_spiking_network_set_stdp(&d, 0);
+    assert_eq(d.has_stdp, 0, "set_stdp(0) clears it");
+    var e: MskSpikingNetwork;
+    msk_spiking_network_default(&e);
+    assert_eq(e.n_neurons == 0 && e.has_stdp == 0 && e.owner != 0, 1, "default is an empty network");
+    msk_spiking_network_drop(&d);
+    return 0;
+}
+
+# A steady tick allocates nothing (D8): the driven network warmed up for 4 s, then 4 s more with a refusing allocator
+# as its owner, every tick Ok.
+fn network_steady_tick_allocates_nothing() {
+    test_group("spiking: no allocation in a steady network tick");
+    var net: MskSpikingNetwork;
+    build_driven20(&net);
+    var k = 0;
+    while (k < 8000) {
+        net_tick(&net, 0.5);
+        k = k + 1;
+    }
+    var keep = net.owner;
+    net.owner = fail_after_n_allocs(0);
+    var ok = 0;
+    k = 0;
+    while (k < 8000) {
+        ok = ok + net_tick(&net, 0.5);
+        k = k + 1;
+    }
+    assert_eq(ok, 8000, "8,000 ticks on a refusing allocator");
+    net.owner = keep;
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# Refused allocations are Err(MSK_ERR_OUT_OF_MEMORY) with the network unchanged: add_neuron, push_neuron,
+# add_synapse, set_input's growth, set_inputs, and a tick that must grow its buffers for a pushed neuron.
+fn network_refused_growth() {
+    test_group("spiking: the network's refused growth");
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new_a(fail_after_n_allocs(0), &net);
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var n: MskSpikingNeuron;
+    msk_spiking_neuron_lif(&n, &lf);
+    var t, v = msk_spiking_network_add_neuron(&net, &n);
+    assert_eq(v == MSK_ERR_OUT_OF_MEMORY && net.n_neurons == 0, 1, "add_neuron");
+    var t2, v2 = msk_spiking_network_push_neuron(&net, &n);
+    assert_eq(v2 == MSK_ERR_OUT_OF_MEMORY && net.n_neurons == 0, 1, "push_neuron");
+    msk_spiking_network_drop(&net);
+    var g: MskSpikingNetwork;
+    msk_spiking_network_new(&g);
+    var a = net_lif(&g);
+    var keep = g.owner;
+    g.owner = fail_after_n_allocs(0);
+    var t3, v3 = msk_spiking_network_add_synapse(&g, 0, 0, 1.0, 1.0);
+    assert_eq(v3 == MSK_ERR_OUT_OF_MEMORY && g.n_synapses == 0, 1, "add_synapse");
+    var fits = 0;
+    var k = 0;
+    while (k < 3) {
+        var tp, vp = msk_spiking_network_push_neuron(&g, &n);
+        fits = fits + 1 - is_err_result(tp);
+        k = k + 1;
+    }
+    assert_eq(fits, 3, "pushes within the reserved capacity need no allocation");
+    var t4, v4 = msk_spiking_network_push_neuron(&g, &n);
+    assert_eq(v4 == MSK_ERR_OUT_OF_MEMORY && g.n_neurons == 4, 1, "push_neuron past its capacity");
+    g.owner = keep;
+    var t5, v5 = msk_spiking_network_push_neuron(&g, &n);
+    g.owner = fail_after_n_allocs(0);
+    var t9, v9 = msk_spiking_network_tick(&g, 0.5);
+    assert_eq(v9 == MSK_ERR_OUT_OF_MEMORY && g.time_ms == 0.0 && g.n_spike_times == 1, 1,
+      "a tick that must grow for pushed neurons, unchanged");
+    var t10, v10 = msk_spiking_network_set_input(&g, 4, 1.0);
+    assert_eq(v10 == MSK_ERR_OUT_OF_MEMORY && g.n_external == 1, 1, "set_input's growth");
+    var cs[40];
+    _msk_zero(&cs, 40);
+    var t11, v11 = msk_spiking_network_set_inputs(&g, &cs, 5);
+    assert_eq(v11 == MSK_ERR_OUT_OF_MEMORY && g.n_external == 1, 1, "set_inputs");
+    var d: MskSpikingNetwork;
+    var t12, v12 = msk_spiking_network_clone(&d, &g);
+    assert_eq(v12, MSK_ERR_OUT_OF_MEMORY, "clone");
+    g.owner = keep;
+    assert_eq(net_tick(&g, 0.5) == 1 && g.n_spike_times == 5 && g.n_external == 5, 1,
+      "then the tick brings the buffers into step");
+    msk_spiking_network_drop(&g);
+    return 0;
+}
+
+# The tick's TRACE event and the refusals' reasons at DEBUG (ADR 002 row 2); none at INFO.
+fn network_events() {
+    test_group("spiking: the network's events");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_TRACE);
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var a = net_iz(&net);
+    var b = net_lif(&net);
+    var t, v = msk_spiking_network_add_synapse(&net, a, b, 100.0, 1.0);
+    spike_now(&net, a);
+    net_tick(&net, 0.5);
+    assert_eq(_ev_is("mastishk::spiking: spiking network tick time_ms=0.5 spikes=1 in_flight=1"), 1, "tick");
+    var t2, v2 = msk_spiking_network_add_synapse(&net, 0, 99, 1.0, 1.0);
+    assert_eq(_ev_is("invalid circuit: spiking synapse 0->99 out of bounds (neuron count: 2)"), 1, "add_synapse");
+    var t3, v3 = msk_spiking_network_set_input(&net, 7, 1.0);
+    assert_eq(_ev_is("invalid circuit: input for neuron 7 out of bounds (neuron count: 2)"), 1, "set_input's index");
+    var inf: f64 = -1.0 / 0.0;
+    var t4, v4 = msk_spiking_network_set_input(&net, 1, inf);
+    assert_eq(_ev_is("invalid circuit: input for neuron 1 is not finite: -inf"), 1, "set_input's current");
+    var cs[8];
+    var t5, v5 = msk_spiking_network_set_inputs(&net, &cs, 1);
+    assert_eq(_ev_is("invalid circuit: 1 input currents for 2 neurons"), 1, "set_inputs' count");
+    _msk_log_apply(LOG_INFO);
+    var before = _ev_count;
+    net_tick(&net, 0.5);
+    var t6, v6 = msk_spiking_network_add_synapse(&net, 0, 99, 1.0, 1.0);
+    assert_eq(_ev_count, before, "none at INFO");
+    sakshi_clear_emit_hook();
+    msk_spiking_network_drop(&net);
+    return 0;
+}
+
+# ── the events' capture ──
+var _ev_buf[512];
+var _ev_len = 0;
+var _ev_count = 0;
+
+# sakshi's emit hook: keeps the last event's message.
+fn _ev_hook(ts, level, category, msg, msg_len, extra) {
+    var n = msg_len;
+    if (n > 512) { n = 512; }
+    memcpy(&_ev_buf, msg, n);
+    _ev_len = msg_len;
+    _ev_count = _ev_count + 1;
+    return 0;
+}
+
+# 1 if the last captured event is the C string `want`.
+fn _ev_is(want) {
+    var n = strlen(want);
+    if (_ev_len != n) { return 0; }
+    return memeq(&_ev_buf, want, n);
+}
+
 # Runs the spiking suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -383,6 +1092,28 @@ fn main() {
     tagged_neuron();
     round_trips();
     refused_growth();
+    spiking_network_propagates();
+    stdp_strengthens_causal();
+    zero_delay_spike_is_delivered();
+    stdp_pair_counted_once();
+    stdp_never_flips_sign();
+    network_tolerates_directly_pushed_neurons_and_bad_synapses();
+    overlapping_spikes_all_delivered();
+    clock_keeps_precision_after_hours();
+    external_input_drives_tonic_firing();
+    external_input_matches_standalone_neuron();
+    external_input_adds_to_synaptic_input();
+    input_validation();
+    input_on_directly_pushed_neuron();
+    driven_recurrent_network_stays_active();
+    network_negative_dt_rejected();
+    network_invalid_synapse();
+    spiking_standalone_simulation();
+    serde_rules();
+    network_ownership();
+    network_steady_tick_allocates_nothing();
+    network_refused_growth();
+    network_events();
     return assert_summary();
 }
 

@@ -869,3 +869,46 @@ every row).
   (spiking is scheduled until M5b completes it), the ledger 218 of 325 with every due test ported. The run before it
   failed only the PE probes P1 and P4: wine wrote no output at a load of ~6. Both were identical to the reference
   when rerun alone (40,619 and 100,018 lines), and the whole run then passed.
+
+### 4.21 spiking, part 2: the network's tick (M5b part 1, 2026-12-03)
+
+- **Rows:** 55 more, all ok (spiking now 5,124: C 3,176, B 1,736, A 138, T 74).
+  - **Reasons** (class A): add_synapse's, set_input's (the index first, then a non-finite current, printed as Rust's
+    Display prints `NaN`, `inf`, `-inf`) and set_inputs'. Indices are usize, so −1 prints as 18446744073709551615.
+  - **36 networks built and run** (class T). Each row is an op stream: add, push or replace neurons, add or push
+    synapses, set or clear inputs, set the rule or the clock, tick. Each op's result is checked, then the full state:
+    neurons, synapses, spike times, last spikes, inputs, currents, the heap's backing array in index order, the
+    clock and the rule. Each tick op also records the spike count and an FNV-1a digest of every tick's spike indices,
+    so the spike indices are class A over the whole run.
+  - **Covered:** every Rust test's network and the integration test's driven run; Rust's two bench networks for 10⁴
+    ticks (the idle one fires its ten kicked neurons once; the driven one fires 11,060 times, ~1.1 a tick); a 0.3 ms
+    delay at dt 0.1, where the accumulated clock 0.30000000000000004 passes the arrival only through the 1e-9
+    tolerance; delays of 0.5 ± 1e-9; negative, NaN, −0, subnormal and +inf delays (max(0) makes the first ones 0;
+    +inf stays in flight); equal arrivals ordered by synapse index; NaN and +inf clocks (every arrival compares as
+    due); `dt` 0 and −0 accepted, NaN and +inf refused mid-run; STDP's window edges, NaN and non-positive time
+    constants, NaN and −0 weights and both clamps; directly pushed neurons and out-of-range synapses.
+- **The model checks the 16 network tests' and the integration run's assertions at f64** (17 of 17): the
+  regular-spiking neuron at I 10 fires at 21 Hz, the driven recurrent network fires 348 times in its last second,
+  and the clock reaches 2e7 + 4 ms exactly.
+- **STDP's shortcut, and the test that guards it.** The first version's pass cost ~20 ns a synapse (55 under load).
+  Two exact changes took it from 6.14 to 2.96 µs for 300 synapses, and the driven network's tick from 10.6–11.5 to
+  8.5–9.0 µs (the idle one's 5.70–5.77 → 5.32 µs, with hoisted buffer pointers and the neuron step dispatched
+  directly), old against new in one quiet process, the end states identical:
+  - a synapse is skipped unless exactly one of its neurons spiked at `now` (Rust's two arms give dw = 0 otherwise);
+  - the tick's spiked flags answer "spiked at `now`" unless the clock stood still (an older spike time equals `now`)
+    or is NaN, when every spike time is compared.
+
+  Three scenarios stop the clock under STDP: set back, absorbed (2e7 + 1e-12 is 2e7) and NaN. A build with the
+  fallback removed fails the first two, so the corpus would catch a wrong shortcut.
+- **Fuzz:** set_inputs and set_input on a three-neuron network, each input's words as currents: 3,504 accepted of
+  50,000, every refusal leaving the currents as they were.
+- **Benches** (medians of three at a load of 2.4–3.6, the `hpa_tick` control at 332–342 ns): the twins
+  `spiking_network_100n_300syn_tick_0_5ms` 5,402 ns against Rust's 350.39 ns (15.4×) and
+  `spiking_network_100n_active_tick_0_5ms` 8,993 ns against 850.04 ns (10.6×). The quiet network is its neuron steps:
+  ~4.7 µs of 5.4. In the driven one, the 40 LIF neurons share one `exp` argument a tick (−0.05), so the open `exp`
+  cache would save 39 of its 40 calls, ~1.7 µs.
+- **Gates:** `scripts/gates.sh` exits 0 in 356 s: 90,929 rows ok and 16 accepted on ELF, `--bounds`, PE and aarch64,
+  one parity summary across them, warning-free; function coverage 99% (436 of 438); surface parity 0 missing
+  (spiking stays scheduled until part 2 adds the network's serde and Debug), the ledger 237 of 325 with every due
+  test ported. The run before it failed only the PE probe P8: wine wrote no output at a load of ~6. Rerun alone it
+  was identical to the reference (22,241 doubles, 12,444 f32 texts, 0 differences), and the whole run then passed.

@@ -359,6 +359,624 @@ fn msk_bcm_rule_weight_change(p: *MskBcmRule, pre_activity: f64, post_activity: 
     return r;
 }
 
+# ── the network ──
+
+# A network of spiking neurons with synapses and an optional STDP rule. Every spike is queued per outgoing synapse in
+# the spike heap (src/spike_heap.cyr, D9) and delivered once its delay has elapsed, so a synapse can carry several
+# spikes at once. `time_ms` is the f64 clock (D13: Rust 1.3.0 kept a private f64 `clock_ms` behind a public f32
+# mirror; here the one clock is public, ADR 002 row 5). External input currents (`set_input`) are added to the
+# synaptic input of every tick until changed.
+#
+# Eight src/owned.cyr buffers (pointer, length, capacity), Rust's seven `Vec`s and the heap: the neurons (120-byte
+# MskSpikingNeuron), the synapses (32-byte MskSpikingSynapse), each neuron's last spike time (16 bytes: a 0 / 1
+# presence word, then the f64; Rust's Option<f64>), the indices that spiked on the last tick, the last tick's inputs
+# and the external currents (f64 words), the spikes in flight (16-byte events), and the per-tick spiked flags (words).
+# `neurons` and `synapses` are public in Rust and can grow without add_neuron / add_synapse: the push functions below
+# stand in for that, and a tick brings the per-neuron buffers into step. `has_stdp` and `stdp` are Rust's public
+# Option<StdpRule> (msk_spiking_network_set_stdp). The buffers come from `owner` (D8): reserved when neurons are added,
+# grown by a tick only when the neuron count grew without add_neuron or the heap outgrew its capacity.
+struct MskSpikingNetwork {
+    neurons: i64;
+    n_neurons: i64;
+    cap_neurons: i64;
+    synapses: i64;
+    n_synapses: i64;
+    cap_synapses: i64;
+    spike_times: i64;
+    n_spike_times: i64;
+    cap_spike_times: i64;
+    last_spiked: i64;
+    n_last_spiked: i64;
+    cap_last_spiked: i64;
+    inputs: i64;
+    n_inputs: i64;
+    cap_inputs: i64;
+    external: i64;
+    n_external: i64;
+    cap_external: i64;
+    in_flight: i64;
+    n_in_flight: i64;
+    cap_in_flight: i64;
+    spiked: i64;
+    n_spiked: i64;
+    cap_spiked: i64;
+    time_ms: f64;
+    has_stdp: i64;
+    stdp: MskStdpRule;
+    owner: i64;
+}
+
+# Byte offsets of the network's eight buffers (pointer, length, capacity), for src/owned.cyr's helpers, and its size.
+const _MSK_NET_NEURONS = 0;
+const _MSK_NET_SYNAPSES = 24;
+const _MSK_NET_SPIKE_TIMES = 48;
+const _MSK_NET_LAST = 72;
+const _MSK_NET_INPUTS = 96;
+const _MSK_NET_EXTERNAL = 120;
+const _MSK_NET_IN_FLIGHT = 144;
+const _MSK_NET_SPIKED = 168;
+const _MSK_NET_STDP = 208;
+const _MSK_NET_SIZE = 248;
+
+#assert _MSK_NET_SIZE == sizeof(MskSpikingNetwork), "MskSpikingNetwork: eight buffers, the clock, STDP, the owner";
+
+# Fills *out with an empty network whose buffers will come from allocator `owner`: no neurons, no synapses, the clock
+# at 0, no STDP. Mirrors `SpikingNetwork::new`.
+fn msk_spiking_network_new_a(owner, out: *MskSpikingNetwork) {
+    _msk_zero(out, _MSK_NET_SIZE);
+    out.owner = owner;
+    return 0;
+}
+
+# msk_spiking_network_new_a on the freelist (msk_freelist_alloc). Mirrors `SpikingNetwork::new`.
+fn msk_spiking_network_new(out: *MskSpikingNetwork) {
+    msk_spiking_network_new_a(msk_freelist_alloc(), out);
+    return 0;
+}
+
+# Fills *out with Rust's SpikingNetwork::default(): an empty network on the freelist.
+fn msk_spiking_network_default(out: *MskSpikingNetwork) {
+    msk_spiking_network_new(out);
+    return 0;
+}
+
+# Frees the network's buffers and empties it; a second drop does nothing.
+fn msk_spiking_network_drop(p: *MskSpikingNetwork) {
+    var w = p;
+    var owner = p.owner;
+    if (owner != 0) {
+        var off = 0;
+        while (off <= _MSK_NET_SPIKED) {
+            _msk_buf_free(owner, w + off);
+            off = off + 24;
+        }
+    }
+    _msk_zero(p, _MSK_NET_SIZE);
+    return 0;
+}
+
+# Fills *dst with a deep copy of the network at `src` (all eight buffers, the in-flight heap's array in its order),
+# on src's allocator: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped.
+# Mirrors the derived `Clone`.
+#must_use
+fn msk_spiking_network_clone(dst: *MskSpikingNetwork, src: *MskSpikingNetwork): Result {
+    var tmp[248];
+    var owner = src.owner;
+    if (owner == 0) { owner = msk_freelist_alloc(); }
+    _msk_copy(&tmp, src, _MSK_NET_SIZE);
+    var tw = &tmp;
+    var sw = src;
+    store64(tw + _MSK_NET_SIZE - 8, owner);
+    var off = 0;
+    while (off <= _MSK_NET_SPIKED) {
+        store64(tw + off, 0);
+        store64(tw + off + 8, 0);
+        store64(tw + off + 16, 0);
+        off = off + 24;
+    }
+    var sizes[64];
+    store64(&sizes, 120);
+    store64(&sizes + 8, 32);
+    store64(&sizes + 16, 16);
+    store64(&sizes + 24, 8);
+    store64(&sizes + 32, 8);
+    store64(&sizes + 40, 8);
+    store64(&sizes + 48, 16);
+    store64(&sizes + 56, 8);
+    var k = 0;
+    while (k < 8) {
+        if (_msk_buf_clone(owner, tw + 24 * k, sw + 24 * k, load64(&sizes + 8 * k)) != 0) {
+            msk_spiking_network_drop(&tmp);
+            return Err(MSK_ERR_OUT_OF_MEMORY);
+        }
+        k = k + 1;
+    }
+    _msk_copy(dst, &tmp, _MSK_NET_SIZE);
+    return Ok(0);
+}
+
+# The network's neuron `k` (a pointer into its buffer, valid until the next neuron is added), or 0 out of range:
+# Rust's `neurons[k]`, read or replaced in place.
+#must_use
+#pure
+fn msk_spiking_network_neuron(p: *MskSpikingNetwork, k): *MskSpikingNeuron {
+    if (k < 0 || k >= p.n_neurons) { return 0; }
+    return p.neurons + 120 * k;
+}
+
+# The network's synapse `k` (a pointer into its buffer, valid until the next synapse is added), or 0 out of range:
+# Rust's `synapses[k]`.
+#must_use
+#pure
+fn msk_spiking_network_synapse(p: *MskSpikingNetwork, k): *MskSpikingSynapse {
+    if (k < 0 || k >= p.n_synapses) { return 0; }
+    return p.synapses + 32 * k;
+}
+
+# Sets the network's STDP rule to a copy of *rule, or to none for `rule` 0: Rust's public `stdp` field.
+fn msk_spiking_network_set_stdp(p: *MskSpikingNetwork, rule: *MskStdpRule) {
+    var w = p;
+    if (rule == 0) {
+        p.has_stdp = 0;
+        _msk_zero(w + _MSK_NET_STDP, 32);
+        return 0;
+    }
+    _msk_copy(w + _MSK_NET_STDP, rule, 32);
+    p.has_stdp = 1;
+    return 0;
+}
+
+# Reserves room for `n` neurons in the per-neuron buffers (spike times, last spikes, inputs, external, spiked flags),
+# so a tick at that size allocates nothing: 0, or -1 when a reservation is refused (each buffer's contents unchanged).
+fn _msk_spiking_network_reserve(p: *MskSpikingNetwork, n): i64 {
+    var w = p;
+    var owner = p.owner;
+    if (_msk_buf_reserve(owner, w + _MSK_NET_SPIKE_TIMES, n, 16) != 0) { return 0 - 1; }
+    if (_msk_buf_reserve(owner, w + _MSK_NET_LAST, n, 8) != 0) { return 0 - 1; }
+    if (_msk_buf_reserve(owner, w + _MSK_NET_INPUTS, n, 8) != 0) { return 0 - 1; }
+    if (_msk_buf_reserve(owner, w + _MSK_NET_EXTERNAL, n, 8) != 0) { return 0 - 1; }
+    if (_msk_buf_reserve(owner, w + _MSK_NET_SPIKED, n, 8) != 0) { return 0 - 1; }
+    return 0;
+}
+
+# Adds a copy of the neuron at `n`: Ok(its index), or Err(MSK_ERR_OUT_OF_MEMORY) with the network unchanged. Its
+# input, external current and spike time start empty (0.0, 0.0, none). Mirrors `SpikingNetwork::add_neuron`.
+#must_use
+fn msk_spiking_network_add_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron): Result {
+    var w = p;
+    var idx = p.n_neurons;
+    if (_msk_buf_reserve(p.owner, w + _MSK_NET_NEURONS, idx + 1, 120) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    var need = idx + 1;
+    if (p.n_inputs + 1 > need) { need = p.n_inputs + 1; }
+    if (p.n_external + 1 > need) { need = p.n_external + 1; }
+    if (p.n_spike_times + 1 > need) { need = p.n_spike_times + 1; }
+    if (_msk_spiking_network_reserve(p, need) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    _msk_copy(p.neurons + 120 * idx, n, 120);
+    p.n_neurons = idx + 1;
+    var z: f64 = 0.0;
+    store64(p.inputs + 8 * p.n_inputs, z);
+    p.n_inputs = p.n_inputs + 1;
+    store64(p.external + 8 * p.n_external, z);
+    p.n_external = p.n_external + 1;
+    var st = p.spike_times + 16 * p.n_spike_times;
+    store64(st, 0);
+    store64(st + 8, 0);
+    p.n_spike_times = p.n_spike_times + 1;
+    return Ok(idx);
+}
+
+# Appends a copy of the neuron at `n` to the neurons alone, as Rust's public `neurons` vector takes a push: Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY). It has no input, current or spike time until the next tick brings those into step.
+#must_use
+fn msk_spiking_network_push_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron): Result {
+    var w = p;
+    if (_msk_buf_push(p.owner, w + _MSK_NET_NEURONS, n, 120) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends InvalidCircuit's reason for a synapse from → to in a network of `n` neurons, on allocator `a`: "spiking
+# synapse {from}->{to} out of bounds (neuron count: {n})", the indices read unsigned. 0, or -1.
+fn _msk_spiking_network_synapse_reason(a, sb, from, to, n): i64 {
+    if (_msk_jw_reserve(a, sb, 16) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, "spiking synapse ");
+    var e = _msk_jw_u64(a, sb, from);
+    if (e != 0 || _msk_jw_reserve(a, sb, 2) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, "->");
+    e = _msk_jw_u64(a, sb, to);
+    if (e != 0 || _msk_jw_reserve(a, sb, 30) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, " out of bounds (neuron count: ");
+    e = _msk_jw_u64(a, sb, n);
+    if (e != 0 || _msk_jw_reserve(a, sb, 1) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, ")");
+    return 0;
+}
+
+# Adds a synapse from neuron `from` to neuron `to` with `weight` and a conduction delay of `delay_ms`: Ok(0);
+# Err(MSK_ERR_INVALID_CIRCUIT) when either index is out of bounds (its reason, "spiking synapse 0->99 out of bounds
+# (neuron count: 1)", goes to the failure's DEBUG event); or Err(MSK_ERR_OUT_OF_MEMORY). The network is unchanged on an
+# error. Mirrors `SpikingNetwork::add_synapse`.
+#must_use
+fn msk_spiking_network_add_synapse(p: *MskSpikingNetwork, from, to, weight: f64, delay_ms: f64): Result {
+    var n = p.n_neurons;
+    if (from < 0 || from >= n || to < 0 || to >= n) {
+        var hd[24];
+        var b[160];
+        var sb = _msk_sb_on(&hd, &b, 160);
+        _msk_spiking_network_synapse_reason(default_alloc(), sb, from, to, n);
+        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8)));
+    }
+    var s: MskSpikingSynapse;
+    s.from = from;
+    s.to = to;
+    s.weight = weight;
+    s.delay_ms = delay_ms;
+    return msk_spiking_network_push_synapse(p, &s);
+}
+
+# Appends a copy of the synapse at `s` unchecked, as Rust's public `synapses` vector takes a hand-built
+# SpikingSynapse: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY). A tick skips an index out of range.
+#must_use
+fn msk_spiking_network_push_synapse(p: *MskSpikingNetwork, s: *MskSpikingSynapse): Result {
+    var w = p;
+    if (_msk_buf_push(p.owner, w + _MSK_NET_SYNAPSES, s, 32) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Ok(0);
+}
+
+# Appends Rust's Display of a non-finite f64 (the only currents the input refusals print): "NaN", "inf" or "-inf".
+fn _msk_spiking_display_nonfinite(sb, x: f64) {
+    if (_msk_is_nan(x) == 1) {
+        str_builder_add_cstr(sb, "NaN");
+        return 0;
+    }
+    if (x > 0.0) {
+        str_builder_add_cstr(sb, "inf");
+        return 0;
+    }
+    str_builder_add_cstr(sb, "-inf");
+    return 0;
+}
+
+# Appends set_input's refusal reason for neuron `k` and current `c` in a network of `n` neurons, on allocator `a`:
+# "input for neuron {k} out of bounds (neuron count: {n})" for an index out of range, else "input for neuron {k} is
+# not finite: {c}". 0, or -1.
+fn _msk_spiking_network_input_reason(a, sb, k, c: f64, n): i64 {
+    if (_msk_jw_reserve(a, sb, 17) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, "input for neuron ");
+    if (_msk_jw_u64(a, sb, k) != 0 || _msk_jw_reserve(a, sb, 30) != 0) { return 0 - 1; }
+    if (k < 0 || k >= n) {
+        str_builder_add_cstr(sb, " out of bounds (neuron count: ");
+        if (_msk_jw_u64(a, sb, n) != 0 || _msk_jw_reserve(a, sb, 1) != 0) { return 0 - 1; }
+        str_builder_add_cstr(sb, ")");
+        return 0;
+    }
+    str_builder_add_cstr(sb, " is not finite: ");
+    if (_msk_jw_reserve(a, sb, 4) != 0) { return 0 - 1; }
+    _msk_spiking_display_nonfinite(sb, c);
+    return 0;
+}
+
+# The InvalidCircuit refusal of set_input for neuron `k` and current `c` among `n` neurons, its reason built on the
+# stack: MSK_ERR_INVALID_CIRCUIT.
+#must_use
+fn _msk_spiking_network_input_fail(k, c: f64, n): i64 {
+    var hd[24];
+    var b[160];
+    var sb = _msk_sb_on(&hd, &b, 160);
+    _msk_spiking_network_input_reason(default_alloc(), sb, k, c, n);
+    return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
+}
+
+# Sets a sustained external input current for `neuron`, added to its synaptic input on every tick until changed: in
+# the Izhikevich `I` term's units (regular-spiking cells fire tonically from I ≈ 4, ~21 Hz at I = 10), or a LIF
+# current scaled by r_m (the default LIF neuron fires above I = 1.0). Ok(0); Err(MSK_ERR_INVALID_CIRCUIT) when
+# `neuron` is out of bounds or `current` is NaN or ±inf (checked in that order; the reason goes to the failure's DEBUG
+# event); or Err(MSK_ERR_OUT_OF_MEMORY). The network is unchanged on an error. Mirrors `SpikingNetwork::set_input`.
+#must_use
+fn msk_spiking_network_set_input(p: *MskSpikingNetwork, neuron, current: f64): Result {
+    var n = p.n_neurons;
+    if (neuron < 0 || neuron >= n || _msk_is_finite(current) == 0) {
+        return Err(_msk_spiking_network_input_fail(neuron, current, n));
+    }
+    if (p.n_external < n) {
+        var w = p;
+        if (_msk_buf_reserve(p.owner, w + _MSK_NET_EXTERNAL, n, 8) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+        _msk_zero(p.external + 8 * p.n_external, 8 * (n - p.n_external));
+        p.n_external = n;
+    }
+    store64(p.external + 8 * neuron, current);
+    return Ok(0);
+}
+
+# Appends set_inputs' refusal reason for `count` currents among `n` neurons, on allocator `a`: "{count} input
+# currents for {n} neurons". 0, or -1.
+fn _msk_spiking_network_inputs_reason(a, sb, count, n): i64 {
+    if (_msk_jw_u64(a, sb, count) != 0 || _msk_jw_reserve(a, sb, 20) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, " input currents for ");
+    if (_msk_jw_u64(a, sb, n) != 0 || _msk_jw_reserve(a, sb, 8) != 0) { return 0 - 1; }
+    str_builder_add_cstr(sb, " neurons");
+    return 0;
+}
+
+# Sets every neuron's external input current at once, currents[i] for neuron i, from the `count` f64 words at
+# `currents`: Ok(0); Err(MSK_ERR_INVALID_CIRCUIT) when `count` differs from the neuron count or a current is NaN or
+# ±inf (the first one is named); or Err(MSK_ERR_OUT_OF_MEMORY). Nothing changes on an error. Mirrors
+# `SpikingNetwork::set_inputs`.
+#must_use
+fn msk_spiking_network_set_inputs(p: *MskSpikingNetwork, currents, count): Result {
+    var n = p.n_neurons;
+    if (count != n) {
+        var hd[24];
+        var b[160];
+        var sb = _msk_sb_on(&hd, &b, 160);
+        _msk_spiking_network_inputs_reason(default_alloc(), sb, count, n);
+        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8)));
+    }
+    var k = 0;
+    while (k < count) {
+        var c: f64 = load64(currents + 8 * k);
+        if (_msk_is_finite(c) == 0) { return Err(_msk_spiking_network_input_fail(k, c, n)); }
+        k = k + 1;
+    }
+    var w = p;
+    if (_msk_buf_reserve(p.owner, w + _MSK_NET_EXTERNAL, count, 8) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    if (count > 0) { _msk_copy(p.external, currents, 8 * count); }
+    p.n_external = count;
+    return Ok(0);
+}
+
+# The external input current set for `neuron`: 0.0 when none is, or out of bounds. Mirrors `SpikingNetwork::input`.
+#must_use
+#pure
+fn msk_spiking_network_input(p: *MskSpikingNetwork, neuron): f64 {
+    if (neuron < 0 || neuron >= p.n_external) { return 0.0; }
+    var c: f64 = load64(p.external + 8 * neuron);
+    return c;
+}
+
+# Removes every external input current. Mirrors `SpikingNetwork::clear_inputs`.
+fn msk_spiking_network_clear_inputs(p: *MskSpikingNetwork) {
+    p.n_external = 0;
+    return 0;
+}
+
+# The number of spikes travelling along synapses. Mirrors `SpikingNetwork::spikes_in_flight`.
+#must_use
+#pure
+fn msk_spiking_network_spikes_in_flight(p: *MskSpikingNetwork): i64 {
+    return p.n_in_flight;
+}
+
+# The indices of the neurons that spiked on the last tick, in index order: a pointer to `*n_out` i64 words, valid
+# until the next mutating call. Mirrors `SpikingNetwork::last_spikes` (Rust's `&[usize]`; ADR 002 row 4).
+#must_use
+fn msk_spiking_network_last_spikes(p: *MskSpikingNetwork, n_out): i64 {
+    store64(n_out, p.n_last_spiked);
+    return p.last_spiked;
+}
+
+# Sets the buffer at `slot` (elements of `esize` bytes, already reserved for `n`) to length `n`, zeroing any new
+# elements: Rust's `resize(n, None / 0.0)` on a buffer whose zero bytes are the fill.
+fn _msk_spiking_resize(slot, n, esize) {
+    var len = load64(slot + 8);
+    if (len < n) { _msk_zero(load64(slot) + esize * len, esize * (n - len)); }
+    store64(slot + 8, n);
+    return 0;
+}
+
+# STDP on every synapse whose pre- or postsynaptic neuron spiked at `now` and not both: nearest-neighbour pairing on
+# the presynaptic spike's arrival (emission + max(delay, 0)). A postsynaptic spike Δt ∈ [0, 3τ+) after the last
+# arrival potentiates by a+ · e^(−Δt/τ+); a presynaptic spike whose arrival follows the last postsynaptic spike by
+# Δt ∈ [0, 3τ−) depresses by a− · e^(−Δt/τ−). A changed weight stays on its side of zero: [0, 2] from a weight ≥ 0,
+# [−2, 0] below (NaN stays NaN). A synapse whose index is out of range is skipped. Mirrors the private `apply_stdp`.
+fn _msk_spiking_network_stdp(p: *MskSpikingNetwork, now: f64) {
+    var a_plus: f64 = p.stdp.a_plus;
+    var a_minus: f64 = p.stdp.a_minus;
+    var tau_plus: f64 = p.stdp.tau_plus;
+    var tau_minus: f64 = p.stdp.tau_minus;
+    var nst = p.n_spike_times;
+    var times = p.spike_times;
+    var fb = p.spiked;
+    var syns = p.synapses;
+    var ns = p.n_synapses;
+    # A spike time equals `now` exactly for the neurons that spiked on this tick (their flags), unless `now` is NaN
+    # (no time equals it) or the clock stood still (a dt of 0, or time_ms set back) so that an older spike time equals
+    # it too: then every time is compared, as Rust does.
+    var fast = 0;
+    if (now == now && p.n_spiked == nst) {
+        fast = 1;
+        var q = 0;
+        while (q < nst) {
+            var tq = times + 16 * q;
+            if (load64(tq) == 1 && load64(fb + 8 * q) == 0) {
+                var tv: f64 = load64(tq + 8);
+                if (tv == now) { fast = 0; }
+            }
+            q = q + 1;
+        }
+    }
+    var j = 0;
+    while (j < ns) {
+        var s = syns + 32 * j;
+        var from = load64(s);
+        var to = load64(s + 8);
+        if (from >= 0 && from < nst && to >= 0 && to < nst) {
+            var pre = times + 16 * from;
+            var post = times + 16 * to;
+            var pre_now = 0;
+            var post_now = 0;
+            if (fast == 1) {
+                pre_now = load64(fb + 8 * from);
+                post_now = load64(fb + 8 * to);
+            } else {
+                var tp0: f64 = load64(pre + 8);
+                var tq0: f64 = load64(post + 8);
+                if (load64(pre) == 1 && tp0 == now) { pre_now = 1; }
+                if (load64(post) == 1 && tq0 == now) { post_now = 1; }
+            }
+            # Rust's two arms each need exactly one side at `now`: otherwise dw is 0 and the weight is untouched.
+            if (pre_now != post_now) {
+                var pre_set = load64(pre);
+                var post_set = load64(post);
+                var t_pre: f64 = load64(pre + 8);
+                var t_post: f64 = load64(post + 8);
+                var dms: f64 = load64(s + 24);
+                var delay: f64 = _msk_max(dms, 0.0);
+                var dw: f64 = 0.0;
+                if (pre_set == 1 && post_now == 1) {
+                    var arr: f64 = t_pre + delay;
+                    var dt1: f64 = now - arr;
+                    var lim1: f64 = tau_plus * 3.0;
+                    if (dt1 >= 0.0 && dt1 < lim1) {
+                        var n1: f64 = -dt1;
+                        var q1: f64 = n1 / tau_plus;
+                        var e1: f64 = _msk_km_cr_exp(q1);
+                        var d1: f64 = a_plus * e1;
+                        dw = d1;
+                    }
+                } elif (post_set == 1 && pre_now == 1) {
+                    var arr2: f64 = now + delay;
+                    var dt2: f64 = arr2 - t_post;
+                    var lim2: f64 = tau_minus * 3.0;
+                    if (dt2 >= 0.0 && dt2 < lim2) {
+                        var n2: f64 = -dt2;
+                        var q2: f64 = n2 / tau_minus;
+                        var e2: f64 = _msk_km_cr_exp(q2);
+                        var am: f64 = -a_minus;
+                        var d2: f64 = am * e2;
+                        dw = d2;
+                    }
+                }
+                if (dw != 0.0) {
+                    var w0: f64 = load64(s + 16);
+                    var wsum: f64 = w0 + dw;
+                    if (w0 >= 0.0) {
+                        var c1: f64 = _msk_clamp(wsum, 0.0, 2.0);
+                        store64(s + 16, c1);
+                    } else {
+                        var c2: f64 = _msk_clamp(wsum, -2.0, 0.0);
+                        store64(s + 16, c2);
+                    }
+                }
+            }
+        }
+        j = j + 1;
+    }
+    return 0;
+}
+
+# The tick's TRACE event, built in its own frame.
+fn _msk_spiking_network_ev_tick(p: *MskSpikingNetwork) {
+    var hd[24];
+    var b[_MSK_EV_CAP];
+    var e = _msk_ev(&hd, &b, _MSK_EV_CAP, "mastishk::spiking", "spiking network tick");
+    _msk_ev_f(e, "time_ms", p.time_ms);
+    _msk_ev_i(e, "spikes", p.n_last_spiked);
+    _msk_ev_i(e, "in_flight", p.n_in_flight);
+    _msk_trace(e);
+    return 0;
+}
+
+# Ticks the network by dt_ms milliseconds, transcribed in the source's order:
+# - the per-neuron buffers are brought into step with the neuron count (spike times and currents for neurons pushed
+#   directly), and each neuron's input starts from its external current;
+# - every spike due by now + 1e-9 (the tolerance absorbs rounding between emission + delay and the accumulated clock)
+#   is popped in heap order and adds its synapse's weight to its target's input (a synapse or target out of range adds
+#   nothing);
+# - every neuron ticks; a spike records the time and the index;
+# - each new spike is queued on every outgoing synapse, due at now + max(delay, 0), so a delay shorter than dt_ms
+#   (zero included) arrives on the next tick; STDP follows when a rule is set;
+# - the clock advances by dt_ms.
+# Ok(0); Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the network unchanged; or
+# Err(MSK_ERR_OUT_OF_MEMORY), unchanged, when a buffer had to grow (neurons pushed directly, or the heap past its
+# capacity) and that was refused. Mirrors `SpikingNetwork::tick`, and its TRACE event.
+#must_use
+fn msk_spiking_network_tick(p: *MskSpikingNetwork, dt_ms: f64): Result {
+    var tv, vv = _msk_validate_dt(dt_ms);
+    if (is_err_result(tv) == 1) { return Err(vv); }
+    var w = p;
+    var n = p.n_neurons;
+    if (_msk_spiking_network_reserve(p, n) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    var heap = w + _MSK_NET_IN_FLIGHT;
+    var hneed = p.n_in_flight + p.n_synapses;
+    if (_msk_buf_reserve(p.owner, heap, hneed, 16) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    var now: f64 = p.time_ms;
+    _msk_spiking_resize(w + _MSK_NET_SPIKE_TIMES, n, 16);
+    _msk_spiking_resize(w + _MSK_NET_EXTERNAL, n, 8);
+    if (n > 0) { _msk_copy(p.inputs, p.external, 8 * n); }
+    p.n_inputs = n;
+    if (n > 0) { _msk_zero(p.spiked, 8 * n); }
+    p.n_spiked = n;
+    var tol: f64 = 0.000000001;
+    var due: f64 = now + tol;
+    var ev[16];
+    while (p.n_in_flight > 0) {
+        var arrival: f64 = load64(p.in_flight);
+        if (arrival > due) { break; }
+        _msk_sh_pop(heap, &ev);
+        var idx = load64(&ev + 8);
+        if (idx >= 0 && idx < p.n_synapses) {
+            var s = p.synapses + 32 * idx;
+            var to = load64(s + 8);
+            if (to >= 0 && to < n) {
+                var cur: f64 = load64(p.inputs + 8 * to);
+                var sw: f64 = load64(s + 16);
+                var sum: f64 = cur + sw;
+                store64(p.inputs + 8 * to, sum);
+            }
+        }
+    }
+    var nb = p.neurons;
+    var ib = p.inputs;
+    var tb = p.spike_times;
+    var fb = p.spiked;
+    var lb = p.last_spiked;
+    var nl = 0;
+    var sw[8];
+    var k = 0;
+    while (k < n) {
+        var inp: f64 = load64(ib + 8 * k);
+        var nw = nb + 120 * k;
+        var kind = load64(nw);
+        var fired = 0;
+        if (kind == MSK_SPIKING_NEURON_IZHIKEVICH) {
+            fired = _msk_izhikevich_neuron_advance(nw + 8, inp, dt_ms, &sw);
+        } elif (kind == MSK_SPIKING_NEURON_LIF) {
+            fired = msk_lif_neuron_tick(nw + 56, inp, dt_ms);
+        }
+        if (fired == 1) {
+            var st = tb + 16 * k;
+            store64(st, 1);
+            store64(st + 8, now);
+            store64(fb + 8 * k, 1);
+            store64(lb + 8 * nl, k);
+            nl = nl + 1;
+        }
+        k = k + 1;
+    }
+    p.n_last_spiked = nl;
+    if (nl > 0) {
+        var syns = p.synapses;
+        var ns = p.n_synapses;
+        var j = 0;
+        while (j < ns) {
+            var sy = syns + 32 * j;
+            var from = load64(sy);
+            if (from >= 0 && from < n && load64(fb + 8 * from) == 1) {
+                var dly: f64 = load64(sy + 24);
+                var delay: f64 = _msk_max(dly, 0.0);
+                var at: f64 = now + delay;
+                var pushed = _msk_sh_push(p.owner, heap, at, j);
+            }
+            j = j + 1;
+        }
+        if (p.has_stdp == 1) { _msk_spiking_network_stdp(p, now); }
+    }
+    var t1: f64 = now + dt_ms;
+    p.time_ms = t1;
+    if (_msk_trace_on() == 1) { _msk_spiking_network_ev_tick(p); }
+    return Ok(0);
+}
+
 # ── serde (D6, ADR 004) ──
 
 # Appends IzhikevichNeuron `p` as serde_json writes it, on allocator `a`: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY).

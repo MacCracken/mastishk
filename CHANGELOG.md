@@ -89,6 +89,45 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The fuzz harness** (`tests/mastishk.fcyr`) — 50,000 inputs through `MASTISHK_LOG`'s readers and the text writers.
 - **Benchmarks** (`tests/mastishk.bcyr`) — the dt check, an event site filtered out and emitted, the env reader and
   the text writers, against an empty call.
+- **spiking, the network** (M5b part 1) — `src/spike_heap.cyr` and the network in `src/spiking.cyr`:
+  - **The spike heap** (D9): std's `BinaryHeap` push and pop (`sift_up`, `sift_down_to_bottom`) transcribed on
+    SpikeEvent's order, the earliest arrival (`total_cmp`) then the lower synapse, on an owned buffer that grows by
+    doubling. Its backing array is 1.x's, so part 2's in-flight JSON will be too (UPSTREAM ledger L5, until the
+    stdlib heap proposal ships).
+  - **`MskSpikingNetwork`**: `new` / `default`, `add_neuron`, `add_synapse` with InvalidCircuit and its reason,
+    `set_input` / `set_inputs` / `input` / `clear_inputs` (refusals named as Rust names them), `spikes_in_flight`,
+    `last_spikes` as a (pointer, count) view, `clone`, `drop`, and `tick`.
+  - **The tick, transcribed:** the per-neuron buffers brought into step, every spike due by `now + 1e-9` delivered
+    in heap order, each neuron's step, new spikes queued at `now + max(delay, 0)`, then STDP on arrival time. It
+    emits Rust's TRACE event.
+  - **The clock is one public f64 `time_ms`** (D13; ADR 002 row 5).
+  - **Rust's public fields** have Cyrius forms: `push_neuron` and `push_synapse` for the public vectors, `neuron` and
+    `synapse` accessors, and `set_stdp` for the `Option` (ADR 002 row 19).
+  - **No allocation in a steady tick (D8):** the tick reserves first, so a refused growth is Err(OutOfMemory) with
+    the network unchanged.
+  - **The STDP pass** skips a synapse unless exactly one of its neurons spiked at `now`. It reads that from the
+    tick's spiked flags, comparing every spike time only when the clock stood still or is NaN, which is exact.
+    Measured old against new in one quiet process: the pass over 300 synapses 6.14 → 2.96 µs, and the driven
+    network's tick 10.6–11.5 → 8.5–9.0 µs, every row unchanged.
+- **The network rows** — 55 more spiking rows, all ok (spiking now 5,124: C 3,176, B 1,736, A 138, T 74): the
+  refusals' reason texts (class A), and 36 networks built and run from op streams (class T, the full state bit for
+  bit, the heap's array in index order and a digest of every tick's spike indices).
+  - **What they cover:** every Rust test's network; both Rust bench networks for 10⁴ ticks (idle, and driven at
+    ~1.1 spikes a tick); delivery at the 1e-9 tolerance; negative, NaN, −0 and +inf delays; heap ties; NaN and +inf
+    clocks; `dt` 0; STDP's window edges; a clock that stands still under STDP; directly pushed neurons and synapses.
+  - **Model check:** the model checks the network tests' and the integration run's assertions at f64 (17 of 17).
+- **`tests/spiking.tcyr`** (114 assertions, 66 new) — the network's 16 Rust tests that need no serde, and
+  tests/integration.rs's standalone network and STDP / BCM round trips. Added beyond them: clones and drops, 8,000
+  steady ticks on a refusing allocator, refused growth, and the events' text.
+- **Fuzz:** `set_inputs` and `set_input`, the input's words as currents: 3,504 accepted of 50,000 inputs, the
+  refusals leaving the currents unchanged.
+- **Tooling:** the parity harness replays the network rows' op streams through the public API, and gen.py models the
+  heap (P3's transcription) and the network, checking SpikingNetwork's fields, serde attributes and the tick's
+  literals against the Rust text before it writes a row.
+- **Benchmarks** — Rust's two network twins, medians of three (the `hpa_tick` control at 332–342 ns):
+  `spiking_network_100n_300syn_tick_0_5ms` 5,402 ns against Rust's 350.39 ns (15.4×), and
+  `spiking_network_100n_active_tick_0_5ms` 8,993 ns against 850.04 ns (10.6×). The quiet network's tick is mostly its
+  100 neuron steps (60 Izhikevich at ~37 ns, 40 LIF at ~61 ns: ~4.7 µs).
 - **spiking, the neurons and rules** (M5a) — `src/spiking.cyr`, the first part of the port of `spiking.rs`:
   - `MskIzhikevichNeuron`, with the four presets (`regular_spiking`, `fast_spiking`, `chattering`,
     `intrinsically_bursting`) and `tick`. The tick's forward-Euler sub-steps of at most 0.5 ms are transcribed: the
@@ -110,7 +149,7 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
     taken; BCM's `weight_change`;
   - **A 119:** the presets, Defaults, documents and Debug text;
   - **T 38, firing runs:** each preset at five inputs, LIF at six, and every Rust test's run.
-- **`tests/spiking.tcyr`** (96 assertions) — the neurons' and rules' 13 Rust tests, plus the tagged neuron, bit-exact
+- **`tests/spiking.tcyr`** (48 assertions) — the neurons' and rules' 13 Rust tests, plus the tagged neuron, bit-exact
   round trips and refused allocations.
 - **Benchmarks** (no Rust twins: Rust benches spiking only as the M5b network), medians of three quiet runs: an
   Izhikevich tick at 0.5 ms 36 ns, at 16 ms (32 sub-steps) 732 ns, and a LIF tick at 0.5 ms 59 ns. The same quiet

@@ -79,6 +79,7 @@ include "src/eeg.cyr"
 include "src/circuit_data.cyr"
 include "src/circuit.cyr"
 include "src/spiking_data.cyr"
+include "src/spike_heap.cyr"
 include "src/spiking.cyr"
 include "tests/parity_core.cyr"
 include "tests/parity_const.cyr"
@@ -3493,7 +3494,298 @@ fn _par_spiking(fp, fl): i64 {
         _par_got_i(last);
         return 1;
     }
+    var rn = _par_spiking_net(fp, fl);
+    if (rn != 0) { return rn; }
     return _par_spiking_text(fp, fl);
+}
+
+# The network's full state, as gen.py's net_toks writes it: neurons (kind, then its 6 or 8 words), synapses, spike
+# times (n: or the time), last spikes, inputs, external currents, the heap's array in index order, the clock, STDP.
+fn _par_net_got(p: *MskSpikingNetwork) {
+    _par_got_seq(p.n_neurons);
+    var k = 0;
+    while (k < p.n_neurons) {
+        var nw = p.neurons + 120 * k;
+        var kind = load64(nw);
+        _par_got_i(kind);
+        if (kind == MSK_SPIKING_NEURON_IZHIKEVICH) {
+            _par_got_words(nw + 8, 6);
+        } else {
+            _par_got_words(nw + 56, 8);
+        }
+        k = k + 1;
+    }
+    _par_got_seq(p.n_synapses);
+    k = 0;
+    while (k < p.n_synapses) {
+        var s = p.synapses + 32 * k;
+        _par_got_i(load64(s));
+        _par_got_i(load64(s + 8));
+        _par_got_f(load64(s + 16));
+        _par_got_f(load64(s + 24));
+        k = k + 1;
+    }
+    _par_got_seq(p.n_spike_times);
+    k = 0;
+    while (k < p.n_spike_times) {
+        var st = p.spike_times + 16 * k;
+        if (load64(st) == 1) {
+            _par_got_f(load64(st + 8));
+        } else {
+            _par_got_none();
+        }
+        k = k + 1;
+    }
+    _par_got_seq(p.n_last_spiked);
+    k = 0;
+    while (k < p.n_last_spiked) {
+        _par_got_i(load64(p.last_spiked + 8 * k));
+        k = k + 1;
+    }
+    _par_got_seq(p.n_inputs);
+    _par_got_words(p.inputs, p.n_inputs);
+    _par_got_seq(p.n_external);
+    _par_got_words(p.external, p.n_external);
+    _par_got_seq(p.n_in_flight);
+    k = 0;
+    while (k < p.n_in_flight) {
+        var ev = p.in_flight + 16 * k;
+        _par_got_f(load64(ev));
+        _par_got_i(load64(ev + 8));
+        k = k + 1;
+    }
+    _par_got_f(p.time_ms);
+    if (p.has_stdp == 1) {
+        var w = p;
+        _par_got_words(w + _MSK_NET_STDP, 4);
+    } else {
+        _par_got_none();
+    }
+    return 0;
+}
+
+# A tagged neuron of `kind` (0 Izhikevich, 1 LIF) from the row's inputs at k into the 120 bytes at `sn`, the unused
+# payload zeroed. The next input index.
+fn _par_net_neuron(k, kind, sn): i64 {
+    var nb[64];
+    if (kind == 0) {
+        _par_load_words(&nb, k, 6);
+        msk_spiking_neuron_izhikevich(sn, &nb);
+        return k + 6;
+    }
+    _par_load_words(&nb, k, 8);
+    msk_spiking_neuron_lif(sn, &nb);
+    return k + 8;
+}
+
+# One FNV-1a step on a word (the spike-index digest gen.py's net_mix writes).
+#must_use
+fn _par_net_mix(h, x): i64 {
+    return (h ^ x) * 0x100000001B3;
+}
+
+# n ticks of dt (`drive` 1: then v += dv on neuron dk when it is an Izhikevich neuron): the spike count and the
+# digest, or the refusal. 1, or 2 after a refusal (the row ends there).
+fn _par_net_ticks(p: *MskSpikingNetwork, dt: f64, steps, drive, dk, dv: f64): i64 {
+    var count = 0;
+    var h = 0xCBF29CE484222325;
+    var j = 0;
+    while (j < steps) {
+        var t, v = msk_spiking_network_tick(p, dt);
+        if (is_err_result(t) == 1) {
+            _par_got_err(v);
+            return 2;
+        }
+        count = count + p.n_last_spiked;
+        h = _par_net_mix(h, p.n_last_spiked);
+        var q = 0;
+        while (q < p.n_last_spiked) {
+            h = _par_net_mix(h, load64(p.last_spiked + 8 * q));
+            q = q + 1;
+        }
+        if (drive == 1) {
+            var nw = msk_spiking_network_neuron(p, dk);
+            if (nw != 0 && load64(nw) == MSK_SPIKING_NEURON_IZHIKEVICH) {
+                var v0: f64 = load64(nw + 8);
+                var v1: f64 = v0 + dv;
+                store64(nw + 8, v1);
+            }
+        }
+        j = j + 1;
+    }
+    _par_got_i(count);
+    _par_got_i(h);
+    return 1;
+}
+
+# A network built and run from the row's op stream (gen.py's net_run): each op's result, then the full state. 1, or
+# -1 for a malformed row.
+fn _par_net_run(n): i64 {
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var p = &net;
+    var sn[120];
+    var cs[1024];
+    var k = 0;
+    var r = 1;
+    while (k < n && r == 1) {
+        var op = _par_in(k);
+        k = k + 1;
+        if (op == 1 || op == 2 || op == 3 || op == 4) {
+            var kind = 0;
+            if (op == 2 || op == 4) { kind = 1; }
+            k = _par_net_neuron(k, kind, &sn);
+            if (op <= 2) {
+                var t1, v1 = msk_spiking_network_add_neuron(p, &sn);
+                if (is_err_result(t1) == 1) { r = 0 - 1; }
+                _par_got_i(v1);
+            } else {
+                var t2, v2 = msk_spiking_network_push_neuron(p, &sn);
+                if (is_err_result(t2) == 1) { r = 0 - 1; }
+            }
+        } elif (op == 5 || op == 6) {
+            var w5: f64 = _par_in(k + 2);
+            var d5: f64 = _par_in(k + 3);
+            if (op == 5) {
+                var t3, v3 = msk_spiking_network_add_synapse(p, _par_in(k), _par_in(k + 1), w5, d5);
+                if (is_err_result(t3) == 1) {
+                    _par_got_err(v3);
+                } else {
+                    _par_got_i(0);
+                }
+            } else {
+                var syn: MskSpikingSynapse;
+                syn.from = _par_in(k);
+                syn.to = _par_in(k + 1);
+                syn.weight = w5;
+                syn.delay_ms = d5;
+                var t4, v4 = msk_spiking_network_push_synapse(p, &syn);
+                if (is_err_result(t4) == 1) { r = 0 - 1; }
+            }
+            k = k + 4;
+        } elif (op == 7 || op == 17) {
+            var nk = _par_in(k);
+            var kind7 = 0;
+            if (op == 17) { kind7 = 1; }
+            k = _par_net_neuron(k + 1, kind7, &sn);
+            var dst = msk_spiking_network_neuron(p, nk);
+            if (dst == 0) {
+                r = 0 - 1;
+            } else {
+                _msk_copy(dst, &sn, 120);
+            }
+        } elif (op == 8) {
+            var c8: f64 = _par_in(k + 1);
+            var t8, v8 = msk_spiking_network_set_input(p, _par_in(k), c8);
+            if (is_err_result(t8) == 1) {
+                _par_got_err(v8);
+            } else {
+                _par_got_i(0);
+            }
+            k = k + 2;
+        } elif (op == 9) {
+            var nc = _par_in(k);
+            if (nc > 128) {
+                r = 0 - 1;
+            } else {
+                _par_in_f64s(k, &cs);
+                var t9, v9 = msk_spiking_network_set_inputs(p, &cs, nc);
+                if (is_err_result(t9) == 1) {
+                    _par_got_err(v9);
+                } else {
+                    _par_got_i(0);
+                }
+            }
+            k = k + 1 + nc;
+        } elif (op == 10) {
+            msk_spiking_network_clear_inputs(p);
+        } elif (op == 11) {
+            if (_par_in(k) == 1) {
+                var rule: MskStdpRule;
+                _par_load_words(&rule, k + 1, 4);
+                msk_spiking_network_set_stdp(p, &rule);
+            } else {
+                msk_spiking_network_set_stdp(p, 0);
+            }
+            k = k + 5;
+        } elif (op == 12) {
+            var t12: f64 = _par_in(k);
+            net.time_ms = t12;
+            k = k + 1;
+        } elif (op == 13) {
+            var dt13: f64 = _par_in(k);
+            var z: f64 = 0.0;
+            r = _par_net_ticks(p, dt13, _par_in(k + 1), 0, 0, z);
+            k = k + 2;
+        } elif (op == 18) {
+            var dv: f64 = _par_in(k + 1);
+            var dt18: f64 = _par_in(k + 2);
+            r = _par_net_ticks(p, dt18, _par_in(k + 3), 1, _par_in(k), dv);
+            k = k + 4;
+        } elif (op == 14) {
+            var c14: f64 = msk_spiking_network_input(p, _par_in(k));
+            _par_got_f(c14);
+            k = k + 1;
+        } elif (op == 15) {
+            _par_got_i(msk_spiking_network_spikes_in_flight(p));
+        } elif (op == 16) {
+            var ln[8];
+            var lp = msk_spiking_network_last_spikes(p, &ln);
+            _par_got_seq(load64(&ln));
+            var q = 0;
+            while (q < load64(&ln)) {
+                _par_got_i(load64(lp + 8 * q));
+                q = q + 1;
+            }
+        } else {
+            r = 0 - 1;
+        }
+    }
+    if (r == 1) { _par_net_got(p); }
+    msk_spiking_network_drop(p);
+    if (r == 2) { return 1; }
+    return r;
+}
+
+# The network rows: the refusals' reason texts, and the networks built and run. 0 for another row.
+fn _par_spiking_net(fp, fl): i64 {
+    var n = _par_in_n;
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::run") == 1) { return _par_net_run(n); }
+    var hd[24];
+    var b[256];
+    var sb = _msk_sb_on(&hd, &b, 256);
+    var a = default_alloc();
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::add_synapse_reason") == 1 && n == 3) {
+        _msk_spiking_network_synapse_reason(a, sb, _par_in(0), _par_in(1), _par_in(2));
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::set_input_reason") == 1 && n == 3) {
+        var c: f64 = _par_in(1);
+        _msk_spiking_network_input_reason(a, sb, _par_in(0), c, _par_in(2));
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    if (_par_eq(fp, fl, "spiking::SpikingNetwork::set_inputs_reason") == 1) {
+        var count = _par_in(0);
+        var nn = _par_in(1 + count);
+        if (count == nn) {
+            var j = 0;
+            while (j < count) {
+                var cj: f64 = _par_in(1 + j);
+                if (_msk_is_finite(cj) == 0) {
+                    _msk_spiking_network_input_reason(a, sb, j, cj, nn);
+                    j = count;
+                }
+                j = j + 1;
+            }
+        } else {
+            _msk_spiking_network_inputs_reason(a, sb, count, nn);
+        }
+        _par_got_text(load64(sb), load64(sb + 8));
+        return 1;
+    }
+    return 0;
 }
 
 # 1 when the row's function is `<pre>to_json` or `<pre>debug`.

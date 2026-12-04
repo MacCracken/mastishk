@@ -1,0 +1,118 @@
+# spike_heap.cyr — the spiking network's queue of spikes in flight: Rust std's `BinaryHeap<SpikeEvent>`, transcribed
+# (D9).
+#
+# The stdlib has no heap. serde writes a BinaryHeap as its backing array and reads one by pushing each element, so the
+# in-flight spikes' JSON depends on the heap's internal layout; transcribing std's algorithm keeps that array, the pop
+# order and the order the inputs are summed in exactly 1.3.0's. `push` appends and runs `sift_up`; `pop` moves the
+# last element into the root's place, runs `sift_down_to_bottom` from the root, then `sift_up`. The order is 1.3.0's
+# `Ord for SpikeEvent`, reversed so the max-heap pops the earliest: the earlier `arrival_ms` (`f64::total_cmp`) first,
+# then the lower synapse index. It is total, so the pops are canonical. Probe P3 (scripts/probes/p3_spike_heap.cyr)
+# checks the same algorithm against its Python transcription on 10⁶-operation traces, NaN and ±0 arrivals among them;
+# gen.py's model transcribes it too.
+#
+# UPSTREAM(L5): cyrius:docs/development/proposals/2026-12-02-stdlib-binary-heap.md
+#   a lib/heap.cyr with Rust's algorithm; replace these functions with it once it ships; parity: every
+#   spiking::SpikingNetwork row unchanged (the backing array, so the in-flight JSON, is the same)
+#
+# The heap is a src/owned.cyr buffer (pointer, length, capacity words) of 16-byte events: the arrival's f64 bits, then
+# the synapse index. It grows by doubling through the owner (D8), never during a tick that reserved first.
+
+# A spike travelling along a synapse, due at `arrival_ms` (Rust's private SpikeEvent).
+struct _MskSpikeEvent {
+    arrival_ms: f64;
+    synapse: i64;
+}
+
+#assert sizeof(_MskSpikeEvent) == 16, "_MskSpikeEvent: the arrival and the synapse";
+
+# f64::total_cmp's order as a signed integer key on the bits of an f64: the magnitude bits of a negative value are
+# flipped, so the integers order as -NaN < -inf < … < -0 < +0 < … < +inf < +NaN.
+#must_use
+#pure
+fn _msk_sh_key(b): i64 {
+    return b ^ ((0 - (b >> 63)) >> 1);
+}
+
+# 1 when the event at `a` pops no later than the event at `b` (an earlier arrival, or the same one and a synapse index
+# no higher), else 0: std's `hole.get(b) <= hole.get(a)` in the reversed order.
+#must_use
+fn _msk_sh_first_or_tie(a, b): i64 {
+    var ka = _msk_sh_key(load64(a));
+    var kb = _msk_sh_key(load64(b));
+    if (ka < kb) { return 1; }
+    if (ka > kb) { return 0; }
+    if (load64(a + 8) <= load64(b + 8)) { return 1; }
+    return 0;
+}
+
+# std's `sift_up(0, pos)` on the backing array at `d`: the event (x0 bits, x1 synapse) in the hole at `pos` rises past
+# each parent it pops strictly before, and is written where it stops. Returns that position.
+fn _msk_sh_sift_up(d, pos, x0, x1): i64 {
+    var kx = _msk_sh_key(x0);
+    var p = pos;
+    while (p > 0) {
+        var parent = (p - 1) / 2;
+        var q = d + 16 * parent;
+        var kq = _msk_sh_key(load64(q));
+        if (kx > kq) { break; }
+        if (kx == kq && x1 >= load64(q + 8)) { break; }
+        var h = d + 16 * p;
+        store64(h, load64(q));
+        store64(h + 8, load64(q + 8));
+        p = parent;
+    }
+    var w = d + 16 * p;
+    store64(w, x0);
+    store64(w + 8, x1);
+    return p;
+}
+
+# Pushes the spike (arrival, synapse) onto the heap at `slot` (its buffer's three words) on allocator `owner`: std's
+# `push`, the event appended and sifted up. 0, or -1 with the heap unchanged when growing it is refused.
+#must_use
+fn _msk_sh_push(owner, slot, arrival: f64, synapse): i64 {
+    var len = load64(slot + 8);
+    if (_msk_buf_reserve(owner, slot, len + 1, 16) != 0) { return 0 - 1; }
+    store64(slot + 8, len + 1);
+    _msk_sh_sift_up(load64(slot), len, arrival, synapse);
+    return 0;
+}
+
+# Pops the first spike of the non-empty heap at `slot` into the 16 bytes at `out`: std's `pop`, the last event moved
+# into the root's place, its hole run down to a leaf along the children that pop first (the right one on a tie;
+# `sift_down_to_bottom`), and the event sifted up from there.
+fn _msk_sh_pop(slot, out) {
+    var d = load64(slot);
+    var end = load64(slot + 8) - 1;
+    store64(slot + 8, end);
+    var last = d + 16 * end;
+    if (end == 0) {
+        store64(out, load64(last));
+        store64(out + 8, load64(last + 8));
+        return 0;
+    }
+    store64(out, load64(d));
+    store64(out + 8, load64(d + 8));
+    var x0 = load64(last);
+    var x1 = load64(last + 8);
+    var pos = 0;
+    var child = 1;
+    while (child < end - 1) {
+        if (_msk_sh_first_or_tie(d + 16 * (child + 1), d + 16 * child) == 1) { child = child + 1; }
+        var c = d + 16 * child;
+        var h = d + 16 * pos;
+        store64(h, load64(c));
+        store64(h + 8, load64(c + 8));
+        pos = child;
+        child = 2 * pos + 1;
+    }
+    if (child == end - 1) {
+        var c2 = d + 16 * child;
+        var h2 = d + 16 * pos;
+        store64(h2, load64(c2));
+        store64(h2 + 8, load64(c2 + 8));
+        pos = child;
+    }
+    _msk_sh_sift_up(d, pos, x0, x1);
+    return 0;
+}

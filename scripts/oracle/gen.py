@@ -6286,6 +6286,367 @@ def spk_fire_run(kind, start, inp, dt, n):
     return s, count, first, last
 
 
+# ── the network (M5b): SpikingNetwork, its spike heap (D9) and its f64 clock (D13) ──
+
+NET_FIELDS = ["neurons", "synapses", "spike_times", "last_spiked", "inputs", "external", "in_flight", "spiked",
+              "clock_ms", "time_ms", "stdp"]
+NET_TYPES = ["Vec<SpikingNeuron>", "Vec<SpikingSynapse>", "Vec<Option<f64>>", "Vec<usize>", "Vec<f32>", "Vec<f32>",
+             "BinaryHeap<SpikeEvent>", "Vec<bool>", "f64", "f32", "Option<StdpRule>"]
+NET_ATTRS = ["", "", "", "", "", "default,", "default,", "skip,", "default,", "", ""]
+NET_EPS = 1e-9  # the delivery tolerance: `event.arrival_ms > now + 1e-9` ends delivery
+
+
+@functools.lru_cache(maxsize=None)
+def net_check():
+    """SpikingNetwork's fields, types and serde attributes and SpikeEvent's fields as the model and src/spiking.cyr
+    are written (D9, D13), SpikeEvent's Ord, and the tick's and STDP's literals the model transcribes."""
+    src = spk_src()
+    body = rs.block(src, r"pub struct SpikingNetwork\b[^{;]*\{")
+    got = re.findall(r"^\s*(?:pub )?\w+: ([\w<>]+),", body, re.M)
+    cont, attrs = struct_serde("spiking", "SpikingNetwork")
+    if rs.struct_names(src, "SpikingNetwork") != NET_FIELDS or got != NET_TYPES or cont or \
+            [a for _, a in attrs] != NET_ATTRS:
+        raise SystemExit(f"gen: spiking.rs's SpikingNetwork changed: {got} {attrs}")
+    ev = rs.block(src, r"\nstruct SpikeEvent\b[^{;]*\{")
+    if re.findall(r"^\s*(\w+): (\w+),", ev, re.M) != [("arrival_ms", "f64"), ("synapse", "usize")]:
+        raise SystemExit("gen: SpikeEvent changed")
+    flat = " ".join(src.split())
+    for text in ["other .arrival_ms .total_cmp(&self.arrival_ms) .then_with(|| other.synapse.cmp(&self.synapse))",
+                 "if event.arrival_ms > now + 1e-9 {", "arrival_ms: now + f64::from(syn.delay_ms.max(0.0)),",
+                 "if let Some(syn) = self.synapses.get(synapse) && syn.to < n {",
+                 "if (0.0..rule.tau_plus * 3.0).contains(&delta_t) { rule.a_plus * (-delta_t / rule.tau_plus).exp()",
+                 "if (0.0..rule.tau_minus * 3.0).contains(&delta_t) { -rule.a_minus * (-delta_t / rule.tau_minus).exp()",
+                 "(syn.weight + dw).clamp(0.0, 2.0)", "(syn.weight + dw).clamp(-2.0, 0.0)"]:
+        if text not in flat:
+            raise SystemExit(f"gen: spiking.rs's network changed: {text}")
+    return True
+
+
+def sh_key(x):
+    """f64::total_cmp's order as a signed integer key on x's bits (-NaN < -inf < ... < -0 < +0 < ... < +NaN)."""
+    b = bits(x)
+    k = b ^ (((-(b >> 63)) & (U64 - 1)) >> 1)
+    return k - U64 if k >> 63 else k
+
+
+def sh_cmp(a, b):
+    """SpikeEvent's Ord read min-first: -1 when (arrival, synapse) a pops before b, 0 on a tie, 1 after."""
+    ka, kb = sh_key(a[0]), sh_key(b[0])
+    if ka != kb:
+        return -1 if ka < kb else 1
+    return (a[1] > b[1]) - (a[1] < b[1])
+
+
+def sh_sift_up(d, pos):
+    """std's BinaryHeap::sift_up (start 0) on the min-first order."""
+    x = d[pos]
+    while pos > 0:
+        parent = (pos - 1) // 2
+        if sh_cmp(x, d[parent]) >= 0:
+            break
+        d[pos] = d[parent]
+        pos = parent
+    d[pos] = x
+
+
+def sh_push(d, x):
+    """BinaryHeap::push: append, then sift_up."""
+    d.append(x)
+    sh_sift_up(d, len(d) - 1)
+
+
+def sh_pop(d):
+    """BinaryHeap::pop: the last element into the root's place, sift_down_to_bottom(0), then sift_up (D9; the
+    transcription probe P3 checks, scripts/probes/p3_spike_heap.py)."""
+    item = d.pop()
+    if not d:
+        return item
+    item, d[0] = d[0], item
+    end = len(d)
+    x = d[0]
+    pos, child = 0, 1
+    while child < end - 1:
+        if sh_cmp(d[child + 1], d[child]) <= 0:
+            child += 1
+        d[pos] = d[child]
+        pos = child
+        child = 2 * pos + 1
+    if child == end - 1:
+        d[pos] = d[child]
+        pos = child
+    d[pos] = x
+    sh_sift_up(d, pos)
+    return item
+
+
+def net_new():
+    """SpikingNetwork::new(): neurons (kind, izhikevich, lif) as sn_tick takes them, synapses [from, to, weight,
+    delay], spike_times (None or the tick's start), last_spiked, inputs, external, the heap's backing array of
+    (arrival, synapse), the f64 clock `time_ms` (D13), and the STDP rule or None."""
+    return {"neurons": [], "synapses": [], "spike_times": [], "last": [], "inputs": [], "external": [], "heap": [],
+            "time": 0.0, "stdp": None}
+
+
+def net_resize(v, n, fill):
+    del v[n:]
+    v.extend([fill] * (n - len(v)))
+
+
+def net_valid(k, n):
+    """`k < n` for a usize index: an i64 below 0 reads as one past 2^63."""
+    return 0 <= k < n
+
+
+def net_add_neuron(net, sn):
+    idx = len(net["neurons"])
+    net["neurons"].append(sn)
+    net["inputs"].append(0.0)
+    net["external"].append(0.0)
+    net["spike_times"].append(None)
+    return idx
+
+
+def net_synapse_reason(fr, to, n):
+    return f"spiking synapse {fr % U64}->{to % U64} out of bounds (neuron count: {n})"
+
+
+def rs_display_f64(x):
+    """Rust's Display of a non-finite float (the only values the input refusals print)."""
+    return "NaN" if x != x else ("inf" if x > 0 else "-inf")
+
+
+def net_input_reason(k, c, n):
+    """set_input's refusal reason: the index first, then the current; None when it is accepted."""
+    if not net_valid(k, n):
+        return f"input for neuron {k % U64} out of bounds (neuron count: {n})"
+    if not math.isfinite(c):
+        return f"input for neuron {k % U64} is not finite: {rs_display_f64(c)}"
+    return None
+
+
+def net_inputs_reason(cs, n):
+    if len(cs) != n:
+        return f"{len(cs)} input currents for {n} neurons"
+    for k, c in enumerate(cs):
+        if not math.isfinite(c):
+            return f"input for neuron {k} is not finite: {rs_display_f64(c)}"
+    return None
+
+
+def net_set_input(net, k, c):
+    n = len(net["neurons"])
+    if net_input_reason(k, c, n) is not None:
+        return "InvalidCircuit"
+    if len(net["external"]) < n:
+        net_resize(net["external"], n, 0.0)
+    net["external"][k] = c
+    return None
+
+
+def net_set_inputs(net, cs):
+    if net_inputs_reason(cs, len(net["neurons"])) is not None:
+        return "InvalidCircuit"
+    net["external"] = list(cs)
+    return None
+
+
+def net_input(net, k):
+    ext = net["external"]
+    return ext[k] if net_valid(k, len(ext)) else 0.0
+
+
+def net_stdp(net, now):
+    """apply_stdp: nearest-neighbour pairing on arrival time, each synapse whose pre- or postsynaptic neuron spiked at
+    `now` (and not both), its weight kept on its side of zero."""
+    a_plus, a_minus, tau_plus, tau_minus = net["stdp"]
+    st = net["spike_times"]
+    for syn in net["synapses"]:
+        fr, to, w, d = syn
+        if not (net_valid(fr, len(st)) and net_valid(to, len(st))):
+            continue
+        pre, post = st[fr], st[to]
+        pre_now = pre is not None and pre == now
+        post_now = post is not None and post == now
+        delay = rmax(d, 0.0)
+        dw = 0.0
+        if pre is not None and post_now and not pre_now:
+            delta = now - (pre + delay)
+            if 0.0 <= delta < tau_plus * 3.0:
+                dw = a_plus * hpa_exp(-delta / tau_plus)
+        elif post is not None and pre_now and not post_now:
+            delta = (now + delay) - post
+            if 0.0 <= delta < tau_minus * 3.0:
+                dw = -a_minus * hpa_exp(-delta / tau_minus)
+        if dw != 0.0:
+            syn[2] = rclamp(w + dw, 0.0, 2.0) if w >= 0.0 else rclamp(w + dw, -2.0, 0.0)
+
+
+def net_tick(net, dt):
+    """SpikingNetwork::tick: None, or the error validate_dt returns (the network unchanged)."""
+    err = validate_dt(dt)
+    if err:
+        return err
+    now = net["time"]
+    neurons, syns, heap = net["neurons"], net["synapses"], net["heap"]
+    n = len(neurons)
+    net_resize(net["spike_times"], n, None)
+    net_resize(net["external"], n, 0.0)
+    inputs = list(net["external"])
+    net["inputs"] = inputs
+    spiked = [False] * n
+    while heap:
+        if heap[0][0] > now + NET_EPS:
+            break
+        idx = sh_pop(heap)[1]
+        if net_valid(idx, len(syns)) and net_valid(syns[idx][1], n):
+            inputs[syns[idx][1]] = inputs[syns[idx][1]] + syns[idx][2]
+    last = []
+    for k in range(n):
+        neurons[k], s = sn_tick(neurons[k], inputs[k], dt)
+        if s:
+            net["spike_times"][k] = now
+            spiked[k] = True
+            last.append(k)
+    net["last"] = last
+    if last:
+        for idx, (fr, to, w, d) in enumerate(syns):
+            if net_valid(fr, n) and spiked[fr]:
+                sh_push(heap, (now + rmax(d, 0.0), idx))
+        if net["stdp"] is not None:
+            net_stdp(net, now)
+    net["time"] = now + dt
+    return None
+
+
+def net_mix(h, x):
+    """One FNV-1a step on a 64-bit word (the spike-index digest)."""
+    return ((h ^ (x % U64)) * 0x100000001B3) % U64
+
+
+def net_signed(h):
+    return h - U64 if h >> 63 else h
+
+
+def sn_toks(sn):
+    kind, iz, lf = sn
+    return [i(kind)] + [f(x) for x in (iz if kind == 0 else lf)]
+
+
+def net_toks(net):
+    """The full state, class T: neurons, synapses, spike_times, last_spiked, inputs, external, the heap's backing
+    array in index order, the clock and the STDP rule."""
+    toks = [g.v(len(net["neurons"]))]
+    for sn in net["neurons"]:
+        toks += sn_toks(sn)
+    toks.append(g.v(len(net["synapses"])))
+    for fr, to, w, d in net["synapses"]:
+        toks += [i(fr), i(to), f(w), f(d)]
+    toks.append(g.v(len(net["spike_times"])))
+    toks += [g.NONE if t is None else f(t) for t in net["spike_times"]]
+    toks.append(g.v(len(net["last"])))
+    toks += [i(k) for k in net["last"]]
+    for key in ("inputs", "external"):
+        toks.append(g.v(len(net[key])))
+        toks += [f(x) for x in net[key]]
+    toks.append(g.v(len(net["heap"])))
+    for a, idx in net["heap"]:
+        toks += [f(a), i(idx)]
+    toks.append(f(net["time"]))
+    toks += [g.NONE] if net["stdp"] is None else [f(x) for x in net["stdp"]]
+    return toks
+
+
+NET_OPS = {"iz": 1, "lif": 2, "push_iz": 3, "push_lif": 4, "syn": 5, "raw": 6, "set_iz": 7, "input": 8, "inputs": 9,
+           "clear": 10, "stdp": 11, "time": 12, "tick": 13, "read": 14, "inflight": 15, "last": 16, "set_lif": 17,
+           "drive": 18}
+
+
+def net_run(ops):
+    """A network built and run from empty, one op at a time; returns (input tokens, output tokens).
+    ("iz", 6 f64) / ("lif", 8 f64) add_neuron, out its index; ("push_iz", …) / ("push_lif", …) a neuron pushed onto the
+    public `neurons` field; ("syn", from, to, w, delay) add_synapse, out 0 or E:InvalidCircuit; ("raw", …) a synapse
+    pushed onto `synapses`; ("set_iz", k, 6 f64) / ("set_lif", k, 8 f64) `neurons[k] = …`; ("input", k, c) set_input
+    and ("inputs", [c, …]) set_inputs, out 0 or E:InvalidCircuit; ("clear",) clear_inputs; ("stdp", rule or None);
+    ("time", t) `time_ms = t`; ("tick", dt, n) n ticks, out the spike count and the FNV-1a digest of each tick's
+    spike count and indices, or the refusal (which ends the row); ("drive", k, dv, dt, n) n times a tick then
+    `v += dv` on neuron k when it is an Izhikevich one (the integration test's drive), out as for a tick; ("read",
+    k) input(k); ("inflight",) spikes_in_flight; ("last",) last_spikes. Then the full state (net_toks)."""
+    net = net_new()
+    ins, outs = [], []
+    for op in ops:
+        name = op[0]
+        ins.append(i(NET_OPS[name]))
+        if name in ("iz", "lif", "push_iz", "push_lif"):
+            vals = list(op[1])
+            ins += [f(x) for x in vals]
+            kind = 0 if name.endswith("iz") else 1
+            sn = (kind, vals if kind == 0 else list(iz_preset("regular_spiking")), vals if kind == 1 else list(lif_default()))
+            if name.startswith("push"):
+                net["neurons"].append(sn)
+            else:
+                outs.append(i(net_add_neuron(net, sn)))
+        elif name in ("syn", "raw"):
+            fr, to, w, d = op[1:]
+            ins += [i(fr), i(to), f(w), f(d)]
+            n = len(net["neurons"])
+            if name == "raw" or (net_valid(fr, n) and net_valid(to, n)):
+                net["synapses"].append([fr, to, w, d])
+                if name == "syn":
+                    outs.append(i(0))
+            else:
+                outs.append(g.err("InvalidCircuit"))
+        elif name in ("set_iz", "set_lif"):
+            k, vals = op[1], list(op[2])
+            ins += [i(k)] + [f(x) for x in vals]
+            kind = 0 if name == "set_iz" else 1
+            net["neurons"][k] = (kind, vals if kind == 0 else list(iz_preset("regular_spiking")),
+                                 vals if kind == 1 else list(lif_default()))
+        elif name == "input":
+            ins += [i(op[1]), f(op[2])]
+            err = net_set_input(net, op[1], op[2])
+            outs.append(g.err(err) if err else i(0))
+        elif name == "inputs":
+            ins += [g.v(len(op[1]))] + [f(x) for x in op[1]]
+            err = net_set_inputs(net, op[1])
+            outs.append(g.err(err) if err else i(0))
+        elif name == "clear":
+            net["external"] = []
+        elif name == "stdp":
+            rule = op[1]
+            ins += [g.b(rule is not None)] + [f(x) for x in (rule if rule is not None else (0.0,) * 4)]
+            net["stdp"] = None if rule is None else tuple(rule)
+        elif name == "time":
+            ins.append(f(op[1]))
+            net["time"] = op[1]
+        elif name in ("tick", "drive"):
+            k, dv = (op[1], op[2]) if name == "drive" else (0, 0.0)
+            dt, n = op[-2], op[-1]
+            ins += ([i(k), f(dv)] if name == "drive" else []) + [f(dt), i(n)]
+            count, h = 0, 0xCBF29CE484222325
+            for _ in range(n):
+                err = net_tick(net, dt)
+                if err:
+                    return ins, outs + [g.err(err)]
+                count += len(net["last"])
+                h = net_mix(h, len(net["last"]))
+                for x in net["last"]:
+                    h = net_mix(h, x)
+                if name == "drive" and net["neurons"][k][0] == 0:
+                    kind, iz, lf = net["neurons"][k]
+                    iz = list(iz)
+                    iz[0] = iz[0] + dv
+                    net["neurons"][k] = (kind, iz, lf)
+            outs += [i(count), i(net_signed(h))]
+        elif name == "read":
+            ins.append(i(op[1]))
+            outs.append(f(net_input(net, op[1])))
+        elif name == "inflight":
+            outs.append(i(len(net["heap"])))
+        elif name == "last":
+            outs += [g.v(len(net["last"]))] + [i(x) for x in net["last"]]
+    return ins, outs + net_toks(net)
+
+
 def iz_json(n):
     return "{" + ",".join(f'"{k}":{rs.json_f64(x)}' for k, x in zip(IZ_FIELDS, n)) + "}"
 
@@ -6449,6 +6810,7 @@ def spiking_rows():
         m.row(f"spiking::{ty}::to_json", "A", [f(x) for x in vals], [g.s(js)])
         v = spk_value(ty, fields, vals)
         m.row(f"spiking::{ty}::debug", "A", [f(x) for x in vals], [g.s(rs.debug_render(v, False)), g.s(rs.debug_render(v, True))])
+    net_rows(m)
     readers = [("IzhikevichNeuron", lambda v: serde_iz(v), lambda o: [f(x) for x in o], spk_iz_docs()),
                ("LifNeuron", lambda v: serde_lif(v), lambda o: [f(x) for x in o], spk_lif_docs()),
                ("SpikingNeuron", lambda v: serde_sn(v), lambda o: [i(o[0])] + [f(x) for x in (o[1] if o[0] == 0 else o[2])],
@@ -6466,6 +6828,141 @@ def spiking_rows():
                 outs = [g.err("Deserialize")]
             m.row(f"spiking::{ty}::from_json", "A", [g.sb(doc)], outs)
     return m
+
+
+
+def net_bench(active):
+    """Rust's two bench networks (benches/benchmarks.rs): 100 neurons (every fifth fast-spiking, the other even ones
+    regular-spiking, the odd ones LIF), three synapses each (+1, +13, +37, weight −2 from every fifth, else 3, delay
+    1 ms), STDP on; the idle one kicks every tenth neuron (v 31), the active one drives each neuron (5, 6 or 1.1)."""
+    RS, FS, LD = list(iz_preset("regular_spiking")), list(iz_preset("fast_spiking")), list(lif_default())
+    ops = []
+    for k in range(100):
+        ops.append(("iz", FS) if k % 5 == 0 else (("iz", RS) if k % 2 == 0 else ("lif", LD)))
+    for k in range(100):
+        for j in (1, 13, 37):
+            ops.append(("syn", k, (k + j) % 100, -2.0 if k % 5 == 0 else 3.0, 1.0))
+    ops.append(("stdp", stdp_default()))
+    if active:
+        ops.append(("inputs", [5.0 if k % 5 == 0 else (6.0 if k % 2 == 0 else 1.1) for k in range(100)]))
+    else:
+        for k in range(0, 100, 10):
+            ops.append(("set_iz", k, [31.0] + RS[1:]))
+    return ops
+
+
+def net_rows(m):
+    """SpikingNetwork (M5b part 1): the refusals' reason texts (class A), and networks built and run (class T: every
+    Rust test's, both Rust benches' networks for 10⁴ ticks, and the range edges)."""
+    net_check()
+    for fr, to, n in [(0, 99, 1), (99, 0, 1), (5, 5, 5), (0, 0, 0), (-1, 0, 2), (2 ** 63 - 1, 3, 7)]:
+        m.row("spiking::SpikingNetwork::add_synapse_reason", "A", [i(fr), i(to), i(n)],
+              [g.s(net_synapse_reason(fr, to, n))])
+    for k, c, n in [(1, 1.0, 1), (0, NAN, 1), (0, INF, 1), (3, -INF, 4), (-1, 1.0, 2), (7, NAN, 2),
+                    (0, -NAN, 3), (2 ** 40, 0.0, 0)]:
+        m.row("spiking::SpikingNetwork::set_input_reason", "A", [i(k), f(c), i(n)],
+              [g.s(net_input_reason(k, c, n))])
+    for cs, n in [([1.0, 2.0], 1), ([], 3), ([NAN], 1), ([1.0, 2.0, -INF], 3), ([0.0, INF, NAN], 3)]:
+        m.row("spiking::SpikingNetwork::set_inputs_reason", "A", [g.v(len(cs))] + [f(x) for x in cs] + [i(n)],
+              [g.s(net_inputs_reason(cs, n))])
+    RS, FS, LD, SD = list(iz_preset("regular_spiking")), list(iz_preset("fast_spiking")), list(lif_default()), \
+        stdp_default()
+    kick = [31.0] + RS[1:]
+    ab = [("iz", RS), ("lif", LD)]
+    scenarios = [
+        # The Rust tests' networks.
+        ab + [("syn", 0, 1, 5.0, 1.0), ("set_iz", 0, [29.0] + RS[1:]), ("tick", 0.5, 100)],
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 0.5, 0.5), ("stdp", SD), ("set_iz", 0, kick), ("tick", 0.5, 1),
+         ("set_iz", 1, kick), ("tick", 0.5, 1)],
+        ab + [("syn", 0, 1, 100.0, 0.0), ("set_iz", 0, kick), ("tick", 0.5, 1), ("last",), ("tick", 0.5, 1),
+              ("last",)],
+        [("iz", RS)] * 3 + [("syn", 0, 1, 0.5, 0.5), ("stdp", SD), ("set_iz", 0, kick), ("tick", 0.5, 1),
+                            ("set_iz", 1, kick), ("tick", 0.5, 1)] + [("set_iz", 2, kick), ("tick", 0.5, 1)] * 5,
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 0.005, 0.5), ("stdp", (SD[0], 1.0, SD[2], SD[3])),
+         ("set_iz", 1, kick), ("tick", 0.5, 1), ("set_iz", 0, kick), ("tick", 0.5, 1)],
+        [("lif", LD), ("push_iz", kick), ("raw", 1, 9, 1.0, 1.0), ("stdp", SD), ("tick", 0.5, 10)],
+        ab + [("syn", 0, 1, 100.0, 5.0), ("set_iz", 0, kick), ("tick", 0.5, 6), ("inflight",), ("set_iz", 0, kick),
+              ("tick", 0.5, 1), ("inflight",), ("tick", 0.5, 33), ("inflight",)],
+        ab + [("syn", 0, 1, 100.0, 1.0), ("time", 2.0e7), ("set_iz", 0, kick), ("tick", 0.25, 4), ("tick", 0.25, 1),
+              ("last",), ("tick", 0.25, 11)],
+        ab + [("tick", 0.5, 1000), ("input", 0, 10.0), ("input", 1, 1.2), ("tick", 0.5, 1000), ("tick", 0.5, 4000),
+              ("read", 0), ("clear",), ("tick", 0.5, 1000), ("tick", 0.5, 2000), ("read", 1)],
+        [("iz", FS), ("input", 0, 7.5), ("tick", 0.5, 4000)],
+        ab + [("syn", 0, 1, 5.0, 0.5), ("input", 0, 10.0), ("tick", 0.5, 2000)],
+        ab + [("syn", 0, 1, 5.0, 0.5), ("input", 1, 0.9), ("tick", 0.5, 1000), ("input", 0, 10.0),
+              ("tick", 0.5, 2000)],
+        [("lif", LD), ("input", 1, 1.0), ("input", 0, NAN), ("input", 0, INF), ("inputs", [1.0, 2.0]),
+         ("inputs", [NAN]), ("read", 0), ("inputs", [1.5]), ("read", 0), ("read", 99)],
+        [("lif", LD), ("input", 0, 1.2), ("push_lif", LD), ("tick", 0.5, 1), ("read", 1), ("input", 1, 1.2),
+         ("tick", 0.5, 1000), ("tick", 0.5, 1000)],
+        [("iz", FS if k % 5 == 0 else RS) for k in range(20)]
+        + [("input", k, 5.0 if k % 5 == 0 else 6.0) for k in range(20)]
+        + [("syn", k, (k + j) % 20, -2.0 if k % 5 == 0 else 3.0, 1.0) for k in range(20) for j in (1, 7)]
+        + [("stdp", SD), ("tick", 0.5, 18000), ("tick", 0.5, 2000)],
+        [("tick", -1.0, 1)],
+        [("lif", LD), ("syn", 0, 99, 1.0, 1.0)],
+        ab + [("syn", 0, 1, 3.0, 1.0), ("drive", 0, 5.0, 0.5, 2000)],
+        # Rust's bench networks, 10⁴ ticks each (port plan §7, M5b).
+        net_bench(False) + [("tick", 0.5, 10000)],
+        net_bench(True) + [("tick", 0.5, 10000)],
+        # The delivery tolerance: a 0.3 ms delay at dt 0.1 (the clock's 0.30000000000000004 passes it by 1e-9), and
+        # delays just inside and outside one tick.
+        ab + [("syn", 0, 1, 100.0, 0.3), ("set_iz", 0, kick), ("tick", 0.1, 1), ("inflight",), ("tick", 0.1, 2),
+              ("inflight",), ("tick", 0.1, 1), ("inflight",), ("last",)],
+        ab + [("syn", 0, 1, 100.0, 0.5 + 1e-9), ("syn", 0, 1, 100.0, 0.5 + 2e-9), ("syn", 0, 1, 100.0, 0.5 - 1e-12),
+              ("set_iz", 0, kick), ("tick", 0.5, 1), ("tick", 0.5, 1), ("inflight",), ("tick", 0.5, 1),
+              ("inflight",)],
+        # Delays that are negative, NaN, −0, subnormal and +inf (max(0) makes the first three 0; +inf never arrives);
+        # equal arrivals ordered by synapse index.
+        [("iz", RS), ("lif", LD), ("lif", LD), ("lif", LD),
+         ("syn", 0, 3, 1.0, INF), ("syn", 0, 1, 2.0, -1.0), ("syn", 0, 2, 3.0, NAN), ("syn", 0, 3, 4.0, -0.0),
+         ("syn", 0, 1, 5.0, SUB), ("syn", 0, 2, 6.0, 1.0), ("syn", 0, 3, 7.0, 1.0), ("syn", 0, 1, 8.0, 1.0),
+         ("set_iz", 0, kick), ("tick", 0.5, 1), ("inflight",), ("tick", 0.5, 1), ("inflight",), ("tick", 0.5, 2),
+         ("inflight",)],
+        [("iz", RS)] + [("lif", LD)] * 6 + [("syn", 0, 1 + (k * 5) % 6, 0.5 + k, 2.0) for k in range(12)]
+        + [("set_iz", 0, kick), ("tick", 0.5, 1), ("set_iz", 0, kick), ("tick", 0.5, 1), ("set_iz", 0, kick),
+           ("tick", 0.5, 1), ("inflight",), ("tick", 0.5, 2), ("inflight",), ("tick", 0.5, 3)],
+        # The clock: NaN (every arrival compares as due) and +inf; dt 0 and −0 (accepted), NaN and +inf (refused).
+        ab + [("syn", 0, 1, 100.0, 1.0), ("time", NAN), ("set_iz", 0, kick), ("tick", 0.5, 1), ("inflight",),
+              ("tick", 0.5, 3)],
+        ab + [("syn", 0, 1, 100.0, 1.0), ("stdp", SD), ("time", INF), ("set_iz", 0, kick), ("tick", 0.5, 3)],
+        ab + [("syn", 0, 1, 100.0, 0.0), ("set_iz", 0, kick), ("tick", 0.0, 1), ("tick", -0.0, 1), ("last",),
+              ("tick", 0.5, 2), ("tick", NAN, 1)],
+        ab + [("time", -5.0), ("set_iz", 0, kick), ("tick", 0.5, 1), ("tick", INF, 1)],
+        # STDP's window edges (Δt = 0 potentiates fully, Δt = 3τ is outside), NaN and non-positive time constants,
+        # NaN and −0 weights, both sides' clamps, pre and post at once (no change), inhibitory weights.
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 1.95, 0.0), ("syn", 1, 0, -1.95, 0.0), ("syn", 0, 1, -0.0, 0.0),
+         ("syn", 1, 0, NAN, 0.0), ("stdp", (0.2, 0.3, 20.0, 20.0)), ("set_iz", 0, kick), ("tick", 0.5, 1),
+         ("set_iz", 1, kick), ("tick", 0.5, 1), ("set_iz", 0, kick), ("set_iz", 1, kick), ("tick", 0.5, 1),
+         ("set_iz", 1, kick), ("tick", 0.5, 1)],
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 1.0, 0.0), ("stdp", (0.01, 0.012, 0.5, 0.5)), ("set_iz", 0, kick),
+         ("tick", 0.5, 3), ("set_iz", 1, kick), ("tick", 0.5, 1), ("set_iz", 1, kick), ("tick", 0.5, 1),
+         ("set_iz", 0, kick), ("tick", 0.5, 1)],
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 1.0, 0.25), ("syn", 1, 0, 1.0, 0.25),
+         ("stdp", (NAN, 0.012, NAN, 0.0)), ("set_iz", 0, kick), ("tick", 0.5, 1), ("set_iz", 1, kick),
+         ("tick", 0.5, 1), ("stdp", (0.01, NAN, -20.0, NAN)), ("set_iz", 0, kick), ("tick", 0.5, 1),
+         ("stdp", None), ("set_iz", 1, kick), ("tick", 0.5, 1)],
+        # STDP when the clock stands still: set back (an older spike time equals `now`, so pre and post are both at
+        # `now` and nothing changes), absorbed (2e7 + 1e-12 is 2e7), and NaN (no time equals it).
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 0.5, 0.0), ("stdp", SD), ("set_iz", 0, kick), ("tick", 0.5, 1),
+         ("time", 0.0), ("set_iz", 1, kick), ("tick", 0.5, 1), ("tick", 0.5, 2)],
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 0.5, 0.0), ("syn", 1, 0, 0.5, 0.0), ("stdp", SD), ("time", 2.0e7),
+         ("set_iz", 0, kick), ("tick", 1e-12, 1), ("set_iz", 1, kick), ("tick", 1e-12, 1), ("tick", 0.5, 3)],
+        [("iz", RS), ("iz", RS), ("syn", 0, 1, 0.5, 0.0), ("syn", 1, 0, 0.5, 0.25), ("stdp", SD), ("time", NAN),
+         ("set_iz", 0, kick), ("tick", 0.5, 1), ("set_iz", 1, kick), ("tick", 0.5, 1), ("tick", 0.5, 2)],
+        # Directly pushed neurons and synapses out of range (negative indices too); inputs kept through clear and a
+        # neuron added after a pushed one.
+        [("lif", LD), ("push_lif", LD), ("push_iz", kick), ("raw", 2, 0, 50.0, 0.5), ("raw", 2, 9, 1.0, 0.5),
+         ("raw", -1, 0, 1.0, 0.5), ("raw", 2, -2, 1.0, 0.5), ("raw", 7, 0, 1.0, 0.5), ("stdp", SD),
+         ("input", 1, 1.5), ("tick", 0.5, 1), ("inflight",), ("iz", RS), ("tick", 0.5, 4), ("read", 3),
+         ("clear",), ("iz", FS), ("read", 4), ("input", 4, 3.0), ("inputs", [0.0, 0.0, 0.0, 0.0, 9.0]),
+         ("tick", 0.5, 20)],
+        [("lif", LD), ("lif", LD), ("set_lif", 1, LD[:6] + [2.0, 1.25]), ("inputs", [100.0, 100.0]),
+         ("tick", 0.5, 4), ("set_lif", 0, [-50.0] + LD[1:]), ("tick", 0.5, 1)],
+    ]
+    for ops in scenarios:
+        ins, outs = net_run(ops)
+        m.row("spiking::SpikingNetwork::run", "T", ins, outs)
 
 
 def spk_plain_docs(fields, vals):

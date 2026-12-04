@@ -6,7 +6,7 @@
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.
 > mastishk 1.3.0 has no doc tests; `examples/basic.rs` is ported at M8 as `docs/examples/basic.cyr`.
 
-**325 Rust tests:** 218 ported; 22 at M5, 62 at M6, 23 at M7.
+**325 Rust tests:** 237 ported; 3 at M5, 62 at M6, 23 at M7.
 
 | Rust file | Tests | Ported | Due, unported | Later (milestone) |
 |---|---:|---:|---:|---|
@@ -28,9 +28,9 @@
 | `src/receptor.rs` | 19 | 19 | 0 | — |
 | `src/regions.rs` | 30 | 30 | 0 | — |
 | `src/sleep.rs` | 21 | 21 | 0 | — |
-| `src/spiking.rs` | 32 | 13 | 0 | 19 (M5) |
-| `tests/integration.rs` | 36 | 14 | 0 | 3 (M5), 18 (M6), 1 (M7) |
-| **Total** | **325** | **218** | **0** | |
+| `src/spiking.rs` | 32 | 29 | 0 | 3 (M5) |
+| `tests/integration.rs` | 36 | 17 | 0 | 18 (M6), 1 (M7) |
+| **Total** | **325** | **237** | **0** | |
 
 ## Where each is ported
 
@@ -228,6 +228,13 @@
 | `src/sleep.rs` `test_ultradian_cycle_progresses` | `tests/sleep.tcyr` `ultradian_cycle_progresses` |
 | `src/sleep.rs` `test_wake_up_transitions_to_wake` | `tests/sleep.tcyr` `wake_up_transitions_to_wake` |
 | `src/spiking.rs` `test_bcm_threshold_slides_and_sign_flips` | `tests/spiking.tcyr` `bcm_threshold_slides_and_sign_flips` |
+| `src/spiking.rs` `test_clock_keeps_precision_after_hours` | `tests/spiking.tcyr` `clock_keeps_precision_after_hours` |
+| `src/spiking.rs` `test_driven_recurrent_network_stays_active` | `tests/spiking.tcyr` `driven_recurrent_network_stays_active` |
+| `src/spiking.rs` `test_external_input_adds_to_synaptic_input` | `tests/spiking.tcyr` `external_input_adds_to_synaptic_input` |
+| `src/spiking.rs` `test_external_input_drives_tonic_firing` | `tests/spiking.tcyr` `external_input_drives_tonic_firing` |
+| `src/spiking.rs` `test_external_input_matches_standalone_neuron` | `tests/spiking.tcyr` `external_input_matches_standalone_neuron` |
+| `src/spiking.rs` `test_input_on_directly_pushed_neuron` | `tests/spiking.tcyr` `input_on_directly_pushed_neuron` |
+| `src/spiking.rs` `test_input_validation` | `tests/spiking.tcyr` `input_validation` |
 | `src/spiking.rs` `test_izhikevich_huge_dt_terminates` | `tests/spiking.tcyr` `izhikevich_huge_dt_terminates` |
 | `src/spiking.rs` `test_izhikevich_no_spike_without_input` | `tests/spiking.tcyr` `izhikevich_no_spike_without_input` |
 | `src/spiking.rs` `test_izhikevich_presets` | `tests/spiking.tcyr` `izhikevich_presets` |
@@ -239,7 +246,16 @@
 | `src/spiking.rs` `test_lif_refractory_caps_rate` | `tests/spiking.tcyr` `lif_refractory_caps_rate` |
 | `src/spiking.rs` `test_lif_refractory_holds_reset_and_splits_step` | `tests/spiking.tcyr` `lif_refractory_holds_reset_and_splits_step` |
 | `src/spiking.rs` `test_lif_spikes` | `tests/spiking.tcyr` `lif_spikes` |
+| `src/spiking.rs` `test_network_invalid_synapse` | `tests/spiking.tcyr` `network_invalid_synapse` |
+| `src/spiking.rs` `test_network_negative_dt_rejected` | `tests/spiking.tcyr` `network_negative_dt_rejected` |
+| `src/spiking.rs` `test_network_tolerates_directly_pushed_neurons_and_bad_synapses` | `tests/spiking.tcyr` `network_tolerates_directly_pushed_neurons_and_bad_synapses` |
+| `src/spiking.rs` `test_overlapping_spikes_all_delivered` | `tests/spiking.tcyr` `overlapping_spikes_all_delivered` |
+| `src/spiking.rs` `test_spiking_network_propagates` | `tests/spiking.tcyr` `spiking_network_propagates` |
 | `src/spiking.rs` `test_spiking_neuron_enum` | `tests/spiking.tcyr` `spiking_neuron_enum` |
+| `src/spiking.rs` `test_stdp_never_flips_sign` | `tests/spiking.tcyr` `stdp_never_flips_sign` |
+| `src/spiking.rs` `test_stdp_pair_counted_once` | `tests/spiking.tcyr` `stdp_pair_counted_once` |
+| `src/spiking.rs` `test_stdp_strengthens_causal` | `tests/spiking.tcyr` `stdp_strengthens_causal` |
+| `src/spiking.rs` `test_zero_delay_spike_is_delivered` | `tests/spiking.tcyr` `zero_delay_spike_is_delivered` |
 | `tests/integration.rs` `test_circadian_state_serde_roundtrip` | `tests/chronobiology.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_circuit_serde_roundtrip` | `tests/circuit.tcyr` `circuit_serde_roundtrip` |
 | `tests/integration.rs` `test_dmn_state_serde_roundtrip` | `tests/dmn.tcyr` `serde_roundtrip` |
@@ -250,7 +266,10 @@
 | `tests/integration.rs` `test_hpa_state_serde_roundtrip` | `tests/hpa.tcyr` `serde_roundtrip` |
 | `tests/integration.rs` `test_hpa_stress_cascade_propagates` | `tests/hpa.tcyr` `hpa_stress_cascade_propagates` |
 | `tests/integration.rs` `test_neurotransmitter_profile_serde_roundtrip` | `tests/neurotransmitter.tcyr` `profile_serde_roundtrip` |
+| `tests/integration.rs` `test_serde_bcm_rule` | `tests/spiking.tcyr` `serde_rules` |
 | `tests/integration.rs` `test_serde_drug_profile` | `tests/pharmacology.tcyr` `serde_drug_profile` |
+| `tests/integration.rs` `test_serde_stdp_rule` | `tests/spiking.tcyr` `serde_rules` |
 | `tests/integration.rs` `test_sleep_pressure_rises_during_wake` | `tests/sleep.tcyr` `sleep_pressure_rises` |
 | `tests/integration.rs` `test_sleep_state_serde_roundtrip` | `tests/sleep.tcyr` `serde_roundtrip` |
+| `tests/integration.rs` `test_spiking_standalone_simulation` | `tests/spiking.tcyr` `spiking_standalone_simulation` |
 | `tests/integration.rs` `test_stress_raises_arousal` | `tests/neurotransmitter.tcyr` `stress_raises_arousal` |

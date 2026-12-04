@@ -21,7 +21,8 @@
 # twins): the PFC, amygdala and cerebellum ticks. Part 2 (no Rust twins): the LC and raphe ticks. Part 3 (no Rust
 # twins): a DMN meditation step and an EEG tick_toward. Part 4: Rust's `circuit_tick_4pop_5syn` and
 # `circuit_tick_32pop_64syn_inplace` twins. M5a (no Rust twins: Rust benches spiking only as the M5b network): an
-# Izhikevich tick at 0.5 ms (one Euler step) and at 16 ms (32 sub-steps), and a LIF tick at 0.5 ms.
+# Izhikevich tick at 0.5 ms (one Euler step) and at 16 ms (32 sub-steps), and a LIF tick at 0.5 ms. M5b part 1: Rust's
+# `spiking_network_100n_300syn_tick_0_5ms` and `spiking_network_100n_active_tick_0_5ms` twins.
 
 include "src/constants.cyr"
 include "src/crmath_data.cyr"
@@ -61,6 +62,7 @@ include "src/eeg.cyr"
 include "src/circuit_data.cyr"
 include "src/circuit.cyr"
 include "src/spiking_data.cyr"
+include "src/spike_heap.cyr"
 include "src/spiking.cyr"
 
 # Baseline: an empty call, the floor every twin is read against.
@@ -89,6 +91,60 @@ fn bench_add_pop(c: *MskCircuit, name, rest: f64, tau: f64, exc) {
     var p: MskNeuralPopulation;
     var t, v = msk_neural_population_new(&p, name, strlen(name), rest, tau, exc);
     var t2, v2 = msk_circuit_add_population(c, &p);
+    return 0;
+}
+
+# Rust's bench network (benches/benchmarks.rs) into *p: 100 neurons (every fifth fast-spiking, the other even ones
+# regular-spiking, the odd ones LIF), three synapses each (+1, +13, +37: weight −2 from every fifth, else 3; 1 ms),
+# STDP. `active` 0 kicks every tenth neuron (a regular-spiking one at v 31); 1 drives each neuron (5, 6 or 1.1).
+fn bench_spiking_net(p: *MskSpikingNetwork, active) {
+    msk_spiking_network_new(p);
+    var rs: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&rs);
+    var fs: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_fast_spiking(&fs);
+    var lf: MskLifNeuron;
+    msk_lif_neuron_default_params(&lf);
+    var nn: MskSpikingNeuron;
+    var drive[800];
+    var k = 0;
+    while (k < 100) {
+        var c: f64 = 1.1;
+        if (k % 5 == 0) {
+            msk_spiking_neuron_izhikevich(&nn, &fs);
+            c = 5.0;
+        } elif (k % 2 == 0) {
+            msk_spiking_neuron_izhikevich(&nn, &rs);
+            c = 6.0;
+        } else {
+            msk_spiking_neuron_lif(&nn, &lf);
+        }
+        store64(&drive + 8 * k, c);
+        var t, v = msk_spiking_network_add_neuron(p, &nn);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 100) {
+        var w: f64 = 3.0;
+        if (k % 5 == 0) { w = -2.0; }
+        var t1, v1 = msk_spiking_network_add_synapse(p, k, (k + 1) % 100, w, 1.0);
+        var t2, v2 = msk_spiking_network_add_synapse(p, k, (k + 13) % 100, w, 1.0);
+        var t3, v3 = msk_spiking_network_add_synapse(p, k, (k + 37) % 100, w, 1.0);
+        k = k + 1;
+    }
+    var rule: MskStdpRule;
+    msk_stdp_rule_default(&rule);
+    msk_spiking_network_set_stdp(p, &rule);
+    if (active == 1) {
+        var t4, v4 = msk_spiking_network_set_inputs(p, &drive, 100);
+        return 0;
+    }
+    rs.v = 31.0;
+    k = 0;
+    while (k < 100) {
+        msk_spiking_neuron_izhikevich(msk_spiking_network_neuron(p, k), &rs);
+        k = k + 10;
+    }
     return 0;
 }
 
@@ -861,6 +917,41 @@ fn main(): i64 {
     }
     bench_batch_stop(b, n);
     bench_report(b);
+
+    # Rust: bench_spiking, `spiking_network_100n_300syn_tick_0_5ms`: the kicked network ticked in place at 0.5 ms (its
+    # ten kicked spikes die out within the first ticks, so this is the quiet network's tick).
+    var sknet: MskSpikingNetwork;
+    bench_spiking_net(&sknet, 0);
+    b = bench_new("spiking_network_100n_300syn_tick_0_5ms (Rust 350.39 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tsk, vsk = msk_spiking_network_tick(&sknet, skhalf);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_spiking_network_drop(&sknet);
+
+    # Rust: bench_spiking_active, `spiking_network_100n_active_tick_0_5ms`: the driven network (~1.1 spikes a tick),
+    # settled for 25 s (50,000 ticks) first, ticked in place: delivery, queueing and STDP under load.
+    var skact: MskSpikingNetwork;
+    bench_spiking_net(&skact, 1);
+    i = 0;
+    while (i < 50000) {
+        var tse, vse = msk_spiking_network_tick(&skact, skhalf);
+        i = i + 1;
+    }
+    b = bench_new("spiking_network_100n_active_tick_0_5ms (Rust 850.04 ns)");
+    bench_batch_start(b);
+    i = 0;
+    while (i < m) {
+        var tsa, vsa = msk_spiking_network_tick(&skact, skhalf);
+        i = i + 1;
+    }
+    bench_batch_stop(b, m);
+    bench_report(b);
+    msk_spiking_network_drop(&skact);
     return 0;
 }
 
