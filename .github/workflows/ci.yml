@@ -66,3 +66,37 @@ jobs:
         run: |
           cyrius test
           cyrius test --bounds
+
+      # The rest of scripts/gates.sh that runs on one x86_64 runner. The gates also run the corpus, the example and
+      # the probes on PE (wine) and aarch64 (qemu), and the cross-checks against sibling checkouts; those stay local.
+      - name: Bench
+        # Speed is measured, not gated (port plan §9): every benchmark builds and runs.
+        run: cyrius bench
+
+      - name: Fuzz
+        run: cyrius fuzz --poison --bounds
+
+      - name: Coverage (at least 80 % of functions)
+        run: cyrius coverage --exec --min 80
+
+      - name: Vet
+        run: cyrius vet src/main.cyr
+
+      - name: Audit (fmt, lint, docs, tests, bench)
+        # Not piped: the step must see audit's own exit status.
+        run: cyrius audit
+
+      - name: Parity bookkeeping
+        # Every Rust public item has its Cyrius name, and every Rust test is ported.
+        run: |
+          python3 -I -B scripts/surface_parity.py .
+          python3 -I -B scripts/rust_test_ledger.py . --check
+
+      - name: The example and the docs' code
+        # docs/examples/basic.cyr prints gen.py's basic.expected byte for byte, and every ```cyrius block in the
+        # README and the guides builds warning-free against dist/ and runs (scripts/doc_examples.py).
+        run: |
+          cyrius build docs/examples/basic.cyr build/basic
+          ./build/basic > build/basic.out
+          cmp build/basic.out docs/examples/basic.expected
+          python3 -I -B scripts/doc_examples.py .

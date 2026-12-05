@@ -5,8 +5,9 @@
 
 ## Version
 
-**1.3.0** in `VERSION`, which stays at 1.3.0 until the port's release milestone (M8) sets 2.0.0. The Rust crate 1.3.0
-(tag `1.3.0`, `989d71b`) is the last Rust release, and the functional spec for the port.
+**2.0.0** in `VERSION` (M8 part 3), the port's release; `cyrius.cyml` reads it through `${file:VERSION}`, and both
+bundles carry it. The Rust crate 1.3.0 (tag `1.3.0`, `989d71b`) is the last Rust release, and the functional spec for
+the port.
 
 ## Port progress
 
@@ -60,7 +61,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 | **M7** | **done 2026-12-04**: every Rust module ported, 325 of 325 tests |
 | M8 part 1: the example, the nested fields' addresses | done 2026-12-04 |
 | M8 part 2: the migration guide, the user docs, `scripts/doc_examples.py` | done 2026-12-04 |
-| M8 part 3: the benchmark record, `VERSION` 2.0.0, the release | next |
+| M8 part 3: the release benchmark record, `VERSION` 2.0.0, CI, the 2.0.0 CHANGELOG | done 2026-12-04 |
+| **M8** | **done 2026-12-04**: 2.0.0, the port complete |
 
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
@@ -717,6 +719,26 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   warning-free; function coverage 99% (630 of 633); fuzz ok; P5 zero growth in both halves; surface parity 0
   missing; the ledger 325 of 325; `cyrius audit` clean.
 
+**M8 part 3, 2026-12-04 (the release):**
+- **The release benchmark record** (`docs/benchmarks-rust-v-cyrius.md`): all 17 twins in one build and one window,
+  five `cyrius bench` runs at a load of 2.25–2.91. Medians from 10.0× (`pharmacology_tick_idle`, 209 ns) to 18.6×
+  (`brain_state_tick`, 9.92 µs) Rust's time; six inside the plan's revised 3–12×. Every twin is within 2.3% of the
+  figure recorded at its milestone. Five runs, not three: three twins each had one disturbed run, and after three the
+  idle twin's median was 275 ns (its other four runs are 206–209 ns).
+- **`VERSION` 2.0.0**, read by `cyrius.cyml` and carried in both bundles' version line. The CHANGELOG's 2.0.0 section
+  summarizes the port and lists its breaking changes, with the migration guide.
+- **CI** (`ci.yml`) now runs every gate one x86_64 runner can: on top of the corpus, the build and the tests, the
+  benches, fuzz, coverage at 80 %, vet, audit, surface parity, the Rust-test ledger, the example against
+  `basic.expected` and the docs' code. PE, aarch64 and the sibling cross-checks stay in `scripts/gates.sh`.
+  `release.yml` resolves with `--locked --features biochemistry`, as CI does.
+- **Found for after the release:** gen.py and two probe scripts read the Rust text from `rust-old/`. Deleting it first
+  would fail CI. The tag `1.3.0` holds the same `src/` and `examples/`, byte for byte (see "Next").
+- **Issue draft:** an addendum to cyrius's open `#inline` issue, from four twins that are almost all calls.
+- **Gates:** `scripts/gates.sh` exits 0 in 616 s (load 2.16 at the start): the parity corpus unchanged on ELF,
+  `--bounds`, PE and aarch64 (111,512 ok and 16 accepted; 1,258 ok), warning-free; the example identical on three
+  targets; 22 docs blocks built and run; function coverage 99% (630 of 633); fuzz ok; P5 zero growth in both halves;
+  surface parity 0 missing; the ledger 325 of 325; `cyrius audit` clean.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -725,7 +747,7 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 ## Source
 
 - **Rust spec:** 10,850 lines at `rust-old/`, of which 4,628 are library code; frozen and read as text.
-- **Cyrius port:** the foundation and the first spec modules.
+- **Cyrius port:** every module of 1.3.0, on the foundation files.
   - `src/constants.cyr` is generated;
   - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
   - `src/mathx.cyr` holds the helpers;
@@ -777,17 +799,28 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-M8 part 3, the release: the benchmark record complete (17 of 17 twins measured), `VERSION` 2.0.0 (and
-`cyrius.cyml` through `${file:VERSION}`, the bundles' version line), the CHANGELOG's 2.0.0 section, the CI and
-release workflows checked against the gates, and a final gate run on both profiles. The example, surface parity, the
-test ledger, the migration guide and the user docs are complete.
+The port is complete: M0–M8 are done and `VERSION` is 2.0.0. What is left is the maintainer's, in the roadmap's
+"After 2.0.0" order:
+- **Tag 2.0.0.** `release.yml` runs CI, checks `VERSION` and `cyrius.cyml` against the tag, and publishes the source
+  tarball and `SHA256SUMS` that a consumer's `cyrius deps` fetches and verifies.
+- **File the upstream drafts** in [`issues/`](issues/): four addenda to open cyrius issues (the field store of a
+  call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals) and one to sakshi's (the span level
+  check).
+- **2.0.x:** delete `rust-old/`, which retires `scripts/surface_parity.py` and `scripts/rust_test_ledger.py`, with
+  their records kept; the crates.io deprecation notice for 1.3.x; bhava's move to 2.0, in its own repository.
+- **Before deleting `rust-old/`, move the generators off it.** `scripts/oracle/gen.py` (through `rustsrc.py`) reads
+  the Rust text to write the constants, the data files, `basic.expected` and the golden corpus, and CI regenerates
+  the corpus with it. Two probe scripts read it too (`p2_layout.py`, `p6_f32_stall.py`). The tag
+  `1.3.0` holds the same `src/` and `examples/`, byte for byte (checked at M8 part 3). So the readers can take
+  `git show 1.3.0:<path>` instead, and CI's checkout then needs the tag (`fetch-depth: 0`). Deleting the directory
+  first fails `gen.py --check`, and with it CI.
 
 Open for the maintainer:
 - The `exp` cache. A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments (60 of the
   calls share 12), and at a fixed dt nearly every argument repeats from step to step; the calls are about 3.6 µs of the
-  in-place tick's 6.4 µs (14.0× Rust's). Four earlier twins are past 12× too: `circuit_tick_4pop_5syn` 12.2×,
-  `pharmacology_tick_3drugs` 14.4×, `spiking_network_100n_300syn_tick_0_5ms` 15.4× and
-  `circuit_tick_32pop_64syn_inplace` 18.0×. The circuit's tick makes 32 `exp` calls, of which 31 share one argument;
-  the spiking network's 40 LIF neurons share one argument a tick (~1.7 µs of their 40 calls).
+  in-place tick's 6.4 µs (13.9× Rust's at the release). Four other `exp`-bound twins are past 12× too, at the release:
+  `circuit_tick_4pop_5syn` 12.2×, `pharmacology_tick_3drugs` 14.7×, `spiking_network_100n_300syn_tick_0_5ms` 15.4×
+  and `circuit_tick_32pop_64syn_inplace` 18.3×. The circuit's tick makes 32 `exp` calls, of which 31 share one
+  argument; the spiking network's 40 LIF neurons share one argument a tick (~1.7 µs of their 40 calls).
 
 **P5**: both halves run in the gates (the network since M5b part 2, BrainState since M6 part 3d).

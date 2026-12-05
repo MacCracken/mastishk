@@ -1314,3 +1314,20 @@ every row).
   accepted; 1,258 ok), the example identical on three targets, step 3c's 22 docs blocks built and run (57.7 s),
   warning-free; function coverage 99% (630 of 633); fuzz ok; P5 zero growth in both halves; surface parity 0
   missing; the ledger 325 of 325; `cyrius audit` clean.
+
+### 4.33 The release (M8 part 3, 2026-12-04)
+
+- **Parity at 2.0.0:** the corpus is unchanged since M7 (112,786 rows): 111,512 ok and 16 accepted (ADR 004) in
+  `tests/parity.tcyr`, 1,258 ok in `tests/parity_biochemistry.tcyr`, on x86_64 ELF, `--bounds`, PE and aarch64, with
+  0 failed, 0 measured and 0 pending. `gen.py --check` regenerates every row with 0 differences, and `mpfr_ref.py
+  --check` re-verifies the 2,680 class C and T rows against MPFR. The cross-checks against rasayan's and pravash's
+  recordings of Rust (logging, serde_json, rustc's Debug) find 0 differences.
+- **The surface and the tests:** 593 of 593 public items mapped, 325 of 325 Rust tests ported, the example identical
+  on three targets, and 22 docs blocks built and run.
+- **Speed** (`docs/benchmarks-rust-v-cyrius.md`, "At the release"): all 17 twins in one build, the median of five
+  runs, 10.0× to 18.6× Rust's time, each within 2.3% of its milestone's figure.
+- **The spec's text after the port:** `rust-old/src/` and `rust-old/examples/` equal the tag `1.3.0`'s `src/` and
+  `examples/` byte for byte (every file compared with `git show 1.3.0:<path>`). The generators can read the spec from
+  the tag once the directory is deleted (state.md, "Next").
+- **Gates:** `scripts/gates.sh` exits 0 in 616 s, warning-free; function coverage 99% (630 of 633); fuzz ok; P5 zero
+  growth in both halves; `cyrius audit` clean.

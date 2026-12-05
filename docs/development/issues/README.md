@@ -21,6 +21,12 @@ that are already open. None is new, and no open issue already carries a mastishk
 |---|---|---|
 | [fmt_float_buf midpoints](2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.addendum.md) | cyrius `docs/development/issues/2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.md` | in-range values next to a midpoint print the other digit (`0.15` at 1 decimal → `0.2`, Rust `0.1`); about half of the short decimals ending in 5; the example's guard |
 
+## Drafted at M8 part 3 (2026-12-04), not yet filed
+
+| Draft | Target | What it adds |
+|---|---|---|
+| [inline refuses helpers](2026-11-11-inline-refuses-small-numeric-helpers.addendum.md) | cyrius `docs/development/issues/2026-11-11-inline-refuses-small-numeric-helpers.md` | four of the 17 benchmark twins are mostly calls `#inline` refuses (10–15× Rust's); Rust's NaN-correct `min` / `max` / `clamp` must branch, at 205 call sites; M2b's hand-inlining as the measured payoff |
+
 ## Withdrawn at M1 part 3b (2026-12-02)
 
 A draft asking cyrius for a Grapheme_Extend property in `lib/unicode` (for Rust's `{:?}` of a str) was withdrawn

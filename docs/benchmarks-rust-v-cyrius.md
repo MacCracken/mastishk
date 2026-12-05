@@ -29,6 +29,46 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 | `composite_arousal` | 2.98 ns | 46 ns | 15.4× | M6 part 1 | Median of three (46 ns each run) at a load of 2.5–3.2, the `hpa_tick` control at 336–340 ns. On BrainState::default()'s states, which are the module Defaults (BrainState derives Default). Awake, so it takes the long branch: `is_asleep`, the profile's arousal, the circadian alertness and the sleep pressure, three of them with a NaN-correct clamp, then its own clamp, eight calls at ~3 ns each (the empty call is 3 ns) and no transcendental. Rust inlines all of it into a few flops. Over the plan's revised 3–12×: call overhead, not arithmetic |
 | `composite_stress` | 1.13 ns | 17 ns | 15.0× | M6 part 1 | Median of three (17 ns each run), as above: three loads, five flops, `_msk_min` and `_msk_clamp`. Over the revised 3–12× for the same reason as `composite_arousal` |
 
+## At the release (2.0.0, 2026-12-04)
+
+All 17 twins measured in one build (the one being tagged) and in one window: five `cyrius bench` runs on x86_64
+(6.7.18), 11:58 to 12:37, at a load average of 2.25–2.91. Each figure is the median of the five. The table above
+holds each twin's history, taken at different milestones on different days, so its ratios compare only roughly (see
+`hpa_tick`'s note). These ratios compare with one another.
+
+| Benchmark | Rust 1.3.0 | Cyrius 2.0.0 | Five runs | Ratio | The record above |
+|---|---:|---:|---:|---:|---|
+| `neurotransmitter_tick_all` | 67.07 ns | 786 ns | 769–833 | 11.7× | 774 ns, +1.6% |
+| `receptor_map_tick_occupied` | 64.00 ns | 677 ns | 663–700 | 10.6× | 667 ns, +1.5% |
+| `hpa_tick` | 29.17 ns | 334 ns | 331–435 | 11.5× | 329 ns, +1.5% |
+| `circuit_tick_4pop_5syn` | 95.22 ns | 1,161 ns | 1,129–1,164 | 12.2× | 1,158 ns, +0.3% |
+| `circuit_tick_32pop_64syn_inplace` | 166.16 ns | 3,037 ns | 2,951–3,138 | 18.3× | 2,983 ns, +1.8% |
+| `pharmacology_tick_3drugs` | 271.47 ns | 3,987 ns | 3,910–4,107 | 14.7× | 3,897 ns, +2.3% |
+| `pharmacology_tick_idle` | 20.82 ns | 209 ns | 206–414 | 10.0× | 212 ns, −1.4% |
+| `spiking_network_100n_300syn_tick_0_5ms` | 350.39 ns | 5,406 ns | 5,269–6,188 | 15.4× | 5,402 ns, +0.1% |
+| `spiking_network_100n_active_tick_0_5ms` | 850.04 ns | 9,023 ns | 8,819–9,043 | 10.6× | 8,993 ns, +0.3% |
+| `brain_state_tick` | 534.23 ns | 9,916 ns | 9,762–9,963 | 18.6× | 9,936 ns, −0.2% |
+| `brain_state_tick_with_drugs` | 785.70 ns | 12,655 ns | 12,472–12,744 | 16.1× | 12,657 ns, 0.0% |
+| `brain_state_tick_inplace` | 458.33 ns | 6,375 ns | 6,258–6,478 | 13.9× | 6,422 ns, −0.7% |
+| `brain_state_tick_with_drugs_inplace` | 651.72 ns | 8,641 ns | 8,461–8,669 | 13.3× | 8,713 ns, −0.8% |
+| `brain_state_tick_60s_substepped` | 27,045 ns | 381,671 ns | 372,612–385,287 | 14.1× | 390,224 ns, −2.2% |
+| `brain_mood_modifiers` | 18.13 ns | 217 ns | 210–218 | 12.0× | 221 ns, −1.8% |
+| `composite_arousal` | 2.98 ns | 46 ns | 45–46 | 15.4× | 46 ns, 0.0% |
+| `composite_stress` | 1.13 ns | 17 ns | 16–17 | 15.0× | 17 ns, 0.0% |
+
+- **The range:** 10.0× (`pharmacology_tick_idle`) to 18.6× (`brain_state_tick`). Six twins are inside the plan's
+  revised 3–12×, and eleven are over it. The rows above say where each twin's time goes:
+  - in the ticks, mostly correctly rounded `exp`, whose arguments repeat at a fixed `dt`, and `pow` in the Hill
+    curves; the deep clones add to it in the brain and circuit twins;
+  - in the composites, `brain_mood_modifiers` and the idle pharmacology tick, calls that Rust inlines.
+
+  The two remedies below address these.
+- **Against the record:** every figure is within 2.3% of the record above, which was taken at the milestone that
+  wrote or last changed each twin. Nothing since has moved one.
+- **Why five runs:** three twins each had one disturbed run (`pharmacology_tick_idle` 414 ns, `hpa_tick` 435 ns, the
+  quiet spiking network 6,188 ns). After three runs the idle twin's median was 275 ns. Its other four runs are
+  206–209 ns, in line with M5a's 211–212.
+
 ## The remedies the plan names (§3.4, P11)
 
 - **A bit-identical `exp` cache.** A tick's `exp` arguments repeat from tick to tick at a fixed `dt`, because each

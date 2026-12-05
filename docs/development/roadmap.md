@@ -1,10 +1,24 @@
 # Development Roadmap
 
-> **Status**: Released | **Current**: 1.3.0
+> **Status**: Released | **Current**: 2.0.0 (Cyrius). The Rust crate stays on crates.io as 1.x.
 >
-> **Next**: the port to Cyrius as 2.0.0, planned and accepted 2026-12-02 in
-> [mastishk-port-plan.md](mastishk-port-plan.md). The "Road to v2.0" items below follow the port, as
-> 2.2.x onward (plan §12).
+> **Done**: the port to Cyrius, released as 2.0.0 (2026-12-04) under
+> [mastishk-port-plan.md](mastishk-port-plan.md). The items below predate the port; plan §12 places them.
+
+## After 2.0.0 (plan §12)
+
+- **2.0.x** (no API change):
+  - the maintainer deletes `rust-old/`, after the generators read the spec from the tag `1.3.0` instead
+    ([`state.md`](state.md) says what reads it);
+  - `scripts/surface_parity.py` and `scripts/rust_test_ledger.py` retire, and their records stay;
+  - bhava moves to 2.0, in its own repository, as a Cyrius port or through the JSON boundary;
+  - the upstream drafts in [`issues/`](issues/) are filed and followed;
+  - performance work, beginning with the open `exp` cache decision ([`state.md`](state.md)).
+- **2.1.x**: the open accuracy follow-up below (exact region couplings), the SSRI late-rise caveat near saturation,
+  and the API refinements the port surfaced, such as parameter records for long argument lists.
+- **2.2.x onward**: the "Road to v2.0" list below (pharmacology, neuromodulators, regions, computational models).
+  Its version label predates the port, so it moves behind 2.0.0.
+- A deprecation notice for crates.io 1.3.x.
 
 ## Accuracy Follow-ups (P(-1) audit, 2026-11-20)
 

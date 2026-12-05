@@ -7,7 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk-port-plan.md`.
+## [2.0.0] - 2026-12-04
+
+mastishk 2.0.0 is a Cyrius library: the port of the Rust crate 1.3.0. The Rust crate stays frozen in `rust-old/` as
+the functional spec, and on crates.io as 1.x for Rust consumers. Every module, feature, test, benchmark and example of
+1.3.0 has a Cyrius counterpart, verified without running any Rust (ADR 001):
+- **The golden corpus:** 112,786 rows, each function's accurate value (the spec's formula in binary64 with correctly
+  rounded primitives, MPFR), pass on x86_64 ELF, Windows PE and aarch64. 16 JSON reader rows are accepted under
+  ADR 004.
+- **The Rust tests and surface:** 325 of 325 tests ported, and 593 of 593 public items mapped to their Cyrius names.
+- **The example and the docs:** the example's output is identical on three targets, and every code block in the
+  README and the guides builds and runs.
+- **The benchmarks:** each of 1.3.0's 17 has a Cyrius twin. At the release the twins take 10.0 to 18.6 times as
+  long as Rust's (`docs/benchmarks-rust-v-cyrius.md`). Most of the cost is correctly rounded f64 transcendentals
+  where Rust calls its f32 libm, and calls that rustc inlines.
+
+The plan of record is `docs/development/mastishk-port-plan.md`, and its decisions are ADRs 001–005.
+
+### Breaking
+- **A Cyrius library, not a Rust crate.** A consumer declares mastishk in `cyrius.cyml` and includes
+  `dist/mastishk.cyr` (`[lib]`: every module and logging), or `dist/mastishk-biochemistry.cyr` after rasayan 2.0.1's
+  bundle (`[lib.biochemistry]`). Rust consumers stay on 1.x.
+- **The API's shape** (ADR 002, 25 rows):
+  - `msk_` names (D4);
+  - f64 everywhere (D1, ADR 005);
+  - `MSK_ERR_*` codes in value-form `Result`s, and no aborts (D7);
+  - out-pointers for wide results;
+  - owned types with `_clone` and `_drop` (D8);
+  - integer enums;
+  - one f64 spiking clock (D13).
+- **Results differ from 1.3.0's** where its f32 arithmetic stalled or drifted (ADR 005). At 60 fps, 17 update
+  statements stall or drift by 1% or more: allostatic load stops at 0.5, receptor availability freezes, the PK clock
+  stops at 6.07 days, and a simulated day lasts 25.4 h. In 2.0 each follows its formula at every `dt`.
+- **Migration:** [`docs/guides/migration-2.0.md`](docs/guides/migration-2.0.md) maps every kind of Rust call onto
+  its Cyrius counterpart. 1.x JSON documents load unchanged.
 
 ### Changed
 - **The Rust crate moved to `rust-old/`** (M0 part 1). It is frozen at 1.3.0 as the functional spec, and read as text
@@ -15,9 +48,13 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
 - **The repository is a Cyrius project**: `cyrius.cyml` (toolchain 6.7.18, version from `VERSION`, optional rasayan
   2.0.1 behind `biochemistry`), a scaffold entry point with test, bench and fuzz stubs, and Cyrius CI and release
   workflows. `CLAUDE.md` now carries the Cyrius rules.
-
 - **`[deps]`** gains `sakshi`, `log` and `bayan` (M0 part 3b). Dependencies resolve with
   `cyrius deps --features biochemistry`, which locks and vendors rasayan 2.0.1.
+- **CI runs every gate a runner can** (M8 part 3). `ci.yml` ran the reference corpus, the build and the tests. It now
+  also runs the benchmarks, the fuzz harness, coverage (at least 80 % of functions), vet and audit. It also checks the
+  parity bookkeeping (surface and Rust-test ledger), the example's output against `basic.expected`, and the docs'
+  code. The PE and aarch64 runs and the cross-checks against sibling checkouts stay in `scripts/gates.sh`.
+  `release.yml`, which runs CI first, now resolves dependencies as CI does (`--locked --features biochemistry`).
 ### Added
 - **docs/adr/** — ADR 001 (the port, with decisions D1–D14), 002 (API divergences), 003 (correct rounding),
   004 (JSON and Debug) and 005 (f64 everywhere).
@@ -122,6 +159,12 @@ The port to Cyrius, which ships as 2.0.0. The plan is `docs/development/mastishk
   step 3c.
 - **LICENSE** — the GPL-3.0 text (the canonical `gpl-3.0.txt`, as rasayan carries it). `Cargo.toml` and
   `cyrius.cyml` declared GPL-3.0-only, but the repository had no license file, not even at 1.3.0.
+- **The release benchmark record** (M8 part 3) — all 17 twins in one build and one window, the median of five runs
+  (x86_64, load 2.25–2.91): 10.0× (`pharmacology_tick_idle`, 209 ns) to 18.6× (`brain_state_tick`, 9.92 µs) Rust's
+  time. Every twin is within 2.3% of the figure recorded at its milestone.
+- **Issue draft** (M8 part 3) — an addendum to cyrius's open `#inline` issue: four benchmark twins with no
+  transcendental take 10–15× Rust's time, nearly all of it calls that `#inline` refuses (more than two parameters, or
+  a branch). Rust's NaN-correct `min` / `max` / `clamp` must branch, at 205 call sites in `src/`.
 - **biochemistry** (M7 part 2, completing M7) — `src/biochemistry.cyr`, the port of `biochemistry.rs`, in the new
   `[lib.biochemistry]` bundle (`dist/mastishk-biochemistry.cyr`: `[lib]` plus the module; its consumer includes
   rasayan 2.0.1's bundle ahead of it, port plan D5):

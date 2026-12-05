@@ -47,7 +47,8 @@ jobs:
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
-        run: cyrius deps
+        # As CI resolves them: the lock's exact versions, rasayan 2.0.1 included.
+        run: cyrius deps --locked --features biochemistry
 
       - name: Build
         run: |
