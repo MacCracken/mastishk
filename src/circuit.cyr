@@ -257,12 +257,12 @@ fn _msk_circuit_ev_population(pop: *MskNeuralPopulation, idx) {
 
 # Adds the population at `pop` to the circuit, which takes it over as Rust's move does (*pop is emptied): Ok(its
 # index), or Err(MSK_ERR_OUT_OF_MEMORY) with *pop and the circuit unchanged. Mirrors `Circuit::add_population`, and its
-# DEBUG event.
+# DEBUG event, emitted once the population is in (a refusal logs nothing: Rust's push aborts before it logs; audit L1).
 #must_use
 fn msk_circuit_add_population(c: *MskCircuit, pop: *MskNeuralPopulation): Result {
     var idx = c.n_populations;
-    if (_msk_debug_on() == 1) { _msk_circuit_ev_population(pop, idx); }
     if (_msk_circuit_take_population(c, pop) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    if (_msk_debug_on() == 1) { _msk_circuit_ev_population(msk_circuit_population(c, idx), idx); }
     return Ok(idx);
 }
 
@@ -298,20 +298,27 @@ fn _msk_circuit_ev_synapse(from, to, weight: f64) {
 # Adds a synapse from population `from` to population `to`: Ok(0); Err(MSK_ERR_INVALID_CIRCUIT) when either index is
 # out of bounds (its reason, "synapse 0->99 out of bounds (population count: 1)", goes to the failure's DEBUG event);
 # or Err(MSK_ERR_OUT_OF_MEMORY). The circuit is unchanged on an error. Mirrors `Circuit::add_synapse`, and its DEBUG
-# event.
+# event, emitted once the synapse is in (a refusal logs nothing: Rust's push aborts before it logs; audit L1).
 #must_use
 fn msk_circuit_add_synapse(c: *MskCircuit, from, to, weight: f64): Result {
     var n = c.n_populations;
-    if (from < 0 || from >= n || to < 0 || to >= n) {
+    if (from < 0 || from >= n || to < 0 || to >= n) { return Err(_msk_circuit_synapse_refused(from, to, n)); }
+    if (_msk_circuit_push_synapse_raw(c, from, to, weight) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    if (_msk_debug_on() == 1) { _msk_circuit_ev_synapse(from, to, weight); }
+    return Ok(0);
+}
+
+# add_synapse's InvalidCircuit refusal for from → to among `n` populations: its reason as the failure's DEBUG event,
+# built in this frame and only when the event passes (audit L2). Returns MSK_ERR_INVALID_CIRCUIT.
+fn _msk_circuit_synapse_refused(from, to, n): i64 {
+    if (_msk_debug_on() == 1) {
         var hd[24];
         var b[160];
         var sb = _msk_sb_on(&hd, &b, 160);
         _msk_circuit_synapse_reason(default_alloc(), sb, from, to, n);
-        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8)));
+        return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
     }
-    if (_msk_debug_on() == 1) { _msk_circuit_ev_synapse(from, to, weight); }
-    if (_msk_circuit_push_synapse_raw(c, from, to, weight) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    return Ok(0);
+    return MSK_ERR_INVALID_CIRCUIT;
 }
 
 # Appends the synapse (from, to, weight) unchecked, as Rust's public `synapses` vector takes a hand-built Synapse:
@@ -628,7 +635,9 @@ fn _msk_neural_population_from_node(owner, v, w): i64 {
 #must_use
 fn msk_neural_population_from_json_a(a, buf, n, out: *MskNeuralPopulation): Result {
     var w[56];
-    var r = _msk_neural_population_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "NeuralPopulation", 16)); }
+    var r = _msk_neural_population_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "NeuralPopulation", 16)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_NP_SIZE);
@@ -657,11 +666,14 @@ fn _msk_synapse_from_node(v, w): i64 {
 }
 
 # Reads a Synapse from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with *out
-# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an
+# error.
 #must_use
 fn msk_synapse_from_json_a(a, buf, n, out: *MskSynapse): Result {
     var w[24];
-    if (_msk_synapse_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "Synapse", 7)); }
+    if (_msk_synapse_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "Synapse", 7));
     }
     _msk_copy(out, &w, 24);
@@ -725,7 +737,9 @@ fn _msk_circuit_from_node(owner, v, w): i64 {
 #must_use
 fn msk_circuit_from_json_a(a, buf, n, out: *MskCircuit): Result {
     var w[80];
-    var r = _msk_circuit_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "Circuit", 7)); }
+    var r = _msk_circuit_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "Circuit", 7)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_CI_SIZE);

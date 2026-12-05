@@ -362,12 +362,13 @@ fn msk_applied_modulation_to_json(sb, p: *MskAppliedModulation): Result {
 }
 
 # Reads an AppliedModulation from the `n`-byte document at `buf` by serde's rules (a save from before
-# serotonin_baseline_offset reads it as 0.0), its tree on allocator `a`: Ok(0) with *out filled, or
-# Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# serotonin_baseline_offset reads it as 0.0), its tree on allocator `a`: Ok(0) with *out filled,
+# Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_applied_modulation_from_json_a(a, buf, n, out: *MskAppliedModulation): Result {
     var w[32];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "AppliedModulation", 17)); }
     if (_msk_applied_modulation_from_node(v, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "AppliedModulation", 17));
     }
@@ -382,11 +383,13 @@ fn msk_applied_modulation_from_json(buf, n, out: *MskAppliedModulation): Result 
 }
 
 # A leaf type of `nf` required f64 fields named by `names` (`ty`, `tl` bytes, names it in the refusal), read from the
-# `n`-byte document at `buf` into the `nf` words at `out`: Ok(0), or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# `n`-byte document at `buf` into the `nf` words at `out`, its tree on allocator `a`: Ok(0), Err(MSK_ERR_DESERIALIZE),
+# or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn _msk_brain_leaf_from_json(a, buf, n, out, nf, names, ty, tl): Result {
     var w[24];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, ty, tl)); }
     if (_msk_jr_f64_fields(v, &w, nf, names) == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, ty, tl)); }
     memcpy(out, &w, 8 * nf);
     return Ok(0);
@@ -406,8 +409,8 @@ fn msk_sex_hormone_state_to_json(sb, p: *MskSexHormoneState): Result {
 }
 
 # Reads a SexHormoneState from the `n`-byte document at `buf` by serde's rules (both fields required; by name, or the
-# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_sex_hormone_state_from_json_a(a, buf, n, out: *MskSexHormoneState): Result {
     return _msk_brain_leaf_from_json(a, buf, n, out, 2, &_MSK_SEX_HORMONE_STATE_FIELDS, "SexHormoneState", 15);
@@ -435,8 +438,8 @@ fn msk_interoceptive_state_to_json(sb, p: *MskInteroceptiveState): Result {
 }
 
 # Reads an InteroceptiveState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
-# the 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# the 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_interoceptive_state_from_json_a(a, buf, n, out: *MskInteroceptiveState): Result {
     return _msk_brain_leaf_from_json(a, buf, n, out, 3, &_MSK_INTEROCEPTIVE_STATE_FIELDS, "InteroceptiveState", 18);
@@ -461,9 +464,9 @@ fn msk_age_profile_to_json(sb, p: *MskAgeProfile): Result {
     return msk_age_profile_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads an AgeProfile from the `n`-byte document at `buf` by serde's rules (age_years required; by name, or the
-# 1-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads an AgeProfile from the `n`-byte document at `buf` by serde's rules (age_years required; by name, or the 1-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_age_profile_from_json_a(a, buf, n, out: *MskAgeProfile): Result {
     return _msk_brain_leaf_from_json(a, buf, n, out, 1, &_MSK_AGE_PROFILE_FIELDS, "AgeProfile", 10);
@@ -488,9 +491,9 @@ fn msk_td_learner_to_json(sb, p: *MskTdLearner): Result {
     return msk_td_learner_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a TdLearner from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads a TdLearner from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the 3-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_td_learner_from_json_a(a, buf, n, out: *MskTdLearner): Result {
     return _msk_brain_leaf_from_json(a, buf, n, out, 3, &_MSK_TD_LEARNER_FIELDS, "TdLearner", 9);
@@ -516,8 +519,8 @@ fn msk_opponent_process_to_json(sb, p: *MskOpponentProcess): Result {
 }
 
 # Reads an OpponentProcess from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_opponent_process_from_json_a(a, buf, n, out: *MskOpponentProcess): Result {
     return _msk_brain_leaf_from_json(a, buf, n, out, 3, &_MSK_OPPONENT_PROCESS_FIELDS, "OpponentProcess", 15);
@@ -1703,7 +1706,9 @@ fn _msk_brain_state_from_node(owner, v, w): i64 {
 #must_use
 fn msk_brain_state_from_json_a(a, buf, n, out: *MskBrainState): Result {
     var w[2760];
-    var r = _msk_brain_state_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "BrainState", 10)); }
+    var r = _msk_brain_state_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BrainState", 10)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_BS_SIZE);

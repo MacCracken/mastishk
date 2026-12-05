@@ -553,6 +553,41 @@ fn aliasing_and_emptied() {
     return 0;
 }
 
+# Audit 2.0.1 (L1, L2): a refused add_population or add_synapse logs nothing at DEBUG (each event follows its push),
+# and a refusal at INFO emits nothing (its reason is built only when the event passes).
+fn refusals_log_nothing() {
+    test_group("circuit: refusals log nothing (audit 2.0.1)");
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_apply(LOG_DEBUG);
+    var r: MskCircuit;
+    msk_circuit_new_a(fail_after_n_allocs(0), &r);
+    var p: MskNeuralPopulation;
+    var t0, v0 = msk_neural_population_new(&p, "kept", 4, 0.3, 0.1, 1);
+    var before = _ev_count;
+    var t1, v1 = msk_circuit_add_population(&r, &p);
+    assert_eq(v1, MSK_ERR_OUT_OF_MEMORY, "add_population refused");
+    assert_eq(_ev_count, before, "and logged nothing");
+    msk_neural_population_drop(&p);
+    var c: MskCircuit;
+    msk_circuit_new_a(fail_after_n_allocs(1), &c);
+    var a = add_pop(&c, "A", 0.5, 0.1, 1);
+    var b = add_pop(&c, "B", 0.1, 0.1, 0);
+    assert_eq(_ev_is("mastishk::circuit: population added name=B idx=1 excitatory=false"), 1,
+      "the event names the population moved in");
+    before = _ev_count;
+    var t2, v2 = msk_circuit_add_synapse(&c, a, b, 0.5);
+    assert_eq(v2, MSK_ERR_OUT_OF_MEMORY, "add_synapse refused");
+    assert_eq(_ev_count, before, "and logged nothing");
+    _msk_log_apply(LOG_INFO);
+    var t3, v3 = msk_circuit_add_synapse(&c, 0, 99, 0.5);
+    assert_eq(v3, MSK_ERR_INVALID_CIRCUIT, "an index out of bounds at INFO: InvalidCircuit");
+    assert_eq(_ev_count, before, "with no event");
+    sakshi_clear_emit_hook();
+    msk_circuit_drop(&c);
+    msk_circuit_drop(&r);
+    return 0;
+}
+
 # Runs the circuit suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -578,6 +613,7 @@ fn main() {
     refused_growth();
     events();
     aliasing_and_emptied();
+    refusals_log_nothing();
     return assert_summary();
 }
 

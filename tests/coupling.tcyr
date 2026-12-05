@@ -693,6 +693,24 @@ fn field_addresses() {
     return 0;
 }
 
+# Audit 2.0.1 (T8, J1): RegionCouplingParams' own reader on the global heap reads its document back bit for bit; on an
+# arena too small for the tree it is OutOfMemory, not Deserialize.
+fn region_params_reader() {
+    test_group("coupling: RegionCouplingParams' reader (audit 2.0.1)");
+    var rp: MskRegionCouplingParams;
+    msk_region_coupling_params_default(&rp);
+    rp.bdnf_neurogenesis = 0.375;
+    var sb = str_builder_new();
+    var t, v = msk_region_coupling_params_to_json(sb, &rp);
+    var q: MskRegionCouplingParams;
+    var t2, v2 = msk_region_coupling_params_from_json(load64(sb), load64(sb + 8), &q);
+    assert_eq(is_err_result(t2), 0, "msk_region_coupling_params_from_json reads its own document");
+    assert_eq(memeq(&q, &rp, 56), 1, "every field bit for bit");
+    var t3, v3 = msk_region_coupling_params_from_json_a(arena_allocator(64), load64(sb), load64(sb + 8), &q);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "a 64-byte arena: OutOfMemory");
+    return 0;
+}
+
 # Runs the coupling suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -724,6 +742,7 @@ fn main() {
     refused_writers();
     events();
     field_addresses();
+    region_params_reader();
     return assert_summary();
 }
 

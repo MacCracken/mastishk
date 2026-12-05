@@ -418,12 +418,13 @@ fn msk_brain_mood_effect_to_json(sb, p: *MskBrainMoodEffect): Result {
 }
 
 # Reads a BrainMoodEffect from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 28-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 28-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_brain_mood_effect_from_json_a(a, buf, n, out: *MskBrainMoodEffect): Result {
     var w[224];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "BrainMoodEffect", 15)); }
     if (_msk_jr_f64_fields(v, &w, 28, &_MSK_BRAIN_MOOD_EFFECT_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BrainMoodEffect", 15));
     }

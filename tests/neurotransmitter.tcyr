@@ -299,6 +299,42 @@ fn field_addresses() {
     return 0;
 }
 
+# 1 when the `n` bytes at `p` all hold the byte `b`.
+fn all_bytes(p, n, b) {
+    var k = 0;
+    while (k < n) {
+        if (load8(p + k) != b) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Audit 2.0.1 (T8, J1): TransmitterState's own reader, on the global heap and on an arena: a write read back bit for
+# bit, an arena too small for the tree refused as OutOfMemory with *out untouched, a missing field as Deserialize.
+fn transmitter_state_json() {
+    test_group("neurotransmitter: TransmitterState's reader, its refusals (audit 2.0.1)");
+    var s: MskTransmitterState;
+    s.level = 0.7;
+    s.baseline = 0.5;
+    s.synthesis_rate = 0.02;
+    s.clearance_rate = 0.15;
+    var sb = str_builder_new();
+    var t, v = msk_transmitter_state_to_json(sb, &s);
+    var q: MskTransmitterState;
+    var t2, v2 = msk_transmitter_state_from_json(load64(sb), load64(sb + 8), &q);
+    assert_eq(is_err_result(t2), 0, "msk_transmitter_state_from_json reads its own document");
+    assert_eq(memeq(&q, &s, 32), 1, "every field bit for bit");
+    var keep: MskTransmitterState;
+    memset(&keep, 17, 32);
+    var t3, v3 = msk_transmitter_state_from_json_a(arena_allocator(64), load64(sb), load64(sb + 8), &keep);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "a 64-byte arena: OutOfMemory, not Deserialize");
+    assert_eq(all_bytes(&keep, 32, 17), 1, "*out untouched");
+    var t4, v4 = msk_transmitter_state_from_json_a(arena_allocator(65536), "{\"level\":0.5}", 13, &keep);
+    assert_eq(v4, MSK_ERR_DESERIALIZE, "a missing field: Deserialize");
+    assert_eq(all_bytes(&keep, 32, 17), 1, "*out untouched again");
+    return 0;
+}
+
 # Runs the neurotransmitter suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -318,6 +354,7 @@ fn main() {
     stress_raises_arousal();
     events();
     field_addresses();
+    transmitter_state_json();
     return assert_summary();
 }
 

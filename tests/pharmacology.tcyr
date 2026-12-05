@@ -1240,6 +1240,58 @@ fn aliasing_and_emptied() {
     return 0;
 }
 
+# 1 when the `n` bytes at `p` all hold the byte `b`.
+fn all_bytes(p, n, b) {
+    var k = 0;
+    while (k < n) {
+        if (load8(p + k) != b) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# Audit 2.0.1 (T8, J1, L1): ActiveDrug's own reader on the global heap; an owned type's tree refused on its arena is
+# OutOfMemory with *out untouched; a refused administer logs nothing (its DEBUG event follows the push).
+fn reader_and_refusal_events() {
+    test_group("pharmacology: ActiveDrug's reader, a refused tree, a refused administer (audit 2.0.1)");
+    var dp: MskDrugProfile;
+    preset(&dp, 3);
+    var ad: MskActiveDrug;
+    msk_active_drug_new(&ad, &dp, 0.6);
+    var sb = str_builder_new();
+    var t, v = msk_active_drug_to_json(sb, &ad);
+    var back: MskActiveDrug;
+    var t2, v2 = msk_active_drug_from_json(load64(sb), load64(sb + 8), &back);
+    assert_eq(is_err_result(t2), 0, "msk_active_drug_from_json reads its own document");
+    var dose: f64 = back.dose;
+    var want: f64 = ad.dose;
+    assert_eq(load64(&dose) == load64(&want), 1, "the dose bit for bit");
+    var named = back.profile.name_len == 10 && memeq(back.profile.name, "alprazolam", 10) == 1;
+    assert_eq(named, 1, "the profile's name");
+    var keep: MskActiveDrug;
+    memset(&keep, 17, 112);
+    var t3, v3 = msk_active_drug_from_json_a(arena_allocator(64), load64(sb), load64(sb + 8), &keep);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "a 64-byte arena: OutOfMemory, not Deserialize");
+    assert_eq(all_bytes(&keep, 112, 17), 1, "*out untouched");
+    msk_active_drug_drop(&ad);
+    msk_active_drug_drop(&back);
+    sakshi_set_emit_hook(&_ph_ev_hook);
+    _msk_log_apply(LOG_DEBUG);
+    var ps: MskPharmacologyState;
+    var t4, v4 = msk_pharmacology_state_default_a(fail_after_n_allocs(1), &ps);
+    var dp2: MskDrugProfile;
+    preset(&dp2, 3);
+    var before = _ph_ev_count;
+    var t5, v5 = msk_pharmacology_state_administer(&ps, &dp2, 0.5);
+    assert_eq(v5, MSK_ERR_OUT_OF_MEMORY, "administer refused");
+    assert_eq(_ph_ev_count, before, "and logged nothing");
+    _msk_log_apply(LOG_INFO);
+    sakshi_clear_emit_hook();
+    msk_drug_profile_drop(&dp2);
+    msk_pharmacology_state_drop(&ps);
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1285,6 +1337,7 @@ fn main() {
     pharmacology_serde_roundtrip();
     field_addresses();
     aliasing_and_emptied();
+    reader_and_refusal_events();
     return assert_summary();
 }
 

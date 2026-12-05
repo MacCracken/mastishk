@@ -331,12 +331,14 @@ fn _msk_hpa_kinetics_from_node(v, w): i64 {
     return _msk_jr_f64_fields_opt(v, w, 10, &_MSK_HPA_KINETICS_FIELDS, 0);
 }
 
-# Reads an HpaKinetics from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with
-# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Reads an HpaKinetics from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with *out
+# filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an
+# error.
 #must_use
 fn msk_hpa_kinetics_from_json_a(a, buf, n, out: *MskHpaKinetics): Result {
     var w[80];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "HpaKinetics", 11)); }
     if (_msk_hpa_kinetics_from_node(v, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "HpaKinetics", 11));
     }
@@ -414,11 +416,13 @@ fn _msk_hpa_state_from_node(v, w): i64 {
 }
 
 # Reads an HpaState from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with *out
-# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an
+# error.
 #must_use
 fn msk_hpa_state_from_json_a(a, buf, n, out: *MskHpaState): Result {
     var w[136];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "HpaState", 8)); }
     if (_msk_hpa_state_from_node(v, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "HpaState", 8));
     }

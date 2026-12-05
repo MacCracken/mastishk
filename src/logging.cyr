@@ -104,9 +104,11 @@ fn _msk_log_word(p, n, plus): i64 {
 }
 
 # The level a MASTISHK_LOG-style list [p, p + n) names (the header's rules), `empty` for a list with no item, or -1
-# when an item is refused.
+# when an item is refused, or when the text is no text: a negative length, or a null `p` with a positive one (audit
+# J6; Rust's `&str` is never null).
 #must_use
 fn _msk_log_list(p, n, empty): i64 {
+    if (n < 0 || (p == 0 && n > 0)) { return 0 - 1; }
     var global = 0 - 1;
     var target = 0 - 1;
     var at = 0;
@@ -144,7 +146,7 @@ fn _msk_log_list(p, n, empty): i64 {
 }
 
 # The level a MASTISHK_LOG value [p, p + n) names: LOG_TRACE … LOG_ERROR or MSK_LOG_OFF (also for a value with no
-# item, `""` or `","`), or -1 when the port refuses it (the header's rules).
+# item, `""` or `","`), or -1 when the port refuses it (the header's rules), a null `p` with a positive `n` included.
 #must_use
 fn msk_log_parse(p, n): i64 {
     return _msk_log_list(p, n, MSK_LOG_OFF);
@@ -152,16 +154,25 @@ fn msk_log_parse(p, n): i64 {
 
 # The level logging gets from a MASTISHK_LOG value [env, env + env_len) (env 0: the variable is unset) and the default
 # `default_level` (a C string): the value's when the port reads it, else the default's (ERROR for a default with no
-# item, or one the port refuses). Mirrors the filter `logging::init_with_level` builds; changes nothing.
+# item, or one the port refuses, a null one included). Mirrors the filter `logging::init_with_level` builds; changes
+# nothing.
 #must_use
 fn msk_log_level_of(env, env_len, default_level): i64 {
     if (env != 0) {
         var lv = _msk_log_list(env, env_len, MSK_LOG_OFF);
         if (lv >= 0) { return lv; }
     }
-    var dl = _msk_log_list(default_level, strlen(default_level), LOG_ERROR);
+    var dl = _msk_log_default(default_level);
     if (dl >= 0) { return dl; }
     return LOG_ERROR;
+}
+
+# The level the default `default_level` (a C string) names, ERROR for one with no item, or -1 when the port refuses
+# it: its text, or a null pointer.
+#must_use
+fn _msk_log_default(default_level): i64 {
+    if (default_level == 0) { return 0 - 1; }
+    return _msk_log_list(default_level, strlen(default_level), LOG_ERROR);
 }
 
 # Applies a level to lib/log.cyr and sakshi. MSK_LOG_OFF sets sakshi below its FATAL level, so no event passes.
@@ -175,13 +186,30 @@ fn _msk_log_apply(level): i64 {
     return level;
 }
 
+# MASTISHK_LOG's value, read once per process: 0 before the first read. The stdlib's getenv allocates a copy of the
+# value on each call (4 KiB on Windows) from the global heap, which never frees, so a repeated init would grow the
+# heap by a copy each time (audit J2). The environment the stdlib reads is fixed at exec, so one read is the value.
+var _msk_log_env_read = 0;
+var _msk_log_env = 0;
+
+# MASTISHK_LOG's value (a C string), or 0 when it is unset (or its copy was refused). The first call reads it.
+#must_use
+fn _msk_log_env_value(): i64 {
+    if (_msk_log_env_read == 0) {
+        _msk_log_env = getenv("MASTISHK_LOG");
+        _msk_log_env_read = 1;
+    }
+    return _msk_log_env;
+}
+
 # Sets mastishk's log level from MASTISHK_LOG, or from `default_level` (a C string) when the variable is unset or
 # names what the port refuses; a default the port refuses is ERROR. Each refusal warns once (after the level is
 # applied, so a level above WARN hides it). Returns the level applied: LOG_TRACE … LOG_ERROR or MSK_LOG_OFF. Safe to
 # call again: the later call's level replaces the earlier one (Rust keeps the first subscriber; its level never
-# changes). Mirrors `logging::init_with_level`.
+# changes). Mirrors `logging::init_with_level`. Not thread-safe: it sets the process's log level, and the first call
+# reads the environment (SECURITY.md); call it before starting threads.
 fn msk_log_init_with_level(default_level): i64 {
-    var env = getenv("MASTISHK_LOG");
+    var env = _msk_log_env_value();
     var en = 0;
     if (env != 0) { en = strlen(env); }
     var lv = msk_log_level_of(env, en, default_level);
@@ -191,7 +219,7 @@ fn msk_log_init_with_level(default_level): i64 {
         env_refused = 1;
         log_warn("mastishk: MASTISHK_LOG refused (not a list of levels or mastishk=<level>): default used");
     }
-    if ((env == 0 || env_refused == 1) && _msk_log_list(default_level, strlen(default_level), LOG_ERROR) < 0) {
+    if ((env == 0 || env_refused == 1) && _msk_log_default(default_level) < 0) {
         log_warn("mastishk: default log level refused: error used");
     }
     return lv;

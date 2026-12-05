@@ -27,6 +27,12 @@ that are already open. None is new, and no open issue already carries a mastishk
 |---|---|---|
 | [inline refuses helpers](2026-11-11-inline-refuses-small-numeric-helpers.addendum.md) | cyrius `docs/development/issues/2026-11-11-inline-refuses-small-numeric-helpers.md` | four of the 17 benchmark twins are mostly calls `#inline` refuses (10–15× Rust's); Rust's NaN-correct `min` / `max` / `clamp` must branch, at 205 call sites; M2b's hand-inlining as the measured payoff |
 
+## Drafted at 2.0.1 part 3 (2026-12-05), not yet filed
+
+| Draft | Target | What it adds |
+|---|---|---|
+| [f64 parse exponent digits](2026-11-17-f64-parse-drops-exponent-digits-past-six.addendum.md) | cyrius `docs/development/issues/2026-11-17-f64-parse-drops-exponent-digits-past-six.md` | mastishk as a third consumer (audit J7): through a public reader, a token worth exactly 1.0 reads as 0.0, and another is refused; leading zeros in the exponent are harmless |
+
 ## Withdrawn at M1 part 3b (2026-12-02)
 
 A draft asking cyrius for a Grapheme_Extend property in `lib/unicode` (for Rust's `{:?}` of a str) was withdrawn

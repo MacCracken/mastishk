@@ -320,11 +320,13 @@ fn _msk_circadian_state_from_node(v, w): i64 {
 }
 
 # Reads a CircadianState from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with
-# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on
+# an error.
 #must_use
 fn msk_circadian_state_from_json_a(a, buf, n, out: *MskCircadianState): Result {
     var w[56];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "CircadianState", 14)); }
     if (_msk_circadian_state_from_node(v, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "CircadianState", 14));
     }

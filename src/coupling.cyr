@@ -646,13 +646,15 @@ fn msk_circuit_gain_params_to_json(sb, p: *MskCircuitGainParams): Result {
     return msk_circuit_gain_params_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a CircuitGainParams from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
-# the 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with
-# *out untouched.
+# Reads a CircuitGainParams from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_circuit_gain_params_from_json_a(a, buf, n, out: *MskCircuitGainParams): Result {
     var w[32];
-    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 4, &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "CircuitGainParams", 17)); }
+    if (_msk_jr_f64_fields(jv, &w, 4, &_MSK_CIRCUIT_GAIN_PARAMS_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "CircuitGainParams", 17));
     }
     _msk_copy(out, &w, 32);
@@ -680,13 +682,15 @@ fn msk_region_coupling_params_to_json(sb, p: *MskRegionCouplingParams): Result {
     return msk_region_coupling_params_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a RegionCouplingParams from the `n`-byte document at `buf` by serde's rules (every field required; by name,
-# or the 7-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with
-# *out untouched.
+# Reads a RegionCouplingParams from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
+# the 7-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_region_coupling_params_from_json_a(a, buf, n, out: *MskRegionCouplingParams): Result {
     var w[56];
-    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 7, &_MSK_REGION_COUPLING_PARAMS_FIELDS) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "RegionCouplingParams", 20)); }
+    if (_msk_jr_f64_fields(jv, &w, 7, &_MSK_REGION_COUPLING_PARAMS_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "RegionCouplingParams", 20));
     }
     _msk_copy(out, &w, 56);
@@ -769,12 +773,15 @@ fn _msk_coupling_params_from_node(v, w): i64 {
     return 1;
 }
 
-# Reads a CouplingParams from the `n`-byte document at `buf` by serde's rules (_msk_coupling_params_from_node), its
-# tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Reads a CouplingParams from the `n`-byte document at `buf` by serde's rules (_msk_coupling_params_from_node), its tree
+# on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the
+# tree; *out is untouched on an error.
 #must_use
 fn msk_coupling_params_from_json_a(a, buf, n, out: *MskCouplingParams): Result {
     var w[152];
-    if (_msk_coupling_params_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "CouplingParams", 14)); }
+    if (_msk_coupling_params_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "CouplingParams", 14));
     }
     _msk_copy(out, &w, 152);

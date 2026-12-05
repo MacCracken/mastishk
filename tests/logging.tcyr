@@ -310,6 +310,32 @@ fn extremes() {
     return 0;
 }
 
+# Audit 2.0.1 (J6, J2): a null C string or a negative length is refused where 2.0.0 faulted, a null default is ERROR,
+# and inits after the first allocate nothing (MASTISHK_LOG is read once per process).
+fn null_texts_and_reinit() {
+    test_group("logging: null texts, repeated inits (audit 2.0.1)");
+    assert_eq(msk_log_parse(0, 5), 0 - 1, "msk_log_parse(0, 5): refused");
+    assert_eq(msk_log_parse(0, 0), MSK_LOG_OFF, "msk_log_parse(0, 0): no item, off");
+    assert_eq(msk_log_parse("info", 0 - 1), 0 - 1, "a negative length: refused");
+    assert_eq(msk_log_level_of(0, 0, 0), LOG_ERROR, "a null default: error");
+    assert_eq(msk_log_level_of(0, 7, "warn"), LOG_WARN, "env 0 is unset, whatever its length");
+    assert_eq(msk_log_level_of("debug", 0 - 1, "warn"), LOG_WARN, "a negative-length value: the default");
+    var env = _msk_log_env_value();
+    var en = 0;
+    if (env != 0) { en = strlen(env); }
+    assert_eq(msk_log_init_with_level(0), msk_log_level_of(env, en, 0), "msk_log_init_with_level(0)");
+    var first = msk_log_init();
+    var used = alloc_used();
+    var k = 0;
+    while (k < 100) {
+        var lv = msk_log_init();
+        k = k + 1;
+    }
+    assert_eq(alloc_used(), used, "a hundred more inits: no heap byte");
+    assert_eq(_msk_log_env_value() == env, 1, "the value, read once");
+    return 0;
+}
+
 # Runs the logging suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -319,6 +345,7 @@ fn main() {
     init();
     events();
     extremes();
+    null_texts_and_reinit();
     return assert_summary();
 }
 

@@ -133,13 +133,14 @@ fn msk_inflammation_state_to_json(sb, p: *MskInflammationState): Result {
     return msk_inflammation_state_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads an InflammationState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
-# the 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads an InflammationState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
+# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_inflammation_state_from_json_a(a, buf, n, out: *MskInflammationState): Result {
     var w[32];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "InflammationState", 17)); }
     if (_msk_jr_f64_fields(v, &w, 4, &_MSK_INFLAMMATION_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "InflammationState", 17));
     }

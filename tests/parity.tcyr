@@ -332,10 +332,13 @@ fn _par_has_neg_zero_int(p, n): i64 {
     return 0;
 }
 
-# 1 when bayan's last parse error is one of its filed gaps against serde_json: a repeated key, an integer past i64,
-# nesting past 128, a lone surrogate escape.
+# 1 when bayan's own parse of the `n`-byte document at `p` (on allocator `a`) refuses it for one of its filed gaps
+# against serde_json: a repeated key, an integer past i64, nesting past 128, a lone surrogate escape. The readers parse
+# with a stack-local state (audit J1) and leave bayan's global error alone, so the row's document is parsed again here,
+# by the form that records it.
 #must_use
-fn _par_bayan_gap(): i64 {
+fn _par_bayan_gap(a, p, n): i64 {
+    if (bayan_json_v_parse_buf_a(a, p, n) != 0) { return 0; }
     var m = bayan_json_last_error();
     if (strstr(m, "duplicate key") >= 0) { return 1; }
     if (strstr(m, "out of range for i64") >= 0) { return 1; }
@@ -366,7 +369,7 @@ fn _par_json_read(fp, fl): i64 {
     _par_json_gap = _par_has_neg_zero_int(p, n);
     var v = _msk_jr_parse(a, p, n);
     if (v == 0) {
-        if (_par_bayan_gap() == 1) { _par_json_gap = 1; }
+        if (_par_bayan_gap(a, p, n) == 1) { _par_json_gap = 1; }
         _par_got_err(MSK_ERR_DESERIALIZE);
         return 1;
     }

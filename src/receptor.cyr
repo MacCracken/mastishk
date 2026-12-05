@@ -488,12 +488,14 @@ fn msk_transporter_type_to_json(sb, k): Result {
     return msk_transporter_type_to_json_a(default_alloc(), sb, k);
 }
 
-# Reads a TransporterType from the `n`-byte document at `buf` (`"Sert"` or `{"Sert":null}`), its tree on allocator
-# `a`: Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+# Reads a TransporterType from the `n`-byte document at `buf` (`"Sert"` or `{"Sert":null}`), its tree on allocator `a`:
+# Ok(0) with the variant's value in the word at `out`, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a`
+# refuses the tree; the word is untouched on an error.
 #must_use
 fn msk_transporter_type_from_json_a(a, buf, n, out): Result {
     var kw[8];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "TransporterType", 15)); }
     if (_msk_jr_unit(v, &_MSK_TRANSPORTER_TYPE_NAMES, MSK_TRANSPORTER_TYPE_COUNT, &kw) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "TransporterType", 15));
     }
@@ -522,11 +524,13 @@ fn msk_receptor_subtype_to_json(sb, k): Result {
 }
 
 # Reads a ReceptorSubtype from the `n`-byte document at `buf` (`"GabaA"` or `{"GabaA":null}`), its tree on allocator
-# `a`: Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+# `a`: Ok(0) with the variant's value in the word at `out`, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when
+# `a` refuses the tree; the word is untouched on an error.
 #must_use
 fn msk_receptor_subtype_from_json_a(a, buf, n, out): Result {
     var kw[8];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "ReceptorSubtype", 15)); }
     if (_msk_jr_unit(v, &_MSK_RECEPTOR_SUBTYPE_NAMES, MSK_RECEPTOR_SUBTYPE_COUNT, &kw) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorSubtype", 15));
     }
@@ -554,11 +558,13 @@ fn msk_receptor_state_to_json(sb, p: *MskReceptorState): Result {
 }
 
 # Reads a ReceptorState from the `n`-byte document at `buf` by serde's rules (every field required), its tree on
-# allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the
+# tree; *out is untouched on an error.
 #must_use
 fn msk_receptor_state_from_json_a(a, buf, n, out: *MskReceptorState): Result {
     var w[48];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "ReceptorState", 13)); }
     if (_msk_jr_f64_fields(v, &w, 6, &_MSK_RECEPTOR_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorState", 13));
     }
@@ -586,13 +592,14 @@ fn msk_receptor_occupancies_to_json(sb, p: *MskReceptorOccupancies): Result {
     return msk_receptor_occupancies_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads ReceptorOccupancies from the `n`-byte document at `buf` by serde's rules (every field required: the struct
-# has no serde default), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads ReceptorOccupancies from the `n`-byte document at `buf` by serde's rules (every field required: the struct has
+# no serde default), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_receptor_occupancies_from_json_a(a, buf, n, out: *MskReceptorOccupancies): Result {
     var w[152];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "ReceptorOccupancies", 19)); }
     if (_msk_jr_f64_fields(v, &w, MSK_RECEPTOR_SUBTYPE_COUNT, &_MSK_RECEPTOR_OCCUPANCIES_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorOccupancies", 19));
     }
@@ -676,12 +683,14 @@ fn _msk_rcm_from_node(v, w): i64 {
     return 0;
 }
 
-# Reads a ReceptorMap from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
-# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Reads a ReceptorMap from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with *out
+# filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an
+# error.
 #must_use
 fn msk_receptor_map_from_json_a(a, buf, n, out: *MskReceptorMap): Result {
     var w[912];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "ReceptorMap", 11)); }
     if (_msk_rcm_from_node(v, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorMap", 11));
     }

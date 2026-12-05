@@ -395,12 +395,14 @@ fn msk_transmitter_state_to_json(sb, p: *MskTransmitterState): Result {
     return msk_transmitter_state_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a TransmitterState from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0)
-# with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Reads a TransmitterState from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`): Ok(0) with
+# *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on
+# an error.
 #must_use
 fn msk_transmitter_state_from_json_a(a, buf, n, out: *MskTransmitterState): Result {
     var w[32];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "TransmitterState", 16)); }
     if (_msk_jr_f64_fields(v, &w, 4, _MSK_TS_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "TransmitterState", 16));
     }
@@ -491,11 +493,13 @@ fn _msk_ntp_from_node(v, w): i64 {
 }
 
 # Reads a NeurotransmitterProfile from the `n`-byte document at `buf` by serde's rules (its tree on allocator `a`):
-# Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is
+# untouched on an error.
 #must_use
 fn msk_neurotransmitter_profile_from_json_a(a, buf, n, out: *MskNeurotransmitterProfile): Result {
     var w[392];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "NeurotransmitterProfile", 23)); }
     if (_msk_ntp_from_node(v, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "NeurotransmitterProfile", 23));
     }

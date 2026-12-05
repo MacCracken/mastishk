@@ -176,9 +176,10 @@ fn _msk_name_at(names, count, k): cstring {
 }
 
 # ── readers ──
-# Readers parse with bayan's value tree on the caller's allocator (`bayan_json_v_parse_buf_a`; an arena reset per
-# document keeps nothing past what the caller resets) and apply serde's derive rules, as serde_json 1.0.154 applies
-# them (tests/golden/json.tsv; scripts/oracle/json_xcheck.py compares the model with serde_json's own decisions):
+# Readers parse with bayan's value tree on the caller's allocator (`_msk_jr_doc`, bayan's reentrant parse with its
+# state on the stack, so a read writes none of bayan's globals; an arena reset per document keeps nothing past what the
+# caller resets) and apply serde's derive rules, as serde_json 1.0.154 applies them (tests/golden/json.tsv;
+# scripts/oracle/json_xcheck.py compares the model with serde_json's own decisions):
 # - a struct reads from an object, by field name (any order; unknown fields ignored, however deep) or from an array of
 #   exactly its field count (by position, serde's sequence form); a missing field (unless the codec has a default for
 #   it), a field of the wrong JSON type, a repeated field, or a key that is not valid UTF-8 refuses the document;
@@ -193,11 +194,14 @@ fn _msk_name_at(names, count, k): cstring {
 # - a raw control byte (U+0000–U+001F unescaped) in any string, read or not, refuses the document (serde_json scans
 #   every string; bayan accepts them: its filed issue). An unread string's UTF-8 is not checked, as serde_json skips
 #   it unread.
-# A refusal is a 0 from each helper; a codec returns Err(MSK_ERR_DESERIALIZE). Where bayan refuses what serde_json
-# reads — a repeated key in an unread member, an integer at or past 2^63, nesting past 128 levels in an unread member,
-# a lone surrogate escape in an unread string — the document is refused, and an integer `-0` reads as +0 (serde_json:
-# −0.0 for an f64, a refusal for an integer). Each is a filed bayan issue and an ADR 004 mapped row; none appears in
-# a document serde_json writes.
+# A refusal is a 0 from each helper; a codec returns Err(MSK_ERR_DESERIALIZE). A tree the allocator refuses is
+# Err(MSK_ERR_OUT_OF_MEMORY) from the parse, before any field is read (audit J1). Where bayan refuses what serde_json
+# reads — a repeated key in an unread member, an integer outside i64 (at or past 2^63, or below −2^63), nesting past
+# 128 levels in an unread member, a lone surrogate escape in an unread string — the document is refused, and an
+# integer `-0` reads as +0 (serde_json: −0.0 for an f64, a refusal for an integer). Each is a filed bayan issue and an
+# ADR 004 mapped row; none appears in a document serde_json writes. So is the stdlib's float parse under bayan, which
+# keeps six digits of an exponent: a token of about 100 KB whose 7-digit exponent its mantissa's offset brings back in
+# range reads as if the exponent were cut (a filed cyrius issue; audit J7).
 
 # 1 when the `n` bytes at `p` are well-formed UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing past
 # U+10FFFF), else 0: no ill-formed subpart (_msk_utf8_next).
@@ -236,13 +240,36 @@ fn _msk_jr_raw_ok(buf, n): i64 {
     return 1;
 }
 
-# The value tree of the `n`-byte document at `buf`, built on allocator `a`, or 0 when it is not one JSON value (or
-# holds a raw control byte in a string).
+# 1 when bayan's parse error `msg` (a C string) is an allocation refused, else 0. bayan words every one "out of memory
+# ..." ("in object", "in array", "building a number", ...), and compares the text itself where it must tell one apart.
+#must_use
+fn _msk_jr_oom_text(msg): i64 {
+    if (msg == 0 || strlen(msg) < 13) { return 0; }
+    return memeq(msg, "out of memory", 13);
+}
+
+# The value tree of the `n`-byte document at `buf`, built on allocator `a`: Ok(the tree), or
+# Err(MSK_ERR_DESERIALIZE) when it is not one JSON value (or holds a raw control byte in a string), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refused part of the tree: an arena too small for the document is not a
+# malformed document (audit J1). The parser's state is a stack local (bayan's reentrant form), so a read writes none
+# of bayan's globals: its `bayan_json_last_error()` slots keep what the caller's own parse last left there.
+#must_use
+fn _msk_jr_doc(a, buf, n): Result {
+    if (buf == 0 || n < 0) { return Err(MSK_ERR_DESERIALIZE); }
+    if (_msk_jr_raw_ok(buf, n) == 0) { return Err(MSK_ERR_DESERIALIZE); }
+    var ps[_JP_STATE_SIZE];
+    var v = bayan_json_v_parse_ctx_a(a, &ps, buf, n);
+    if (v != 0) { return Ok(v); }
+    if (_msk_jr_oom_text(bayan_json_state_error(&ps)) == 1) { return Err(MSK_ERR_OUT_OF_MEMORY); }
+    return Err(MSK_ERR_DESERIALIZE);
+}
+
+# _msk_jr_doc's tree, or 0 on either refusal: for the tests and the fuzz harness, which build trees directly.
 #must_use
 fn _msk_jr_parse(a, buf, n): i64 {
-    if (buf == 0 || n < 0) { return 0; }
-    if (_msk_jr_raw_ok(buf, n) == 0) { return 0; }
-    return bayan_json_v_parse_buf_a(a, buf, n);
+    var t, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(t) == 1) { return 0; }
+    return v;
 }
 
 # The form of struct node `v` with `nfields` fields: 1 an object whose keys are valid UTF-8, 2 an array of exactly

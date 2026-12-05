@@ -146,13 +146,14 @@ fn msk_pfc_state_to_json(sb, p: *MskPfcState): Result {
     return msk_pfc_state_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a PfcState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads a PfcState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the 5-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_pfc_state_from_json_a(a, buf, n, out: *MskPfcState): Result {
     var w[40];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "PfcState", 8)); }
     if (_msk_jr_f64_fields(v, &w, 5, &_MSK_PFC_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "PfcState", 8));
     }
@@ -320,12 +321,13 @@ fn msk_amygdala_state_to_json(sb, p: *MskAmygdalaState): Result {
 }
 
 # Reads an AmygdalaState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_amygdala_state_from_json_a(a, buf, n, out: *MskAmygdalaState): Result {
     var w[40];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "AmygdalaState", 13)); }
     if (_msk_jr_f64_fields(v, &w, 5, &_MSK_AMYGDALA_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "AmygdalaState", 13));
     }
@@ -454,12 +456,13 @@ fn msk_hippocampus_state_to_json(sb, p: *MskHippocampusState): Result {
 }
 
 # Reads a HippocampusState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_hippocampus_state_from_json_a(a, buf, n, out: *MskHippocampusState): Result {
     var w[40];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "HippocampusState", 16)); }
     if (_msk_jr_f64_fields(v, &w, 5, &_MSK_HIPPOCAMPUS_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "HippocampusState", 16));
     }
@@ -608,12 +611,13 @@ fn msk_basal_ganglia_state_to_json(sb, p: *MskBasalGangliaState): Result {
 }
 
 # Reads a BasalGangliaState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_basal_ganglia_state_from_json_a(a, buf, n, out: *MskBasalGangliaState): Result {
     var w[40];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "BasalGangliaState", 17)); }
     if (_msk_jr_f64_fields(v, &w, 5, &_MSK_BASAL_GANGLIA_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BasalGangliaState", 17));
     }
@@ -761,12 +765,13 @@ fn msk_cerebellum_state_to_json(sb, p: *MskCerebellumState): Result {
 }
 
 # Reads a CerebellumState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_cerebellum_state_from_json_a(a, buf, n, out: *MskCerebellumState): Result {
     var w[40];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "CerebellumState", 15)); }
     if (_msk_jr_f64_fields(v, &w, 5, &_MSK_CEREBELLUM_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "CerebellumState", 15));
     }
@@ -907,12 +912,13 @@ fn msk_reward_circuit_state_to_json(sb, p: *MskRewardCircuitState): Result {
 }
 
 # Reads a RewardCircuitState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 5-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_reward_circuit_state_from_json_a(a, buf, n, out: *MskRewardCircuitState): Result {
     var w[40];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "RewardCircuitState", 18)); }
     if (_msk_jr_f64_fields(v, &w, 5, &_MSK_REWARD_CIRCUIT_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "RewardCircuitState", 18));
     }
@@ -1038,13 +1044,14 @@ fn msk_locus_coeruleus_state_to_json(sb, p: *MskLocusCoeruleusState): Result {
     return msk_locus_coeruleus_state_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a LocusCoeruleusState from the `n`-byte document at `buf` by serde's rules (every field required; by name,
-# or the 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with
-# *out untouched.
+# Reads a LocusCoeruleusState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or
+# the 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_locus_coeruleus_state_from_json_a(a, buf, n, out: *MskLocusCoeruleusState): Result {
     var w[24];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "LocusCoeruleusState", 19)); }
     if (_msk_jr_f64_fields(v, &w, 3, &_MSK_LOCUS_COERULEUS_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "LocusCoeruleusState", 19));
     }
@@ -1146,13 +1153,14 @@ fn msk_raphe_state_to_json(sb, p: *MskRapheState): Result {
     return msk_raphe_state_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a RapheState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads a RapheState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the 2-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_raphe_state_from_json_a(a, buf, n, out: *MskRapheState): Result {
     var w[16];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "RapheState", 10)); }
     if (_msk_jr_f64_fields(v, &w, 2, &_MSK_RAPHE_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "RapheState", 10));
     }
@@ -1272,13 +1280,14 @@ fn msk_acc_state_to_json(sb, p: *MskAccState): Result {
     return msk_acc_state_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads an AccState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 3-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads an AccState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the 3-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_acc_state_from_json_a(a, buf, n, out: *MskAccState): Result {
     var w[24];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "AccState", 8)); }
     if (_msk_jr_f64_fields(v, &w, 3, &_MSK_ACC_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "AccState", 8));
     }
@@ -1393,12 +1402,13 @@ fn msk_insula_state_to_json(sb, p: *MskInsulaState): Result {
 }
 
 # Reads an InsulaState from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_insula_state_from_json_a(a, buf, n, out: *MskInsulaState): Result {
     var w[32];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "InsulaState", 11)); }
     if (_msk_jr_f64_fields(v, &w, 4, &_MSK_INSULA_STATE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "InsulaState", 11));
     }

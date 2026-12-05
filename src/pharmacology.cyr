@@ -333,12 +333,14 @@ fn msk_drug_mechanism_to_json(sb, k): Result {
     return msk_drug_mechanism_to_json_a(default_alloc(), sb, k);
 }
 
-# Reads a DrugMechanism from the `n`-byte document at `buf` (`"Agonist"` or `{"Agonist":null}`), its tree on
-# allocator `a`: Ok(0) with the variant's value in the word at `out`, or Err(MSK_ERR_DESERIALIZE) with it untouched.
+# Reads a DrugMechanism from the `n`-byte document at `buf` (`"Agonist"` or `{"Agonist":null}`), its tree on allocator
+# `a`: Ok(0) with the variant's value in the word at `out`, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when
+# `a` refuses the tree; the word is untouched on an error.
 #must_use
 fn msk_drug_mechanism_from_json_a(a, buf, n, out): Result {
     var kw[8];
-    var v = _msk_jr_parse(a, buf, n);
+    var jt, v = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(v, "DrugMechanism", 13)); }
     if (_msk_jr_unit(v, &_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, &kw) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "DrugMechanism", 13));
     }
@@ -407,11 +409,14 @@ fn _msk_receptor_binding_from_node(v, w): i64 {
 }
 
 # Reads a ReceptorBinding from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
-# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on
+# an error.
 #must_use
 fn msk_receptor_binding_from_json_a(a, buf, n, out: *MskReceptorBinding): Result {
     var w[40];
-    if (_msk_receptor_binding_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "ReceptorBinding", 15)); }
+    if (_msk_receptor_binding_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorBinding", 15));
     }
     _msk_copy(out, &w, 40);
@@ -473,12 +478,15 @@ fn _msk_transporter_binding_from_node(v, w): i64 {
     return 1;
 }
 
-# Reads a TransporterBinding from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0)
-# with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Reads a TransporterBinding from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
+# *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on
+# an error.
 #must_use
 fn msk_transporter_binding_from_json_a(a, buf, n, out: *MskTransporterBinding): Result {
     var w[32];
-    if (_msk_transporter_binding_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "TransporterBinding", 18)); }
+    if (_msk_transporter_binding_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "TransporterBinding", 18));
     }
     _msk_copy(out, &w, 32);
@@ -1189,7 +1197,9 @@ fn _msk_drug_profile_from_node(owner, v, w): i64 {
 #must_use
 fn msk_drug_profile_from_json_a(a, buf, n, out: *MskDrugProfile): Result {
     var w[88];
-    var r = _msk_drug_profile_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "DrugProfile", 11)); }
+    var r = _msk_drug_profile_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "DrugProfile", 11)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_DP_SIZE);
@@ -1256,7 +1266,9 @@ fn _msk_active_drug_from_node(owner, v, w): i64 {
 #must_use
 fn msk_active_drug_from_json_a(a, buf, n, out: *MskActiveDrug): Result {
     var w[112];
-    var r = _msk_active_drug_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "ActiveDrug", 10)); }
+    var r = _msk_active_drug_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ActiveDrug", 10)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_AD_SIZE);
@@ -1635,19 +1647,13 @@ fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacolog
 # Err(MSK_ERR_INVALID_DRUG_PARAMETER) for an emptied profile (one already administered, moved or dropped: Rust refuses
 # the reuse at compile time); or Err(MSK_ERR_OUT_OF_MEMORY) (Rust aborts there). The state and *profile are unchanged
 # on an error. `profile` may be an active drug's own profile (msk_active_drug_profile), which that drug then gives up.
-# An emptied state takes the freelist as its owner. Mirrors `PharmacologyState::administer`, and its DEBUG event.
+# An emptied state takes the freelist as its owner. Mirrors `PharmacologyState::administer`, and its DEBUG event,
+# emitted once the drug is in (a refusal logs nothing: Rust's push aborts before it logs; audit L1). The event's dose
+# is the one given, before the clamp, as Rust logs it.
 #must_use
 fn msk_pharmacology_state_administer(p: *MskPharmacologyState, profile: *MskDrugProfile, dose: f64): Result {
     if (profile.owner == 0) {
         return Err(_msk_fail_text(MSK_ERR_INVALID_DRUG_PARAMETER, "the drug profile is empty (moved or dropped)", 44));
-    }
-    if (_msk_debug_on() == 1) {
-        var h[24];
-        var b[_MSK_EV_CAP];
-        var sb = _msk_ev(&h, &b, _MSK_EV_CAP, "mastishk::pharmacology", "drug administered");
-        _msk_ev_s(sb, "drug", profile.name, profile.name_len);
-        _msk_ev_f(sb, "dose", dose);
-        _msk_debug(sb);
     }
     if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
@@ -1659,7 +1665,22 @@ fn msk_pharmacology_state_administer(p: *MskPharmacologyState, profile: *MskDrug
     var src = _msk_buf_follow(profile, old, n, _MSK_AD_SIZE, p.active_drugs);
     msk_active_drug_new(p.active_drugs + _MSK_AD_SIZE * n, src, dose);
     p.n_active_drugs = n + 1;
+    if (_msk_debug_on() == 1) {
+        var ad = p.active_drugs + _MSK_AD_SIZE * n;
+        _msk_ps_ev_administered(msk_active_drug_profile(ad), dose);
+    }
     return Ok(0);
+}
+
+# administer's DEBUG event for the drug with profile `profile` at dose `dose`, built in its own frame.
+fn _msk_ps_ev_administered(profile: *MskDrugProfile, dose: f64) {
+    var h[24];
+    var b[_MSK_EV_CAP];
+    var sb = _msk_ev(&h, &b, _MSK_EV_CAP, "mastishk::pharmacology", "drug administered");
+    _msk_ev_s(sb, "drug", profile.name, profile.name_len);
+    _msk_ev_f(sb, "dose", dose);
+    _msk_debug(sb);
+    return 0;
 }
 
 # The GABA-A PAM multiplier of the last tick (1.0: no PAM effect). Mirrors
@@ -2129,7 +2150,9 @@ fn _msk_pharmacology_state_from_node(owner, v, w): i64 {
 #must_use
 fn msk_pharmacology_state_from_json_a(a, buf, n, out: *MskPharmacologyState): Result {
     var w[1264];
-    var r = _msk_pharmacology_state_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "PharmacologyState", 17)); }
+    var r = _msk_pharmacology_state_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "PharmacologyState", 17)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_PS_SIZE);

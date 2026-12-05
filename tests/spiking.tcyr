@@ -1260,6 +1260,11 @@ fn network_events() {
     var before = _ev_count;
     net_tick(&net, 0.5);
     var t6, v6 = msk_spiking_network_add_synapse(&net, 0, 99, 1.0, 1.0);
+    var t7, v7 = msk_spiking_network_set_input(&net, 7, 1.0);
+    var t8, v8 = msk_spiking_network_set_input(&net, 1, inf);
+    var t9, v9 = msk_spiking_network_set_inputs(&net, &cs, 1);
+    var codes = v6 == MSK_ERR_INVALID_CIRCUIT && v7 == MSK_ERR_INVALID_CIRCUIT && v8 == MSK_ERR_INVALID_CIRCUIT;
+    assert_eq(codes && v9 == MSK_ERR_INVALID_CIRCUIT, 1, "the four refusals at INFO: InvalidCircuit (audit 2.0.1 L2)");
     assert_eq(_ev_count, before, "none at INFO");
     sakshi_clear_emit_hook();
     msk_spiking_network_drop(&net);

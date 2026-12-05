@@ -749,8 +749,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 |---|---|
 | 1: the audit, the roadmap by release line | done 2026-12-04 |
 | 2: memory and contracts (S1–S6) | done 2026-12-05 |
-| 3: the text layer and logging (J1–J8, L1, L2, T8) | next |
-| 4: the modules (M1–M6) | |
+| 3: the text layer and logging (J1–J8, L1, L2, T8) | done 2026-12-05 |
+| 4: the modules (M1–M6) | next |
 | 5: tooling (T1–T6, T9) | |
 | 6: the spec's text onto the tag (T7); post-review benchmarks; the release | |
 
@@ -774,6 +774,16 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   corpus pass in poison mode. No golden row changed. The gates pass, and every twin is within −5.9% to +0.5% of
   its release figure (three runs; no speed claim).
 - **Found on the way:** T9, the gates' `cyrius audit` step can hide its cause (part 5).
+
+**Part 3, 2026-12-05 (the text layer and logging):**
+- **Repairs:** an arena too small for a document is OutOfMemory, and a read writes none of bayan's globals (J1, J3).
+  `MASTISHK_LOG` is read once per process (J2). Null logging texts are refused (J6). A refused push logs nothing (L1,
+  three sites). Refusal reasons are built only at DEBUG (L2). The three unread readers are tested (T8).
+- **D6:** the stdlib exposes no Linux initial-stack `envp`, so SECURITY.md documents the environment cache.
+- **Recorded:** ADR 002 row 8 (J4); the usage guide's arena example (J5); ADR 004's seventh mapped row and the
+  addendum to cyrius's open exponent issue (J7); integers below −2⁶³ (J8).
+- **Proof:** 45 new assertions in seven suites. The public-API ones fail on part 2's source, and the null texts fault
+  there. Poison mode passes. No golden row changed.
 
 ## Toolchain
 
@@ -806,11 +816,11 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
   5,210, coupling 15,555, brain 4,150, bridge 792, biochemistry 1,258): 112,770 ok and 16 accepted (ADR 004) on
   three targets, biochemistry's in `tests/parity_biochemistry.tcyr`.
-- **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 30, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 159, `tests/hpa.tcyr`
+- **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 117, `tests/json.tcyr` 92, `tests/debug.tcyr`
+  32, `tests/neurotransmitter.tcyr` 36, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 166, `tests/hpa.tcyr`
   96, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 73, `tests/spiking.tcyr` 150, `tests/coupling.tcyr` 56, `tests/brain.tcyr` 187,
+  `tests/circuit.tcyr` 80, `tests/spiking.tcyr` 151, `tests/coupling.tcyr` 59, `tests/brain.tcyr` 187,
   `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20; the smoke suite 2.
 - **Rust test ledger:** 325 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
@@ -835,25 +845,21 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-**2.0.1 part 3: the text layer and logging** (audit J1–J8, L1, L2, T8), on decision D6:
-- a tree allocation refused on the caller's arena answers `MSK_ERR_OUT_OF_MEMORY`, not `MSK_ERR_DESERIALIZE` (J1);
-- `MASTISHK_LOG` is read without a heap copy of the environment, if the stdlib allows it; otherwise SECURITY.md
-  documents the cache (J2, D6). SECURITY.md's thread and UTF-8 rows are corrected (J3);
-- `msk_log_init`'s replacing of the host's level becomes an ADR 002 row (J4);
-- the guide's restore call documents the global heap's growth, and points at the `_a` form (J5);
-- the logging entry points refuse a null C string (J6);
-- an upstream draft and an ADR 004 row for bayan's exponent parse (J7); the doc of integers below −2⁶³ (J8);
-- the DEBUG events of `add_population` and `administer` follow the push (L1), and refusal reasons are formatted after
-  the level test (L2);
-- tests enter the three readers no suite reaches (T8).
+**2.0.1 part 4: the modules** (audit M1–M6), on decision D2:
+- the melatonin light factor's inf/inf guarded with its limit, 0.9 (M1): one golden row changes, and an ADR 002 row
+  records it;
+- a document whose inactive drug-effect ledger carries offsets refused (M2);
+- a NaN or +inf onset delay and `stimulate(NaN)` documented as Rust's behaviour (M3);
+- the tick's skip of an out-of-enum binding recorded in ADR 002 row 9, and tested (M4);
+- `#pure` where it applies (M5), and the eight doc statements the code contradicts (M6).
 
 **For the maintainer:**
 - **Decisions D2–D6** in [`audit-2.0.1.md`](audit-2.0.1.md), each with its recommendation. Each is needed by its
-  part: D6 by part 3, D2 by part 4, D4 by part 5 and D3 by part 6. D5 stays on the 2.0.x performance line. D1 is
-  taken (part 2).
-- **File the upstream drafts** in [`issues/`](issues/): four addenda to open cyrius issues (the field store of a
-  call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals) and one to sakshi's (the span level
-  check). Part 3 adds a draft for bayan's exponent parse (J7).
+  part: D2 by part 4, D4 by part 5 and D3 by part 6. D5 stays on the 2.0.x performance line. D1 and D6 are taken
+  (parts 2 and 3).
+- **File the upstream drafts** in [`issues/`](issues/): five addenda to open cyrius issues (the field store of a
+  call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals, and part 3's on the float parse's
+  exponent digits, J7) and one to sakshi's (the span level check).
 - **Don't delete `rust-old/` yet.** The generators read it, and CI regenerates the corpus from it. Part 6 moves them
   onto the tag `1.3.0` (audit T7); 2.0.2 then deletes the directory and retires `scripts/surface_parity.py` and
   `scripts/rust_test_ledger.py`.

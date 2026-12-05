@@ -612,19 +612,26 @@ fn _msk_spiking_network_synapse_reason(a, sb, from, to, n): i64 {
 #must_use
 fn msk_spiking_network_add_synapse(p: *MskSpikingNetwork, from, to, weight: f64, delay_ms: f64): Result {
     var n = p.n_neurons;
-    if (from < 0 || from >= n || to < 0 || to >= n) {
-        var hd[24];
-        var b[160];
-        var sb = _msk_sb_on(&hd, &b, 160);
-        _msk_spiking_network_synapse_reason(default_alloc(), sb, from, to, n);
-        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8)));
-    }
+    if (from < 0 || from >= n || to < 0 || to >= n) { return Err(_msk_spiking_network_synapse_refused(from, to, n)); }
     var s: MskSpikingSynapse;
     s.from = from;
     s.to = to;
     s.weight = weight;
     s.delay_ms = delay_ms;
     return msk_spiking_network_push_synapse(p, &s);
+}
+
+# add_synapse's InvalidCircuit refusal for from → to among `n` neurons: its reason as the failure's DEBUG event, built
+# in this frame and only when the event passes (audit L2). Returns MSK_ERR_INVALID_CIRCUIT.
+fn _msk_spiking_network_synapse_refused(from, to, n): i64 {
+    if (_msk_debug_on() == 1) {
+        var hd[24];
+        var b[160];
+        var sb = _msk_sb_on(&hd, &b, 160);
+        _msk_spiking_network_synapse_reason(default_alloc(), sb, from, to, n);
+        return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
+    }
+    return MSK_ERR_INVALID_CIRCUIT;
 }
 
 # Appends a copy of the synapse at `s` unchecked, as Rust's public `synapses` vector takes a hand-built
@@ -671,15 +678,19 @@ fn _msk_spiking_network_input_reason(a, sb, k, c: f64, n): i64 {
     return 0;
 }
 
-# The InvalidCircuit refusal of set_input for neuron `k` and current `c` among `n` neurons, its reason built on the
-# stack: MSK_ERR_INVALID_CIRCUIT.
+# The InvalidCircuit refusal of set_input for neuron `k` and current `c` among `n` neurons: its reason as the
+# failure's DEBUG event, built in this frame and only when the event passes (audit L2). Returns
+# MSK_ERR_INVALID_CIRCUIT.
 #must_use
 fn _msk_spiking_network_input_fail(k, c: f64, n): i64 {
-    var hd[24];
-    var b[160];
-    var sb = _msk_sb_on(&hd, &b, 160);
-    _msk_spiking_network_input_reason(default_alloc(), sb, k, c, n);
-    return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
+    if (_msk_debug_on() == 1) {
+        var hd[24];
+        var b[160];
+        var sb = _msk_sb_on(&hd, &b, 160);
+        _msk_spiking_network_input_reason(default_alloc(), sb, k, c, n);
+        return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
+    }
+    return MSK_ERR_INVALID_CIRCUIT;
 }
 
 # Sets a sustained external input current for `neuron`, added to its synaptic input on every tick until changed: in
@@ -714,6 +725,19 @@ fn _msk_spiking_network_inputs_reason(a, sb, count, n): i64 {
     return 0;
 }
 
+# set_inputs' InvalidCircuit refusal for `count` currents among `n` neurons: its reason as the failure's DEBUG event,
+# built in this frame and only when the event passes (audit L2). Returns MSK_ERR_INVALID_CIRCUIT.
+fn _msk_spiking_network_inputs_refused(count, n): i64 {
+    if (_msk_debug_on() == 1) {
+        var hd[24];
+        var b[160];
+        var sb = _msk_sb_on(&hd, &b, 160);
+        _msk_spiking_network_inputs_reason(default_alloc(), sb, count, n);
+        return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
+    }
+    return MSK_ERR_INVALID_CIRCUIT;
+}
+
 # Sets every neuron's external input current at once, currents[i] for neuron i, from the `count` f64 words at
 # `currents`: Ok(0); Err(MSK_ERR_INVALID_CIRCUIT) when `count` differs from the neuron count or a current is NaN or
 # ±inf (the first one is named); or Err(MSK_ERR_OUT_OF_MEMORY). Nothing changes on an error. Mirrors
@@ -721,13 +745,7 @@ fn _msk_spiking_network_inputs_reason(a, sb, count, n): i64 {
 #must_use
 fn msk_spiking_network_set_inputs(p: *MskSpikingNetwork, currents, count): Result {
     var n = p.n_neurons;
-    if (count != n) {
-        var hd[24];
-        var b[160];
-        var sb = _msk_sb_on(&hd, &b, 160);
-        _msk_spiking_network_inputs_reason(default_alloc(), sb, count, n);
-        return Err(_msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8)));
-    }
+    if (count != n) { return Err(_msk_spiking_network_inputs_refused(count, n)); }
     var k = 0;
     while (k < count) {
         var c: f64 = load64(currents + 8 * k);
@@ -1011,12 +1029,14 @@ fn msk_izhikevich_neuron_to_json(sb, p: *MskIzhikevichNeuron): Result {
 }
 
 # Reads an IzhikevichNeuron from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 6-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# 6-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_izhikevich_neuron_from_json_a(a, buf, n, out: *MskIzhikevichNeuron): Result {
     var w[48];
-    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "IzhikevichNeuron", 16)); }
+    if (_msk_jr_f64_fields(jv, &w, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "IzhikevichNeuron", 16));
     }
     _msk_copy(out, &w, 48);
@@ -1056,11 +1076,14 @@ fn _msk_lif_neuron_from_node(v, w): i64 {
 }
 
 # Reads a LifNeuron from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with *out
-# filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an
+# error.
 #must_use
 fn msk_lif_neuron_from_json_a(a, buf, n, out: *MskLifNeuron): Result {
     var w[64];
-    if (_msk_lif_neuron_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "LifNeuron", 9)); }
+    if (_msk_lif_neuron_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "LifNeuron", 9));
     }
     _msk_copy(out, &w, 64);
@@ -1126,12 +1149,15 @@ fn _msk_spiking_neuron_from_node(v, w): i64 {
     return 0;
 }
 
-# Reads a SpikingNeuron from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
-# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# Reads a SpikingNeuron from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with *out
+# filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an
+# error.
 #must_use
 fn msk_spiking_neuron_from_json_a(a, buf, n, out: *MskSpikingNeuron): Result {
     var w[120];
-    if (_msk_spiking_neuron_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "SpikingNeuron", 13)); }
+    if (_msk_spiking_neuron_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingNeuron", 13));
     }
     _msk_copy(out, &w, 120);
@@ -1195,11 +1221,14 @@ fn _msk_spiking_synapse_from_node(v, w): i64 {
 }
 
 # Reads a SpikingSynapse from the `n`-byte document at `buf` by serde's rules, its tree on allocator `a`: Ok(0) with
-# *out filled, or Err(MSK_ERR_DESERIALIZE) with *out untouched.
+# *out filled, Err(MSK_ERR_DESERIALIZE), or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on
+# an error.
 #must_use
 fn msk_spiking_synapse_from_json_a(a, buf, n, out: *MskSpikingSynapse): Result {
     var w[32];
-    if (_msk_spiking_synapse_from_node(_msk_jr_parse(a, buf, n), &w) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "SpikingSynapse", 14)); }
+    if (_msk_spiking_synapse_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingSynapse", 14));
     }
     _msk_copy(out, &w, 32);
@@ -1225,13 +1254,15 @@ fn msk_stdp_rule_to_json(sb, p: *MskStdpRule): Result {
     return msk_stdp_rule_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a StdpRule from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 4-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads a StdpRule from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the 4-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_stdp_rule_from_json_a(a, buf, n, out: *MskStdpRule): Result {
     var w[32];
-    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 4, &_MSK_STDP_RULE_FIELDS) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "StdpRule", 8)); }
+    if (_msk_jr_f64_fields(jv, &w, 4, &_MSK_STDP_RULE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "StdpRule", 8));
     }
     _msk_copy(out, &w, 32);
@@ -1257,13 +1288,15 @@ fn msk_bcm_rule_to_json(sb, p: *MskBcmRule): Result {
     return msk_bcm_rule_to_json_a(default_alloc(), sb, p);
 }
 
-# Reads a BcmRule from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the
-# 2-entry sequence form), its tree on allocator `a`: Ok(0) with *out filled, or Err(MSK_ERR_DESERIALIZE) with *out
-# untouched.
+# Reads a BcmRule from the `n`-byte document at `buf` by serde's rules (every field required; by name, or the 2-entry
+# sequence form), its tree on allocator `a`: Ok(0) with *out filled, Err(MSK_ERR_DESERIALIZE), or
+# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refuses the tree; *out is untouched on an error.
 #must_use
 fn msk_bcm_rule_from_json_a(a, buf, n, out: *MskBcmRule): Result {
     var w[16];
-    if (_msk_jr_f64_fields(_msk_jr_parse(a, buf, n), &w, 2, &_MSK_BCM_RULE_FIELDS) == 0) {
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "BcmRule", 7)); }
+    if (_msk_jr_f64_fields(jv, &w, 2, &_MSK_BCM_RULE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BcmRule", 7));
     }
     _msk_copy(out, &w, 16);
@@ -1508,7 +1541,9 @@ fn _msk_spiking_network_from_node(owner, v, w): i64 {
 #must_use
 fn msk_spiking_network_from_json_a(a, buf, n, out: *MskSpikingNetwork): Result {
     var w[248];
-    var r = _msk_spiking_network_from_node(msk_freelist_alloc(), _msk_jr_parse(a, buf, n), &w);
+    var jt, jv = _msk_jr_doc(a, buf, n);
+    if (is_err_result(jt) == 1) { return Err(_msk_fail_text(jv, "SpikingNetwork", 14)); }
+    var r = _msk_spiking_network_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingNetwork", 14)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_copy(out, &w, _MSK_NET_SIZE);

@@ -331,6 +331,31 @@ The text is serde_json's, byte for byte, so documents move between 1.3.0 and 2.0
 
 A reader that is refused returns `Err(MSK_ERR_DESERIALIZE)` and leaves its output untouched.
 
+`msk_brain_state_from_json` builds the document's value tree on the global heap, which never frees. That is fine for
+a one-off restore, but each read keeps its tree: about 39 KB for this 6.6 KB brain document. To read many documents,
+use the `_a` form with an arena, reset before each read. A tree too large for the arena is
+`Err(MSK_ERR_OUT_OF_MEMORY)`, not `Err(MSK_ERR_DESERIALIZE)`. A growable arena takes more room instead:
+
+```cyrius
+var brain: MskBrainState;
+if (is_ok(msk_brain_state_default(&brain)) == 0) { return 1; }
+var sb = str_builder_new();
+if (is_ok(msk_brain_state_to_json(sb, &brain)) == 0) { return 1; }
+var json = str_builder_build(sb);
+
+# A hundred restores, every tree on one arena: the global heap does not grow
+var arena = arena_allocator_growable(65536);
+var restored: MskBrainState;
+var k = 0;
+while (k < 100) {
+    reset_via(arena);
+    if (is_ok(msk_brain_state_from_json_a(arena, str_data(json), str_len(json), &restored)) == 0) { return 1; }
+    msk_brain_state_drop(&restored);
+    k = k + 1;
+}
+msk_brain_state_drop(&brain);
+```
+
 ## Coupling parameters
 
 All coupling strengths are tunable in place through `brain.coupling`:

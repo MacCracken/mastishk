@@ -271,16 +271,21 @@ one public f64 `time_ms`. A 1.x document's two clocks are read as 1.3.0's own ne
 | Rust | Cyrius |
 |---|---|
 | `serde_json::to_string(&x)` | `msk_<t>_to_json(sb, &x)`, appending to a `str_builder` |
-| `serde_json::from_str::<T>(s)` | `msk_<t>_from_json(buf, n, &out)`: `Err(MSK_ERR_DESERIALIZE)` with `out` untouched when refused |
-| (an allocator) | `msk_<t>_to_json_a(a, sb, &x)`, `msk_<t>_from_json_a(a, buf, n, &out)`: the reader's value tree on `a` |
+| `serde_json::from_str::<T>(s)` | `msk_<t>_from_json(buf, n, &out)`: `Err(MSK_ERR_DESERIALIZE)` when refused, `Err(MSK_ERR_OUT_OF_MEMORY)` when an allocation is; `out` untouched either way |
+| (an allocator) | `msk_<t>_to_json_a(a, sb, &x)`, `msk_<t>_from_json_a(a, buf, n, &out)`: the reader's value tree on `a` (an arena reset per document keeps repeated reads from growing the heap) |
 
 - **The text:** writers produce serde_json's text byte for byte, each f64 in serde_json's shortest form.
 - **The readers** apply serde's derive rules: defaults for missing fields, unknown fields ignored, a repeated known
   field refused, the sequence form accepted, and each type's validation where Rust's constructor validates.
 - **1.x documents:** they load, their f32 text read as the nearest f64 of the decimal (row 11).
-- **Five rare inputs** that serde_json reads are refused or read otherwise (ADR 004's table): the integer `-0`,
-  integers at or past 2⁶³, a repeated key or a lone surrogate in a member serde skips, and nesting past 128 levels
-  there. serde_json writes none of them.
+- **Six rare inputs** that serde_json reads are refused or read otherwise (ADR 004's tables):
+  - the integer `-0`;
+  - integers outside i64's range (at or past 2⁶³, or below −2⁶³);
+  - a repeated key or a lone surrogate in a member serde skips, and nesting past 128 levels there;
+  - a number whose exponent has seven or more digits, in a token of about 100 KB or more. It is read as if the
+    exponent were cut to six digits, the one case that reads a wrong value instead of refusing.
+
+  serde_json writes none of them.
 
 ```cyrius
 var nt: MskNeurotransmitterProfile;

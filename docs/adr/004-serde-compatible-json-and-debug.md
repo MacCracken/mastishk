@@ -55,7 +55,8 @@ length.
 - **Readers** apply serde's derive rules on bayan's tree:
   - a struct reads by name (unknown members ignored, however deep; a repeated known field refused) or as a sequence
     of exactly its field count;
-  - an f64 takes any finite JSON number, correctly rounded, never `null` and never one bayan reads as ±inf;
+  - an f64 takes any finite JSON number, correctly rounded (but for a 7-digit exponent: 2.0.1 part 3, below), never
+    `null` and never one bayan reads as ±inf;
   - an integer takes integers in range only;
   - a bool takes `true` / `false`;
   - a string read, or a key, must be UTF-8;
@@ -73,7 +74,7 @@ length.
   | serde_json | the port (bayan, as locked) | bayan issue |
   |---|---|---|
   | an integer `-0` is −0.0 for an f64, a refusal for an integer | +0.0, or the integer 0 | json-integer-negative-zero-loses-its-sign |
-  | integers at or past 2⁶³ (to an f64, or a usize up to u64::MAX) | the document is refused | json-integer-above-i64-max-refuses-the-document |
+  | integers outside i64: at or past 2⁶³ (to an f64, or a usize up to u64::MAX), or below −2⁶³ (to an f64; 2.0.1, audit J8) | the document is refused | json-integer-above-i64-max-refuses-the-document |
   | a repeated key in a member serde ignores | refused | json-duplicate-key-has-no-opt-in-for-ignored-members |
   | a lone surrogate escape in a string serde ignores | refused | the same issue's family |
   | nesting past 128 levels in a member serde ignores | refused | json-nesting-cap-of-128-refuses-what-serde-skips |
@@ -163,6 +164,32 @@ depth-taking writers.
 The rows are model-checked as before: 7 `to_json` and 7 `debug` texts (class A), 52 documents (class A, 20 refused)
 and 6 runs that reload the brain mid-run (class T). Writing a brain, reading it and writing it again gives the same
 text; the read copy ticks on identically (`tests/brain.tcyr`).
+
+## As built (2.0.1 part 3, 2026-12-05)
+
+The P(-1) audit's text-layer findings (`docs/development/audit-2.0.1.md`, J1, J3, J7, J8):
+
+- **A refused tree is OutOfMemory** (J1). `_msk_jr_doc` parses with bayan's reentrant form
+  (`bayan_json_v_parse_ctx_a`), its state a stack local. A tree the caller's allocator refuses part of is
+  `Err(MSK_ERR_OUT_OF_MEMORY)`: bayan words every such refusal "out of memory …". Anything else bayan refuses, and
+  the pre-pass's raw control bytes, stay `Err(MSK_ERR_DESERIALIZE)`. 2.0.0 answered DESERIALIZE for both, so an arena
+  too small for a valid document read as a malformed document. Each of the 53 readers refuses with the parse's code
+  before it reads a field.
+- **A read writes none of bayan's globals** (J3). 2.0.0's readers used the form that copies its error into
+  `bayan_json_last_error()`'s two process-wide slots. The parity harness, which accepts a mapped row only when bayan
+  reports that reason, now parses the row's document again by bayan's recording form to read it; the 16 rows are the
+  same.
+- **A seventh mapped divergence** (J7). It sits under bayan, in the stdlib's float parse, which keeps six digits of an
+  exponent. It is the one mapped row that reads a value instead of refusing the document:
+
+  | serde_json | the port (bayan, as locked) | issue |
+  |---|---|---|
+  | a number whose exponent has 7 or more significant digits, which its mantissa's decimal offset brings back in range (a token of about 100 KB or more): `0.` + 10⁶ zeros + `1e1000001` is 1.0 | read as if the exponent were cut to its first 6 digits: that token reads as 0.0, and `1` + 10⁶ zeros + `e-1000000` (also 1.0) as ∞, so refused | cyrius f64-parse-drops-exponent-digits-past-six (open; mastishk's addendum drafted) |
+
+  No document serde_json writes has one: it writes an exponent of at most three digits, after one leading digit. No
+  golden row has one either. pramana and bodh carry a pre-pass that rewrites such a token; mastishk has none yet.
+- **The −2⁶³ edge** (J8). bayan's integer range is i64's, so an integer below −2⁶³ in an f64 field is refused, as one
+  at or past 2⁶³ is. The table's row says so now. −2⁶³ itself reads.
 
 ## Consequences
 

@@ -245,3 +245,57 @@ Proof:
   2.25–2.91. Every twin's median is within −5.9% to +0.5% of its 2.0.0 figure; the two composites, at 44 and 16 ns,
   are at the bench's 1 ns resolution. The brain tick's extra reserve call does not show. No speed claim is made: the
   window is not the release's.
+
+### Part 3 (2026-12-05): the text layer and logging
+
+J1–J8, L1, L2 and T8 are repaired or recorded. No golden row changed.
+
+- **J1.** The readers' parse is `_msk_jr_doc(a, buf, n): Result`. It returns `Err(MSK_ERR_OUT_OF_MEMORY)` when bayan's
+  error is one of its "out of memory …" texts, and `Err(MSK_ERR_DESERIALIZE)` otherwise. A script rewrote the 53
+  readers alike: each binds the parse, and refuses with its code before it reads a field. `_msk_jr_parse` stays, as a
+  wrapper the tests, the fuzz harness and the bench use to build trees.
+- **J2 (D6).** The stdlib exposes no Linux initial-stack `envp`: only its macOS and agnos entry code keeps the init
+  stack pointer. `env_block()` reads the same cached `/proc/self/environ` copy. So D6 takes its fallback, and
+  SECURITY.md documents the cache. The cache holds the bytes the kernel put on the process's initial stack, which stay
+  there for the process's life, so it exposes nothing new to the process's own memory. The per-call leak is repaired:
+  `MASTISHK_LOG` is read once per process (`_msk_log_env_value`).
+- **J3.** The parse runs bayan's reentrant form, its state on the stack, so a read writes none of bayan's globals.
+  This made the parity harness's gap test wrong: it read `bayan_json_last_error()` after the reader. It now parses the
+  row's document again by bayan's recording form. Its old reading was stale for a document the pre-pass refused (a raw
+  control byte never reached bayan); the 16 accepted rows are the same either way. SECURITY.md's threads row lists the
+  process-wide values, and its JSON row the UTF-8 rule as built.
+- **J4.** ADR 002 row 8 records it. The behaviour stays: the suites call init repeatedly, and a host that sets its
+  own level calls init first or not at all.
+- **J5.** The usage guide documents the default form's heap growth and shows the `_a` form on an arena reset per read
+  (a doc-checked example). Measured on the 6,652-byte brain document: 100 default restores grow the global heap by
+  3,941,600 bytes, and 100 arena restores by 0. SECURITY.md's JSON row says so.
+- **J6.** `_msk_log_list` refuses a negative length and a null `p` with a positive one, and `_msk_log_default`
+  refuses a null default.
+- **J7.** cyrius already has the issue open (`2026-11-17-f64-parse-drops-exponent-digits-past-six.md`, from pramana's
+  audit). pramana and bodh carry a pre-pass stand-in. The draft is an addendum, with mastishk's measurements through
+  `msk_transmitter_state_from_json`. ADR 004 gains a seventh mapped row; it is the only one that reads a wrong value
+  instead of refusing. mastishk carries no stand-in: whether to add one, as CLAUDE.md's stdlib-first rule suggests,
+  is the maintainer's call.
+- **J8.** ADR 004's mapped row and the migration guide name integers below −2⁶³.
+- **L1.** The events follow the push and read the moved value. The fix found a third site of the same shape,
+  `msk_circuit_add_synapse`.
+- **L2.** Each of the four refusals builds its reason in a helper's frame, only when DEBUG passes.
+- **T8.** Suite tests enter the three readers' default forms.
+
+Proof:
+- **Tests.** 45 assertions in seven suites: json +12, logging +9, neurotransmitter +6, pharmacology +7, circuit +7,
+  coupling +3, spiking +1. The logging suite also passes with `MASTISHK_LOG` set to `info`, `mastishk=debug` and
+  `bogus`.
+- **Negative control.** The public-API groups against part 2's `src/` (`build/audit/neg3`): J1 fails in the
+  neurotransmitter, pharmacology and coupling suites, and L1 in pharmacology and circuit. L2 changes the cost, not the
+  output, so spiking passes there. The json and logging groups call new private helpers. Instead, a probe of the null
+  texts on part 2's bundle exits 139, and 0 now.
+- **The probes.** J2's: 1,000 inits with `MASTISHK_LOG=info` grow the heap by 8,008 bytes on 2.0.0, by 0 now. J7's
+  confirms the two shapes on the current bundle.
+- **Poison mode.** `cyrius test -D CYRIUS_POISON` passes all 25 files, warning-free; the corpus is unchanged.
+- **The gates** pass (569 s), warning-free, the corpus unchanged on all four runs. Coverage is 633 of 633 functions,
+  from 630: T8's three readers are entered. The doc examples are 23 of 23, the usage guide's arena example among them.
+- **Benchmarks.** Three `cyrius bench` runs at a load of 2.25–2.67. Every twin's median is within −2.2% to +1.8% of
+  its 2.0.0 figure. The one changed hot path, the JSON read, is +0.2% for a TransmitterState (3,098 ns) and +1.6% for
+  the brain document. The ticks, which part 3 did not touch, moved +2–4% against part 2's runs, so that spread is the
+  window's. No speed claim is made.

@@ -27,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   On 2.0.0's source all four suites die with SIGSEGV. Every suite and the parity corpus also pass in poison mode
   (`cyrius test -D CYRIUS_POISON`).
+- **The text layer's tests** (part 3): 45 assertions in seven suites.
+  - json gains 12 (now 92), logging 9 (117), neurotransmitter 6 (36), pharmacology 7 (166), circuit 7 (80), coupling
+    3 (59) and spiking 1 (151).
+  - A valid document on a 64-byte arena, through `_msk_jr_doc` and three public readers, one of them an owned type's.
+  - bayan's process-wide error, unchanged across three reads.
+  - The three readers no suite entered: TransmitterState's, ActiveDrug's and RegionCouplingParams' default forms.
+  - Null and negative-length logging texts, and a hundred inits that allocate nothing.
+  - Refused pushes that log nothing; refusals at INFO that emit nothing.
+
+  On part 2's source, the J1 checks fail in three suites and the L1 checks in two. The null logging texts fault there.
+- **An upstream addendum** (part 3, audit J7) to cyrius's open issue on `_f64_parse_n`'s exponent digits, which pramana
+  and bodh already carry a stand-in for: mastishk is a third consumer (`docs/development/issues/`).
 
 ### Changed
 - **The roadmap, by release line** (2.0.1 part 1). Done items leave it, and the CHANGELOG keeps them: the port, and
@@ -66,6 +78,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocation leaves `*out` untouched, as their docs say. 2.0.0 left it zeroed.
 - **Docs** (audit S6): the circuit's and the pharmacology state's clone docs name the allocator each part is copied
   on. ADR 002 row 4 and the migration guide's memory section record the emptied-value rule and same-buffer pushes.
+- **An arena too small for a document read as a malformed one** (2.0.1 part 3, audit J1).
+  - Every reader answered `MSK_ERR_DESERIALIZE` when its allocator refused part of the value tree.
+  - The parse is now `_msk_jr_doc`, which returns a Result: `Err(MSK_ERR_OUT_OF_MEMORY)` for a refused tree, and
+    `Err(MSK_ERR_DESERIALIZE)` for anything else bayan refuses. Each of the 53 readers refuses with its code before it
+    reads a field.
+  - The parse is bayan's reentrant form, its state on the stack, so a read no longer writes bayan's two process-wide
+    error slots (audit J3). The parity harness reads a mapped row's reason from its own bayan parse, and accepts the
+    same 16 rows.
+- **A repeated `msk_log_init` grew the heap** (audit J2). The stdlib's `getenv` returns a fresh heap copy on each
+  call, 4 KiB on Windows, and the global heap never frees. `MASTISHK_LOG` is now read once per process. With
+  `MASTISHK_LOG=info`, 1,000 inits grew the heap by 8,008 bytes on 2.0.0, and by 0 now.
+- **A null C string faulted in logging** (audit J6). `msk_log_parse(0, n)` with n > 0 and a negative length are now
+  refused (-1). A null default is a refused default (ERROR) in `msk_log_level_of` and `msk_log_init_with_level`.
+- **A refused push was logged as done** (audit L1). The DEBUG events of `msk_circuit_add_population`,
+  `msk_circuit_add_synapse` (found during the fix) and `msk_pharmacology_state_administer` came before the push.
+  Rust logs first too, but its push aborts on a refusal. Each event now follows its push and reads the moved value,
+  so a refusal logs nothing; a success logs the same text as before.
+- **Refusal reasons were formatted at every level** (audit L2). The circuit's and the spiking network's
+  `add_synapse`, `set_input` and `set_inputs` built their InvalidCircuit reason before the level test. Each reason is
+  now built in its own frame, and only when DEBUG passes.
+- **Docs** (audit J3, J4, J5, J7, J8).
+  - SECURITY.md: the `/proc/self/environ` read and its cache, the JSON rows' UTF-8 and memory, and the threads row's
+    process-wide values.
+  - ADR 002 row 8: a second init replaces the level, where Rust's `try_init` keeps the first subscriber.
+  - ADR 004: part 3's as-built notes, the integers below −2⁶³ (J8), and a seventh mapped row for the 7-digit exponent
+    (J7), the one that reads a wrong value instead of refusing.
+  - The usage guide: the default reader's heap growth (39 KB per restore of a 6.6 KB brain document), and the `_a`
+    form on an arena, reset per read, which grows it by 0.
+  - The migration guide: six rare inputs. Each `_a` reader's doc lists `MSK_ERR_OUT_OF_MEMORY`.
 
 ## [2.0.0] - 2026-12-04
 
