@@ -53,6 +53,8 @@ jobs:
           cyrius distlib --check
 
       - name: Build
+        # src/main.cyr is the scaffold binary and links no module; the library is its bundles, which the Hygiene step
+        # lints and vets and the example builds (2.0.1 audit T2).
         run: |
           mkdir -p build
           cyrius build src/main.cyr build/${{ github.event.repository.name }}
@@ -63,9 +65,16 @@ jobs:
         # `cyrius test src/test.cyr` form that hard-failed when the
         # stub didn't exist (Issue 1) and also wouldn't ever exercise
         # tests/${proj}.tcyr.
+        # Warning-free, not just passing (CLAUDE.md): every f64 type diagnostic is a bug. Diagnostics from the vendored
+        # lib/ are not mastishk's (2.0.1 audit T3).
         run: |
-          cyrius test
-          cyrius test --bounds
+          set -o pipefail
+          mkdir -p build
+          cyrius test 2>&1 | tee build/test.log
+          cyrius test --bounds 2>&1 | tee build/test-bounds.log
+          w=$(cat build/test.log build/test-bounds.log | grep -i warning | grep -viE '^warning:lib/' | wc -l)
+          echo "mastishk warning lines: $w"
+          [ "$w" -eq 0 ]
 
       # The rest of scripts/gates.sh that runs on one x86_64 runner. The gates also run the corpus, the example and
       # the probes on PE (wine) and aarch64 (qemu), and the cross-checks against sibling checkouts; those stay local.
@@ -74,23 +83,27 @@ jobs:
         run: cyrius bench
 
       - name: Fuzz
-        run: cyrius fuzz --poison --bounds
+        # Two fill patterns, so an overread shows too (2.0.1 audit T5).
+        run: cyrius fuzz --poison=ab --bounds
 
       - name: Coverage (at least 80 % of functions)
         run: cyrius coverage --exec --min 80
 
-      - name: Vet
-        run: cyrius vet src/main.cyr
+      - name: Hygiene (fmt, lint and doc per file; the bundles' lint and vet)
+        # The same script as the gates (2.0.1 audit T1–T3, T9).
+        run: bash scripts/hygiene.sh
 
       - name: Audit (fmt, lint, docs, tests, bench)
         # Not piped: the step must see audit's own exit status.
         run: cyrius audit
 
       - name: Parity bookkeeping
-        # Every Rust public item has its Cyrius name, and every Rust test is ported.
+        # Every Rust public item has its Cyrius name, every Rust test is ported, and every UPSTREAM(Ln) stand-in has
+        # its ledger row (2.0.1 audit T6; the requests in sibling repos are verified locally, by the gates).
         run: |
           python3 -I -B scripts/surface_parity.py .
           python3 -I -B scripts/rust_test_ledger.py . --check
+          python3 -I -B scripts/upstream_ledger.py --check
 
       - name: The example and the docs' code
         # docs/examples/basic.cyr prints gen.py's basic.expected byte for byte, and every ```cyrius block in the

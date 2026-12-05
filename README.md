@@ -139,7 +139,7 @@ mastishk (this) -> src/bridge.cyr -> f64 outputs
 
 ```bash
 cyrius deps --features biochemistry           # resolve dependencies (vendors lib/; biochemistry: the optional rasayan)
-cyrius build src/main.cyr build/mastishk      # compile
+cyrius build src/main.cyr build/mastishk      # the scaffold binary; the library is the bundles in dist/
 python3 -I -B scripts/oracle/gen.py --write . # write the golden corpus (never committed) before cyrius test
 cyrius test                                   # tests/*.tcyr, the golden parity corpus among them
 cyrius bench                                  # benchmarks (docs/benchmarks-rust-v-cyrius.md)

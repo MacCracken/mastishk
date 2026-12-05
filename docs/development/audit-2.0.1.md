@@ -110,6 +110,7 @@ M6's eight statements:
 | T6 | port plan §10 | tooling | `scripts/upstream_ledger.py --check` is named, but was never written. Nothing fails when an `UPSTREAM(Ln)` marker and its ledger row disagree; there are six markers in `src/` (L1 ×2, L2 ×2, L4, L5) | grep | 5 |
 | T7 | the tooling's reads of `rust-old/` | tooling | `gen.py` (through `rustsrc.py`), `p2_layout.py`, `p6_f32_stall.py`, `surface_parity.py` and `rust_test_ledger.py` read it, and CI regenerates the corpus with gen.py. Deleting the directory first fails CI. The tag `1.3.0` holds the same `src/` and `examples/`, byte for byte | grep; every file compared with `git show` | 6, D3 |
 | T9 | `scripts/gates.sh:190` (`cyrius audit`) and the per-file doc loop | tooling | Found in part 2. The audit step prints the last 8 lines that match `ok:\|FAIL\|error\|passed\|failed\|undocumented`, and the benchmarks named `error: …` fill them. The step failed with no cause shown; the cause, "4 undocumented public fns", came 1,200 lines earlier. The doc loop checks `src/` and `docs/examples/` only, so an undocumented test function shows only through the audit | part 2's first gates: `cyrius audit (exit 1)` with four bench lines; run alone, it names four suites' `main` | 5 |
+| T10 | `scripts/probes/p2_layout.cyr`; the gates' lint loop | tooling | Found in part 5. The probe includes `build/probes/p2_layout.cyr`, which its generator writes when the probes run. On a fresh checkout, as on CI, lint cannot parse the probe, and 2.0.0's loop passed the refusal silently (T1's class). The working tree hid it: earlier gate runs had left the file | part 5's negative-control copy, built without `build/` | 5 |
 
 ### Checked, no finding
 
@@ -196,7 +197,7 @@ M6's eight statements:
 | 2 | memory and contracts: S1 (a push copies its argument before it reserves), S2 (D1), S3, S4 (the circuit's scratch reserved before step 0), S5, S6 | the probes as suite tests; poisoned runs; the corpus unchanged |
 | 3 | the text layer and logging: J1–J8 (J7 as an upstream draft and an ADR 004 row; D6), L1, L2, T8 | tests; the corpus unchanged |
 | 4 | the modules: M1–M3 (D2), M4–M6 | tests; the corpus unchanged except D2's row |
-| 5 | tooling: T1–T6, T9 (D4) | the gates, including a negative control for each new check |
+| 5 | tooling: T1–T6, T9, T10 (D4) | the gates, including a negative control for each new check |
 | 6 | the spec's text onto the tag (T7, D3); the post-review benchmarks; the CHANGELOG, `VERSION` 2.0.1 and the final gates | gates; CI |
 
 ## Outcomes
@@ -335,3 +336,53 @@ Proof:
 - **Benchmarks.** Three `cyrius bench` runs at a load of 2.42–2.85. Every twin's median is within −1.0% to +1.4% of
   its 2.0.0 figure. The one changed hot path, the circadian tick with M1's guard, is 359 and 312 ns against part 3's
   356 and 310 (+0.8%, +0.6%), within the window's spread. No speed claim is made.
+
+### Part 5 (2026-12-05): tooling
+
+T1–T6, T9 and T10 are repaired, on D4 as recommended. No library code changed: `src/main.cyr`'s comment only.
+
+- **T1, T2, T3, T9: `scripts/hygiene.sh`**, run by the gates and by CI.
+  - It checks fmt, lint and doc on 95 files: `src/`, the tests, benches and fuzz harnesses, the probes and the
+    examples. The doc check covers the tests too (T9).
+  - A file that lint refuses fails, unless it is a `src/` module that a `cyrius.cyml` bundle lists. Today that is
+    `src/brain.cyr` and `src/pharmacology.cyr`, which need other modules' types and constants.
+  - Then it lints and vets both bundles: lint must print `0 warnings`, and vet `0 untrusted, 0 missing`. This
+    replaces the gates' inline loop and the vet of `src/main.cyr` (T2).
+- **T2, D4.** `src/main.cyr` stays the `[build]` entry, with a comment saying it links no module. `release.yml`
+  checks the bundles current and attaches `mastishk-<tag>.cyr` and `mastishk-biochemistry-<tag>.cyr`, in
+  `SHA256SUMS`, in place of the scaffold binary (akshara's form).
+- **T3.** CI's test step counts warning lines outside `lib/` and fails on one, under `set -o pipefail`. It runs the
+  hygiene script, the ledger check and `--poison=ab`.
+- **T4.** The gates run `vendor_fmtf.py --check` where `../impetus` exists; CI has no sibling checkouts. CLAUDE.md
+  lists `src/fmtf.cyr` and the new checks, and vets the bundles. ADR 004 names impetus.
+- **T5.** The coverage, probe, surface-parity and test-ledger steps run unconditionally, so a missing tool fails
+  instead of passing as a SKIP. The SKIPs left are the three that need a sibling checkout (rasayan's two
+  cross-checks, pravash's, impetus's). Both fuzz runs use `--poison=ab`.
+- **T6.** `scripts/upstream_ledger.py` is pramana's, unchanged but for its paths. The port plan's §10 ledger takes
+  its form: a status column, each request as a backticked `<repo>:<path>`, the L2 stand-in as its two files, and
+  the retired L3 as a closed row. It passes: 5 rows and 6 notes, every request present upstream.
+- **T9.** The audit step shows its test and bench summaries, and then its own fmt, lint and docs lines.
+- **T10.** Found by the negative-control copy, which had no `build/`. `p2_layout.cyr` includes the structs its
+  generator writes there, so on a fresh checkout lint could not parse it; 2.0.0's loop passed the refusal, and the
+  working tree hid it. `hygiene.sh` runs the generator first, as `run.sh` does.
+
+Negative controls, each in a copy of the tree (`build/audit/neg5`) and each restored before the next:
+- **T1:** a 130-character line in `src/brain.cyr`. 2.0.0's loop passes it. Hygiene fails both bundles' lint, naming
+  the line.
+- **T1:** an unparseable `src/` module that no bundle lists fails as refused.
+- **T9:** an undocumented function in `tests/eeg.tcyr` fails hygiene's doc check. The gates' new audit lines show
+  "1 undocumented public fns".
+- **T6:** a removed `UPSTREAM(L5)` note, an unknown `UPSTREAM(L9)`, and L2 marked closed each fail with the cause.
+- **T4:** a planted function in `src/fmtf.cyr` makes `vendor_fmtf.py --check` exit 1 as stale.
+- **T3:** a test that stores an integer into an f64 slot passes `cyrius test` (exit 0). CI's count finds the
+  warning, and the step exits 1.
+- **T5:** a missing `surface_parity.py` exits 2, which the gates' `run` records as a failure.
+
+Not controlled: vet's refusal, which needs an untrusted or missing dependency, and `--poison=ab` catching an
+overread, which needs a planted overread.
+- **The gates** pass (602 s) with the new steps: `vendor_fmtf` current; hygiene on 95 files and both bundles, 0
+  failures; `--poison=ab` (7.9 s, against 4.0 s for one pattern); the audit's own lines (format, lint, docs all ok);
+  the ledger, 0 failures. The corpus is the same on all four runs, and coverage is 633 of 633.
+- **Benchmarks.** No library code changed, so the gates' own bench run stands in for the three quiet runs. Its
+  printed lines are at the release figures within the load (3.8): `composite_arousal` 46 ns, `composite_stress`
+  17 ns, `brain_mood_modifiers` 222 ns against 217.

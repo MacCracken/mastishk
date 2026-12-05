@@ -489,7 +489,8 @@ Every milestone ends with the full gate run:
 - `cyrius build` on both profiles; `cyrius test` and `test --bounds` with no warnings.
 - The full corpus on ELF, PE and aarch64 through `scripts/gates.sh`; `cyrius bench` against the Rust record.
 - `vet`, `lint`, `fmt --check`, `doc --check` and `audit`; `coverage --exec` at 80% or more.
-- `fuzz --poison --bounds` on every reader of untrusted input: JSON decoders, `MASTISHK_LOG`, `set_inputs`.
+- `fuzz --poison --bounds` (`--poison=ab` since 2.0.1, audit T5) on every reader of untrusted input: JSON decoders,
+  `MASTISHK_LOG`, `set_inputs`.
 - `distlib --all` and `--check`; `deps --locked`.
 - Surface parity and the test ledger (§6.2); the milestone's range-edge sweep and its JSON and Debug writers.
 - The CHANGELOG and `state.md`.
@@ -610,20 +611,23 @@ Confirm each at 6.7.18 before drafting, and link the existing issue where one is
   add mastishk's P11 numbers as an addendum.
 - Anything P1–P11 find.
 
-The stand-ins so far:
+**The ledger.** One row per stand-in. A row is `open` until its upstream change ships and the stand-in goes, then
+`closed`. Each stand-in file is a backticked `src/…` path carrying an `UPSTREAM(Ln)` note, and each request a
+backticked `<repo>:<path>`:
 
-| Ledger | Stand-in | Waits for | Parity |
-|---|---|---|---|
-| L1 | `_msk_fmod` (`src/mathx.cyr`), hisab 3.5.0's exact `f64_fmod` | `lib/math.cyr`'s `f64_fmod` (the 2026-12-02 proposal) | `f64::rem_euclid` and `fmod` rows, class A |
-| L2 | `src/crmath*.cyr`, kimiya 2.0.1's correctly rounded `exp` / `ln` / `pow` / `cos` (ADR 003) | ganita's correctly rounded tier | every class C row at 0 ulp; `cr_verify.py` |
-| L4 | `_msk_copy` and `_msk_zero` (`src/owned.cyr`), word-at-a-time copies (M4 part 4: an 80-byte `memcpy` 134 ns against 25 ns; a circuit's clone and drop 2.4 → 0.7 µs) | lib/string.cyr's `memcpy` / `memset` copying a word at a time (cyrius issue 2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies, mastishk's addendum) | every owned type's rows unchanged |
-| L5 | `src/spike_heap.cyr` (M5b part 1): std's `BinaryHeap` push and pop (`sift_up`, `sift_down_to_bottom`) on SpikeEvent's order, on an owned buffer that grows by doubling (D9) | a `lib/heap.cyr` with Rust's algorithm (the 2026-12-02 stdlib-binary-heap proposal) | every `spiking::SpikingNetwork` row unchanged: the same backing array, so the same in-flight JSON; probe P3 |
+| Ledger | Status | Stand-in | Waits for | Parity |
+|---|---|---|---|---|
+| L1 | open | `_msk_fmod` (`src/mathx.cyr`), hisab 3.5.0's exact `f64_fmod` | `lib/math.cyr`'s `f64_fmod`: `cyrius:docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md` | `f64::rem_euclid` and `fmod` rows, class A |
+| L2 | open | `src/crmath.cyr` and `src/crmath_data.cyr`, kimiya 2.0.1's correctly rounded `exp` / `ln` / `pow` / `cos` (ADR 003) | ganita's correctly rounded tier: `ganita:docs/development/issues/2026-11-09-correctly-rounded-exp-sin-cos-hypot.md` | every class C row at 0 ulp; `cr_verify.py` |
+| L3 | closed | `src/ucd.cyr`, Grapheme_Extend for Rust's `{:?}` of a str (M1 part 1) | retired: see below | — |
+| L4 | open | `_msk_copy` and `_msk_zero` (`src/owned.cyr`), word-at-a-time copies (M4 part 4: an 80-byte `memcpy` 134 ns against 25 ns; a circuit's clone and drop 2.4 → 0.7 µs) | lib/string.cyr's `memcpy` / `memset` copying a word at a time: `cyrius:docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md`, with mastishk's addendum | every owned type's rows unchanged |
+| L5 | open | `src/spike_heap.cyr` (M5b part 1): std's `BinaryHeap` push and pop (`sift_up`, `sift_down_to_bottom`) on SpikeEvent's order, on an owned buffer that grows by doubling (D9) | a `lib/heap.cyr` with Rust's algorithm: `cyrius:docs/development/proposals/2026-12-02-stdlib-binary-heap.md` | every `spiking::SpikingNetwork` row unchanged: the same backing array, so the same in-flight JSON; probe P3 |
 
 L3 was `src/ucd.cyr`, Grapheme_Extend for Rust's `{:?}` of a str (M1 part 1). M1 part 3b replaced it with rustc's own
 escape set, vendored from pravash (`src/str_debug_data.cyr`, no stand-in), and L3 is retired.
 
-`scripts/upstream_ledger.py --check` (pramana's) lists every `UPSTREAM(Ln)` stand-in and fails when a ledger row and the
-code disagree.
+`scripts/upstream_ledger.py --check` (pramana's, in the gates and CI since 2.0.1) lists every `UPSTREAM(Ln)` stand-in
+and fails when a ledger row and the code disagree.
 
 ---
 

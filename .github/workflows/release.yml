@@ -50,10 +50,10 @@ jobs:
         # As CI resolves them: the lock's exact versions, rasayan 2.0.1 included.
         run: cyrius deps --locked --features biochemistry
 
-      - name: Build
-        run: |
-          mkdir -p build
-          cyrius build src/main.cyr build/${{ github.event.repository.name }}
+      - name: Bundles
+        # The library ships as its bundles (2.0.1, decision D4), not as src/main.cyr's scaffold binary, which links no
+        # module. CI has proved the committed bundles current; the check here guards the tagged commit itself.
+        run: cyrius distlib --check
 
       - name: Extract changelog
         # Pull the tagged section out of CHANGELOG.md for the release body.
@@ -63,17 +63,20 @@ jobs:
           [ -n "$BODY" ] || BODY="No changelog entry for $TAG."
           echo "$BODY" > /tmp/release-body.md
 
-      - name: Source tarball + checksums
+      - name: Source tarball, bundles + checksums
         # The source tarball + SHA256SUMS are what `cyrius deps` fetches and
         # sha256-verifies downstream — without them this project cannot be
-        # consumed as a dependency. This is the release artifact, not just
-        # the built binary.
+        # consumed as a dependency. The two bundles ship beside it as
+        # version-stamped assets (akshara's form): [lib] and [lib.biochemistry],
+        # the second included after rasayan's bundle.
         run: |
+          set -e
           TAG="${GITHUB_REF_NAME}"
           NAME="${{ github.event.repository.name }}"
           git archive --format=tar.gz --prefix="$NAME-$TAG/" -o "$NAME-$TAG.tar.gz" HEAD
-          sha256sum "$NAME-$TAG.tar.gz" build/"$NAME" > SHA256SUMS 2>/dev/null \
-            || sha256sum "$NAME-$TAG.tar.gz" > SHA256SUMS
+          cp dist/mastishk.cyr "$NAME-$TAG.cyr"
+          cp dist/mastishk-biochemistry.cyr "$NAME-biochemistry-$TAG.cyr"
+          sha256sum "$NAME-$TAG.tar.gz" "$NAME-$TAG.cyr" "$NAME-biochemistry-$TAG.cyr" > SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2 (pinned — the release-integrity hardening item)
@@ -82,5 +85,6 @@ jobs:
           body_path: /tmp/release-body.md
           files: |
             ${{ github.event.repository.name }}-${{ github.ref_name }}.tar.gz
+            ${{ github.event.repository.name }}-${{ github.ref_name }}.cyr
+            ${{ github.event.repository.name }}-biochemistry-${{ github.ref_name }}.cyr
             SHA256SUMS
-            build/${{ github.event.repository.name }}

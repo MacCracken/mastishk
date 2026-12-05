@@ -44,10 +44,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Light at +inf and 1e300 lux ticked: melatonin at 10% of the dark curve.
 
   On part 3's source the light group fails 4 of its 5 checks, and a probe's inactive ledger with an offset reads.
+- **`scripts/upstream_ledger.py`** (part 5, audit T6): pramana's checker, changed only in its paths. It ties every
+  `UPSTREAM(Ln)` note in `src/` to an open row of the port plan's §10 ledger, and each row to its stand-in and its
+  upstream request. The ledger now has the form the checker reads: a status column, each request as
+  `<repo>:<path>`, and the retired L3 as a closed row.
 - **An upstream addendum** (part 3, audit J7) to cyrius's open issue on `_f64_parse_n`'s exponent digits, which pramana
   and bodh already carry a stand-in for: mastishk is a third consumer (`docs/development/issues/`).
 
 ### Changed
+- **The gates and CI check what they claim** (2.0.1 part 5, audit T1–T6, T9).
+  - `scripts/hygiene.sh`, run by both, checks fmt, lint and doc on every source, test, bench, fuzz, probe and example
+    file, then lints and vets both bundles. `cyrius lint` refuses `src/brain.cyr` and `src/pharmacology.cyr` alone;
+    2.0.0's loop passed any refusal silently, so those two were never linted (T1). Such a module now passes only when a
+    bundle lists it, since the bundle's lint covers it.
+  - The build and vet of `src/main.cyr` checked no module, because the entry point is a scaffold that links none (T2).
+    The bundles are vetted instead.
+  - CI counts warning lines (`cyrius test` must be warning-free), and runs the hygiene script and the ledger check
+    (T3).
+  - The gates run `vendor_fmtf.py --check` where impetus is checked out (T4).
+  - A missing tool of the repo's own now fails where it was a milestone SKIP (T5). Both fuzz runs use
+    `--poison=ab`, which also catches overreads.
+  - `cyrius audit`'s step prints its own fmt, lint and docs lines (T9). In part 2 its `tail` showed only benchmark
+    names containing "error", and hid the cause.
+
+  Each new check failed on a planted defect, and the 2.0.0 lint loop passed the one planted in `src/brain.cyr`.
+- **The release ships the bundles** (decision D4). Each tag attaches `mastishk-<tag>.cyr` and
+  `mastishk-biochemistry-<tag>.cyr` beside the source tarball, both in `SHA256SUMS`, as akshara ships its bundle.
+  They replace `src/main.cyr`'s scaffold binary, which links no module. `src/main.cyr` stays the `[build]` entry,
+  and its comment says what it is.
 - **The roadmap, by release line** (2.0.1 part 1). Done items leave it, and the CHANGELOG keeps them: the port, and
   the 1.x accuracy follow-ups and API items that 1.2.1 and 1.3.0 shipped. Open work is organized as:
   - 2.0.1 (this audit) and 2.0.2 (retiring the port's scaffolding);
@@ -85,6 +109,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocation leaves `*out` untouched, as their docs say. 2.0.0 left it zeroed.
 - **Docs** (audit S6): the circuit's and the pharmacology state's clone docs name the allocator each part is copied
   on. ADR 002 row 4 and the migration guide's memory section record the emptied-value rule and same-buffer pushes.
+- **Tooling docs** (2.0.1 part 5, audit T4). CLAUDE.md lists `src/fmtf.cyr` among the vendored files with
+  `vendor_fmtf.py`, adds the new checks, and vets the bundles where it vetted `src/main.cyr`. ADR 004 names fmtf's
+  source, impetus, where it named rasayan. CONTRIBUTING's cleanliness check runs the hygiene script.
+- **A probe's include on a fresh checkout** (found in part 5). `scripts/probes/p2_layout.cyr` includes the structs
+  its generator writes to `build/probes/`, so on a fresh checkout, as on CI, lint could not parse it. 2.0.0's loop
+  passed the refusal silently. `scripts/hygiene.sh` runs the generator first, as `scripts/probes/run.sh` does.
 - **The melatonin light factor's NaN** (2.0.1 part 4, audit M1, decision D2). Past about 1.34·10¹⁵⁴ lux (or at
   +inf), 1 − 0.9·l² / (l² + 100²) was inf/inf = NaN, as in Rust, so melatonin and alertness stayed NaN until the light
   changed. The factor is now its limit, 1 − 0.9, wherever l² overflows: the value the finite path already gives from

@@ -3,8 +3,9 @@
 
 # Stdlib auto-included via cyrius.cyml
 
-# Entry point of the build/mastishk binary: a smoke check that the library links. The port's modules join the
-# [lib] bundle as they land (port plan §4.1); this binary stays a thin driver.
+# The [build] entry, build/mastishk: a scaffold that links no module. mastishk is a library, consumed as its bundles
+# (dist/mastishk.cyr, and dist/mastishk-biochemistry.cyr with rasayan): `cyrius distlib --all` writes them,
+# scripts/hygiene.sh lints and vets them, and the example and the docs' code build against them (2.0.1 audit T2, D4).
 fn main() {
     alloc_init();
     println("mastishk ready");

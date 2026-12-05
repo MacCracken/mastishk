@@ -29,7 +29,8 @@ defects. The stdlib has no shortest-digit printer and no `Debug` derive.
      spikes pushed one by one (serde's `BinaryHeap` reader).
    - Every decoder runs the type's validation where Rust's constructor validates.
 2. **The writers produce serde_json's text byte for byte**, f64 values in serde_json's shortest form, from
-   `src/fmtf.cyr`, vendored from rasayan 2.0.1 (impetus's digit core). The spike heap is written as its backing array
+   `src/fmtf.cyr`, vendored from impetus (`809ea0f`, by `scripts/vendor_fmtf.py`, as rasayan and ushma vendor it;
+   corrected in 2.0.1, audit T4). The spike heap is written as its backing array
    in index order. That array is the same as 1.x's because the heap transcribes std's algorithm (D9).
 3. **1.x documents load.** Their f32 decimal text is read as the nearest f64 of that text (ADR 002 row 11). A 1.x
    document's `clock_ms` wins over `time_ms` (ADR 002 row 5; as built at M5b part 2, 1.3.0's own resync: `clock_ms`

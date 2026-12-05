@@ -26,13 +26,16 @@ functional spec: it is read as text, and never edited, compiled or run. The port
 
 ```sh
 cyrius deps --locked --features biochemistry
-cyrius build src/main.cyr build/mastishk
+cyrius build src/main.cyr build/mastishk        # the scaffold binary: it links no module
 python3 -I -B scripts/oracle/gen.py --write .   # the golden corpus, before cyrius test
 cyrius test                 # warning-free, not just passing
 cyrius test --bounds
 cyrius bench
+cyrius distlib --all && cyrius distlib --check
+bash scripts/hygiene.sh     # fmt, lint and doc per file; both bundles' lint and vet (CI runs it too)
 cyrius audit                # fmt, lint, docs, tests, bench
 cyrius coverage --exec      # target ≥ 80 % of functions
+python3 -I -B scripts/upstream_ledger.py --check   # every UPSTREAM(Ln) stand-in has its ledger row
 ```
 
 ## Changing a module

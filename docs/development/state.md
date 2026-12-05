@@ -751,8 +751,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 | 2: memory and contracts (S1–S6) | done 2026-12-05 |
 | 3: the text layer and logging (J1–J8, L1, L2, T8) | done 2026-12-05 |
 | 4: the modules (M1–M6) | done 2026-12-05 |
-| 5: tooling (T1–T6, T9) | next |
-| 6: the spec's text onto the tag (T7); post-review benchmarks; the release | |
+| 5: tooling (T1–T6, T9, T10) | done 2026-12-05 |
+| 6: the spec's text onto the tag (T7); post-review benchmarks; the release | next |
 
 **Part 1, 2026-12-04 (the audit):**
 - **Sweep and baseline:** the 2.0.0 commit, unchanged since. Its M8 part 3 gates are the sweep, and its release
@@ -792,6 +792,14 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 - **Recorded:** NaN inputs as in Rust (M3, with a 2.1.x roadmap item); the skipped out-of-enum binding (M4, ADR 002
   row 9); `#pure` on thirteen functions (M5); eight corrected doc statements (M6).
 - **Proof:** 16 new assertions in two suites, the light group failing on part 3's source; poison mode passes.
+
+**Part 5, 2026-12-05 (tooling):**
+- **Repairs:** `scripts/hygiene.sh` (fmt, lint and doc on 95 files; both bundles linted and vetted), run by the gates
+  and CI (T1, T2, T3, T9). CI counts warnings. `vendor_fmtf.py --check` is gated (T4). Missing tools fail, and the
+  fuzz uses `--poison=ab` (T5). `scripts/upstream_ledger.py` checks the §10 ledger (T6). The audit step shows its own
+  lines (T9). A probe's generated include is written first (T10, found here).
+- **D4:** the release attaches the two bundles in place of the scaffold binary; `src/main.cyr` says what it is.
+- **Proof:** each new check failed on a planted defect in a copy of the tree, and the gates pass with all of them.
 
 ## Toolchain
 
@@ -853,21 +861,16 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-**2.0.1 part 5: tooling** (audit T1–T6, T9), on decision D4:
-- the gates and CI lint and vet both bundles, which `cyrius lint` can parse whole, where it refuses `src/brain.cyr`
-  and `src/pharmacology.cyr` alone (T1, T2). `src/main.cyr` stays a scaffold, and its comment says so. The release
-  attaches the two bundles in place of the scaffold binary (D4, the maintainer's call);
-- CI counts warnings, and runs the per-file fmt, lint and doc loop (T3);
-- `vendor_fmtf.py --check` joins the gates, and CLAUDE.md and ADR 004 name fmtf's source, impetus (T4);
-- the milestone SKIPs become checks, and the fuzz step runs `--poison=ab` (T5);
-- `scripts/upstream_ledger.py --check` ties each `UPSTREAM(Ln)` marker to its ledger row (T6);
-- the audit step shows its own result lines, and the doc loop covers the tests (T9).
-
-Each new check gets a negative control.
+**2.0.1 part 6: the spec's text and the release** (audit T7), on decision D3:
+- the tooling reads the spec from the tag `1.3.0` (`git show 1.3.0:<path>`), not `rust-old/`: gen.py (through
+  rustsrc.py), the probes that read it, `surface_parity.py` and `rust_test_ledger.py`. CI's checkout fetches the tag.
+  A negative control: the gates pass with `rust-old/` moved aside;
+- the post-review benchmarks, five quiet runs as at the release, recorded in `docs/benchmarks-rust-v-cyrius.md`;
+- `VERSION` 2.0.1, the CHANGELOG's `[2.0.1]` section, and the final gates.
 
 **For the maintainer:**
-- **Decisions D2–D6** in [`audit-2.0.1.md`](audit-2.0.1.md), each with its recommendation. Each is needed by its
-  part: D4 by part 5 and D3 by part 6. D5 stays on the 2.0.x performance line. D1, D6 and D2 are taken (parts 2–4).
+- **Decision D3** in [`audit-2.0.1.md`](audit-2.0.1.md), the spec's text onto the tag `1.3.0`, with its
+  recommendation: part 6 needs it. D5 stays on the 2.0.x performance line. D1, D2, D4 and D6 are taken (parts 2–5).
 - **File the upstream drafts** in [`issues/`](issues/): five addenda to open cyrius issues (the field store of a
   call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals, and part 3's on the float parse's
   exponent digits, J7) and one to sakshi's (the span level check).
