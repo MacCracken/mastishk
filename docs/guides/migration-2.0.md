@@ -22,7 +22,7 @@ needs:
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.0"
+tag = "2.0.1"
 modules = ["dist/mastishk.cyr"]
 ```
 
@@ -120,7 +120,7 @@ measured against 2.0 (parity class F) and not reproduced.
 2.0 adds three codes:
 - `MSK_ERR_DESERIALIZE`, for a refused JSON document (Rust's `serde_json::Error`);
 - `MSK_ERR_OUT_OF_MEMORY`, for a refused allocation, where Rust aborts the process;
-- `MSK_ERR_BUFFER_TOO_SMALL`, which is reserved: no 2.0.0 function returns it.
+- `MSK_ERR_BUFFER_TOO_SMALL`, which is reserved: no 2.0 function returns it.
 
 The codes are append-only and never renumbered. A function that fails leaves its state as it was. The library never
 exits the process: there is no panic, no `unwrap` and no aborting allocation in `src/`.
@@ -357,7 +357,7 @@ modules = ["dist/rasayan.cyr"]
 
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.0"
+tag = "2.0.1"
 modules = ["dist/mastishk-biochemistry.cyr"]
 ```
 

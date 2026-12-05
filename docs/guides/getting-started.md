@@ -12,7 +12,7 @@ Declare mastishk in your `cyrius.cyml`, then include the bundle of the profile y
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.0"
+tag = "2.0.1"
 modules = ["dist/mastishk.cyr"]
 ```
 

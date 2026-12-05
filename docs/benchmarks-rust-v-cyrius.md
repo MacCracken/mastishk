@@ -4,8 +4,8 @@ The record of every Rust criterion benchmark's Cyrius twin (port plan §9; CLAUD
 is measured, not gated: the port computes f64 with correctly rounded `exp` (D1, ADR 003) where Rust computes f32
 with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 
-- **Rust:** `rust-old/benchmarks.md` at commit `01d7a03` (2026-12-01T19:53:58Z), the 1.3.0 record, from
-  `rust-old/bench-history.csv`. It is frozen: no Rust is run (ADR 001).
+- **Rust:** 1.3.0's own record (its `benchmarks.md` at commit `01d7a03`, 2026-12-01T19:53:58Z, from its
+  `bench-history.csv`), copied into this table. It is frozen: no Rust is run or read (ADR 001).
 - **Cyrius:** `cyrius bench` (`tests/mastishk.bcyr`), x86_64, 6.7.18, one batch of 10⁶ iterations (10⁵ for slow
   ones), the clock read subtracted. The bench file names each twin with its Rust number.
 
@@ -68,6 +68,40 @@ holds each twin's history, taken at different milestones on different days, so i
 - **Why five runs:** three twins each had one disturbed run (`pharmacology_tick_idle` 414 ns, `hpa_tick` 435 ns, the
   quiet spiking network 6,188 ns). After three runs the idle twin's median was 275 ns. Its other four runs are
   206–209 ns, in line with M5a's 211–212.
+
+## At 2.0.1 (2026-12-05)
+
+The post-review record of the P(-1) audit (`docs/development/audit-2.0.1.md`): five `cyrius bench` runs on the
+2.0.1 code, in one window (09:51 to 09:54, x86_64, 6.7.18), at a load average of 1.27–2.11. Each figure is the
+median of the five.
+
+| Benchmark | Rust 1.3.0 | Cyrius 2.0.1 | Five runs | Ratio | 2.0.0 |
+|---|---:|---:|---:|---:|---|
+| `neurotransmitter_tick_all` | 67.07 ns | 764 ns | 761–770 | 11.4× | 786 ns, −2.8% |
+| `receptor_map_tick_occupied` | 64.00 ns | 658 ns | 658–661 | 10.3× | 677 ns, −2.8% |
+| `hpa_tick` | 29.17 ns | 327 ns | 325–328 | 11.2× | 334 ns, −2.1% |
+| `circuit_tick_4pop_5syn` | 95.22 ns | 1,130 ns | 1,127–1,145 | 11.9× | 1,161 ns, −2.7% |
+| `circuit_tick_32pop_64syn_inplace` | 166.16 ns | 3,000 ns | 2,990–3,028 | 18.1× | 3,037 ns, −1.2% |
+| `pharmacology_tick_3drugs` | 271.47 ns | 3,843 ns | 3,830–3,864 | 14.2× | 3,987 ns, −3.6% |
+| `pharmacology_tick_idle` | 20.82 ns | 203 ns | 203–204 | 9.8× | 209 ns, −2.9% |
+| `spiking_network_100n_300syn_tick_0_5ms` | 350.39 ns | 5,276 ns | 5,216–5,337 | 15.1× | 5,406 ns, −2.4% |
+| `spiking_network_100n_active_tick_0_5ms` | 850.04 ns | 8,757 ns | 8,722–8,896 | 10.3× | 9,023 ns, −2.9% |
+| `brain_state_tick` | 534.23 ns | 9,670 ns | 9,634–9,743 | 18.1× | 9,916 ns, −2.5% |
+| `brain_state_tick_with_drugs` | 785.70 ns | 12,309 ns | 12,241–12,320 | 15.7× | 12,655 ns, −2.7% |
+| `brain_state_tick_inplace` | 458.33 ns | 6,200 ns | 6,189–6,252 | 13.5× | 6,375 ns, −2.7% |
+| `brain_state_tick_with_drugs_inplace` | 651.72 ns | 8,451 ns | 8,355–8,519 | 13.0× | 8,641 ns, −2.2% |
+| `brain_state_tick_60s_substepped` | 27,045 ns | 374,280 ns | 370,787–376,171 | 13.8× | 381,671 ns, −1.9% |
+| `brain_mood_modifiers` | 18.13 ns | 215 ns | 211–217 | 11.9× | 217 ns, −0.9% |
+| `composite_arousal` | 2.98 ns | 45 ns | 44–45 | 15.1× | 46 ns, −2.2% |
+| `composite_stress` | 1.13 ns | 16 ns | 16–16 | 14.2× | 17 ns, −5.9% |
+
+- **No speed claim.** Every twin is 0.9–5.9% under its 2.0.0 figure, and the composites sit at the bench's 1 ns
+  resolution. But 2.0.1 changed no hot path beyond three guards: the brain tick's scratch reserve (S4), the light
+  factor's overflow test (M1) and the reader's parse (J1). And this window was quieter, at a load of 1.27–2.11
+  against the release's 2.25–2.91. The uniform shift is the window's. The audit's parts each measured the same twins
+  in three runs against the 2.0.0 record and found no change past the window's spread.
+- **The range:** 9.8× (`pharmacology_tick_idle`) to 18.1× (`brain_state_tick`, the 32-population circuit). The
+  remedies below are unchanged; the `exp` cache stays on the 2.0.x performance line (audit D5).
 
 ## The remedies the plan names (§3.4, P11)
 

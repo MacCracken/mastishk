@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-05
+
+mastishk 2.0.1 is the P(-1) hardening release: an audit of 2.0.0 (`docs/development/audit-2.0.1.md`, 33 findings)
+and its repairs. No name or signature changes; the few refusals and error codes that do change are listed below.
+- **Memory:** a push of an element of its own buffer, and a clone or growth of an emptied value, no longer touch
+  freed memory. A brain tick refused for memory leaves the brain unchanged.
+- **The text layer:** an arena too small for a document answers `MSK_ERR_OUT_OF_MEMORY`, and a read writes none of
+  bayan's globals. `MASTISHK_LOG` is read once. Refused pushes log nothing.
+- **The modules:** five golden rows change on purpose. The melatonin light factor past l²'s overflow gives its limit
+  instead of NaN (4 rows), and an inactive drug-effect ledger holding an effect is refused (1 row). ADR 002 rows 26
+  and 27 record both.
+- **Tooling:** the gates and CI check the library itself, through both bundles, and count warnings. Releases ship
+  the two bundles.
+- **No Rust anywhere:** 1.3.0's values are frozen in `scripts/oracle/spec_values.py`, and nothing reads, compiles or
+  runs Rust. The gates pass without `rust-old/`.
+- **Benchmarks:** unchanged; every twin is within 0.9–5.9% of 2.0.0, in a quieter window
+  (`docs/benchmarks-rust-v-cyrius.md`).
+
 ### Added
 - **The P(-1) audit for 2.0.1** (part 1) — `docs/development/audit-2.0.1.md`, the hardening pass's ledger. It comes
   from four independent reads of `src/`, each confirmed with probe programs, a hand review of the tooling, CI and

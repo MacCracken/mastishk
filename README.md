@@ -2,7 +2,7 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क — brain) — computational neuroscience engine for AGNOS
 
-> **Cyrius 2.0.0.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, its functional spec. The
+> **Cyrius 2.0.1.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, its functional spec. The
 > port is done, and nothing in this repository reads Rust. The Rust crate stays on
 > [crates.io](https://crates.io/crates/mastishk) as 1.x for Rust consumers. Every Rust module, test, benchmark and
 > example has a Cyrius counterpart. The
@@ -59,7 +59,7 @@ needs:
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.0"
+tag = "2.0.1"
 modules = ["dist/mastishk.cyr"]
 ```
 

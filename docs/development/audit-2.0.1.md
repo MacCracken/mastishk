@@ -427,3 +427,20 @@ asked never to happen, and was dropped before any change was made.
   first such run failed `distlib --check`: the bundles carry the data files' header line, and were regenerated. The
   sibling cross-checks, which that copy cannot reach, pass in the working tree: json_xcheck, debug_xcheck and
   logging_xcheck, 0 differences.
+
+### Part 7 (2026-12-05): the release
+
+- **The post-review benchmarks**: five `cyrius bench` runs on the final code, at a load of 1.27–2.11, as the 2.0.0
+  release took five. Every twin's median is 0.9–5.9% under its 2.0.0 figure: 9.8× (`pharmacology_tick_idle`) to
+  18.1× (`brain_state_tick`) Rust's. 2.0.1 touched no hot path beyond three guards, and each part's three-run check
+  found no change past its window's spread. So the uniform shift is this quieter window's, and no speed claim is
+  made. Recorded in `docs/benchmarks-rust-v-cyrius.md`, "At 2.0.1".
+- **The release:** `VERSION` 2.0.1, the CHANGELOG's `[2.0.1]` section, `tag = "2.0.1"` in the consumers' snippets, and
+  the bundles restamped. The final gates follow.
+
+The audit's 33 findings are all repaired or recorded: S1–S6, J1–J8, L1, L2, M1–M7 (M7 as D5, on the roadmap) and
+T1–T10.
+- **The final gates** pass on the release tree: `gen --check` 0 differences, the corpus the same on all four runs
+  (111,512 ok, 16 accepted; biochemistry 1,258), the three cross-checks 0 differences, both bundles current at 2.0.1,
+  hygiene and the ledger 0 failures, coverage 633 of 633, the doc examples 23 of 23. The release workflow's version
+  check and changelog extraction pass when run locally against the tag name 2.0.1.

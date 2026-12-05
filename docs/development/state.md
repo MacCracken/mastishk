@@ -5,11 +5,11 @@
 
 ## Version
 
-**2.0.0** in `VERSION`, released 2026-12-05 UTC: tag `2.0.0` at `5ec6041`, with the GitHub release's tarball,
-`SHA256SUMS` and binary. CI and the release workflow passed. `cyrius.cyml` reads the version through
-`${file:VERSION}`, and both bundles carry it. **2.0.1**, the P(-1) audit, is in progress
-([`audit-2.0.1.md`](audit-2.0.1.md)); `VERSION` stays 2.0.0 until its release part. The Rust crate 1.3.0 (tag
-`1.3.0`, `989d71b`) is the last Rust release, and the functional spec for the port.
+**2.0.1** in `VERSION`, ready to tag: the P(-1) audit's release ([`audit-2.0.1.md`](audit-2.0.1.md), all seven parts
+done). Its release attaches the two bundles (`mastishk-2.0.1.cyr`, `mastishk-biochemistry-2.0.1.cyr`) beside the
+tarball, in `SHA256SUMS`. `cyrius.cyml` reads the version through `${file:VERSION}`, and both bundles carry it.
+**2.0.0** was released 2026-12-05 UTC: tag `2.0.0` at `5ec6041`. The Rust crate 1.3.0 (tag `1.3.0`, `989d71b`) is
+the last Rust release, and was the functional spec for the port.
 
 ## Port progress
 
@@ -753,7 +753,7 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 | 4: the modules (M1–M6) | done 2026-12-05 |
 | 5: tooling (T1–T6, T9, T10) | done 2026-12-05 |
 | 6: the tooling stops reading Rust (T7) | done 2026-12-05 |
-| 7: post-review benchmarks; `VERSION` 2.0.1; the release | next |
+| 7: post-review benchmarks; `VERSION` 2.0.1; the release | done 2026-12-05 (the tag is yours) |
 
 **Part 1, 2026-12-04 (the audit):**
 - **Sweep and baseline:** the 2.0.0 commit, unchanged since. Its M8 part 3 gates are the sweep, and its release
@@ -808,6 +808,12 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   only the text-form models, as `textform.py`. `surface_parity.py`, `rust_test_ledger.py` and probes p2 and p6
   retire.
 - **Proof:** the full gates pass in a copy of the tree with no `rust-old/` and no `.git`.
+
+**Part 7, 2026-12-05 (the release):**
+- **Benchmarks:** five quiet runs (load 1.27–2.11), every twin 0.9–5.9% under 2.0.0, the shift the window's (no
+  speed claim): 9.8× to 18.1× Rust's, recorded in `docs/benchmarks-rust-v-cyrius.md`.
+- **Release:** `VERSION` 2.0.1, the CHANGELOG's `[2.0.1]` section, the consumers' `tag = "2.0.1"`, the bundles
+  restamped, and the final gates.
 
 ## Toolchain
 
@@ -870,10 +876,10 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-**2.0.1 part 7: the release.**
-- the post-review benchmarks: five quiet runs, as at the 2.0.0 release, recorded in
-  `docs/benchmarks-rust-v-cyrius.md`;
-- `VERSION` 2.0.1, the CHANGELOG's `[2.0.1]` section, and the final gates.
+**Tag 2.0.1.** The release workflow checks `VERSION` and `cyrius.cyml` against the tag, runs CI, and attaches the
+tarball and both bundles. After it, the roadmap's next lines:
+- **2.0.2:** you delete `rust-old/` (nothing reads it), and the crates.io deprecation notice for 1.3.x;
+- **2.0.x performance:** the `exp` cache (audit D5) and call overhead, then the upstream stand-ins as they land.
 
 **For the maintainer:**
 - **Decisions:** all of 2.0.1's are taken (D1–D4, D6; D3 as revised: nothing reads Rust). D5, the `exp` cache, stays on
