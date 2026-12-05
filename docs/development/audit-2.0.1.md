@@ -444,3 +444,10 @@ T1–T10.
   (111,512 ok, 16 accepted; biochemistry 1,258), the three cross-checks 0 differences, both bundles current at 2.0.1,
   hygiene and the ledger 0 failures, coverage 633 of 633, the doc examples 23 of 23. The release workflow's version
   check and changelog extraction pass when run locally against the tag name 2.0.1.
+- **CI's first run on GitHub** failed in the Test step after both test runs had passed (25 of 25 files, the corpus
+  0 failing). The step's new warning count was a `grep` pipeline, which exits 1 when nothing matches. GitHub runs a
+  step under `bash -e -o pipefail`, so a clean run ended the step before it printed the count. Part 5's negative
+  control had planted a warning, so it never ran the clean case under `-e`. The count is now one `awk`, which exits 0
+  either way. Under that shell, locally: the old count exits 1 on a clean log; the new one passes a clean log, fails
+  on a mastishk warning, and passes a `lib/` one. Every CI step's script then ran under that shell in a copy of the
+  tree with no `rust-old/`, `.git` or sibling checkouts.

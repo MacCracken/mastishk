@@ -66,13 +66,15 @@ jobs:
         # stub didn't exist (Issue 1) and also wouldn't ever exercise
         # tests/${proj}.tcyr.
         # Warning-free, not just passing (CLAUDE.md): every f64 type diagnostic is a bug. Diagnostics from the vendored
-        # lib/ are not mastishk's (2.0.1 audit T3).
+        # lib/ are not mastishk's (2.0.1 audit T3). The count is one awk, which exits 0 on no match: a grep pipeline
+        # exits 1 there, and the step's shell (bash -e -o pipefail) would end the step on a clean run.
         run: |
           set -o pipefail
           mkdir -p build
           cyrius test 2>&1 | tee build/test.log
           cyrius test --bounds 2>&1 | tee build/test-bounds.log
-          w=$(cat build/test.log build/test-bounds.log | grep -i warning | grep -viE '^warning:lib/' | wc -l)
+          w=$(awk 'tolower($0) ~ /warning/ && tolower($0) !~ /^warning:lib\// { n++ } END { print n + 0 }' \
+            build/test.log build/test-bounds.log)
           echo "mastishk warning lines: $w"
           [ "$w" -eq 0 ]
 

@@ -90,7 +90,8 @@ and its repairs. No name or signature changes; the few refusals and error codes 
   - The build and vet of `src/main.cyr` checked no module, because the entry point is a scaffold that links none (T2).
     The bundles are vetted instead.
   - CI counts warning lines (`cyrius test` must be warning-free), and runs the hygiene script and the ledger check
-    (T3).
+    (T3). The count is one `awk`: its first form, a `grep` pipeline, exited 1 on a clean log, and the step's shell
+    (`bash -e -o pipefail`) ended CI's first run there, after both test runs had passed.
   - The gates run `vendor_fmtf.py --check` where impetus is checked out (T4).
   - A missing tool of the repo's own now fails where it was a milestone SKIP (T5). Both fuzz runs use
     `--poison=ab`, which also catches overreads.
