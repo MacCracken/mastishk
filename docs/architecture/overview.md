@@ -2,8 +2,7 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क, brain): computational neuroscience engine
 
-mastishk 2.0's layout and data flow. This is 1.3.0's overview (`rust-old/docs/architecture/overview.md`) for the
-Cyrius port.
+mastishk 2.0's layout and data flow. This is 1.3.0's architecture overview, for the Cyrius port.
 
 ## Module map
 
@@ -16,7 +15,7 @@ Cyrius port.
 mastishk/
 ├── src/                        — in [lib] order
 │   │  ── Foundations ──
-│   ├── constants.cyr           — every Rust const and Default literal, generated from rust-old/'s text
+│   ├── constants.cyr           — every 1.3.0 const, generated from scripts/oracle/spec_values.py
 │   ├── crmath_data.cyr, crmath.cyr — correctly rounded exp, ln, pow and cos (vendored from kimiya 2.0.1)
 │   ├── mathx.cyr               — Rust's NaN semantics (min, max, clamp, fmod, rem_euclid, `as u64`),
 │   │                             f64 π and ln 2, the f32::EPSILON guard
@@ -76,18 +75,20 @@ mastishk/
 │   └── mastishk.fcyr, biochemistry.fcyr — fuzz harnesses
 ├── scripts/
 │   ├── oracle/                 — the Python reference: gen.py writes the golden corpus and the generated
-│   │                             files from rust-old/'s text, on MPFR
-│   ├── probes/                 — the M0 probes (sub-stepping, layout, heap, solve, soak, f32 stall, …)
-│   ├── gates.sh                — every gate, on x86_64 ELF, PE and aarch64
-│   └── surface_parity.py, rust_test_ledger.py, doc_examples.py — the parity bookkeeping and the docs' code
+│   │                             files from spec_values.py (1.3.0's values), on MPFR
+│   ├── probes/                 — the M0 probes (sub-stepping, heap, solve, soak, JSON, rasayan, …)
+│   ├── gates.sh, hygiene.sh    — every gate, on x86_64 ELF, PE and aarch64; fmt, lint, doc, the bundles
+│   └── upstream_ledger.py, doc_examples.py — the stand-ins' ledger and the docs' code
 ├── docs/
 │   ├── architecture/overview.md — this file
 │   ├── guides/                 — getting started, usage, migration from 1.3.0
 │   ├── examples/basic.cyr      — 1.3.0's examples/basic.rs, with its expected output
 │   ├── adr/                    — the decisions (001–005)
 │   └── development/            — the port plan, state, roadmap, parity record, test ledger
-└── rust-old/                   — the Rust 1.3.0 crate: the functional spec, read as text only
 ```
+
+Nothing here reads Rust. 1.3.0's values are in `scripts/oracle/spec_values.py` (frozen at 2.0.1), and the reference
+is accuracy: each function's value in binary64 with correctly rounded primitives.
 
 ## BrainState tick order
 
@@ -143,11 +144,11 @@ directly, such as a character's dopamine baseline, persist underneath.
 ## How the port is checked
 
 ```
-rust-old/ (1.3.0's text) ──► scripts/oracle/gen.py ──► tests/golden/*.tsv (each function's accurate value, MPFR)
-        │                         │                              │
-        │                         └──► src/*_data.cyr, src/constants.cyr, docs/examples/basic.expected
-        │                                                        ▼
-        └──► src/*.cyr (transcribed) ──► dist/mastishk.cyr ──► tests/parity.tcyr on ELF, PE, aarch64
+spec_values.py ──► scripts/oracle/gen.py ──► tests/golden/*.tsv (each function's accurate value, MPFR)
+(1.3.0's values)          │                              │
+                          └──► src/*_data.cyr, src/constants.cyr, docs/examples/basic.expected
+                                                         ▼
+     src/*.cyr (the port) ──► dist/mastishk.cyr ──► tests/parity.tcyr on ELF, PE, aarch64
 ```
 
 - **The reference:** each golden value is the spec's formula, in the source's operation order, evaluated in binary64

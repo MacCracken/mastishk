@@ -13,8 +13,9 @@ circuits, sleep architecture, HPA axis, default mode network, chronobiology
 - **License**: GPL-3.0-only
 - **Language**: Cyrius. The toolchain is pinned in `cyrius.cyml` `[package].cyrius`
 - **Version**: `VERSION` at the project root is the source of truth. Don't inline the number here
-- **Functional spec**: mastishk 1.3.0 (tag `1.3.0`), frozen at `rust-old/`. It says *what* to port. It is read as
-  text: never compiled or run, never edited, never re-released. The maintainer deletes it after the port
+- **Functional spec**: mastishk 1.3.0 (tag `1.3.0`). It said *what* to port, and the port is done. Its values (every
+  const, Default literal, preset and name) are frozen in `scripts/oracle/spec_values.py` (2.0.1). Nothing reads,
+  compiles or runs its Rust: not `rust-old/`, which the maintainer deletes, and not the tag
 - **Reference**: accuracy (ADR 001). Every golden value is the spec's formula evaluated in binary64 with correctly
   rounded primitives (MPFR), in the source's operation order. It is never any implementation's printed bits, and no
   Rust is run anywhere
@@ -113,7 +114,7 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
    JSON and Debug rows, the Rust tests ported, benches
 4. Run benchmarks, recorded against the Rust record (`docs/benchmarks-rust-v-cyrius.md`)
 5. Internal review — performance, memory (no allocation in a steady-state tick), security, throughput, correctness,
-   and a surface-parity diff against `rust-old/src/`
+   and the API against 1.3.0's surface (ADR 002 records every difference)
 6. Cleanliness check — must be clean after audit
 7. Deeper tests/benchmarks from audit observations
 8. Run benchmarks again — prove the wins
@@ -146,8 +147,8 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
 - **Cyrius-native, not Rust-shaped.** Rust is the functional spec, not the design. Port each capability the way a
   Cyrius library builds it, using stdlib and sibling idioms rather than Rust's mechanics, and record the Cyrius form in
   an ADR.
-- **The Rust code is frozen.** `rust-old/` is never edited and never re-released. Where its behaviour is wrong, the
-  port does it right, and an ADR 002 row records the difference.
+- **The Rust code is frozen.** 1.3.0 is never edited and never re-released. Where its behaviour is wrong, the port
+  does it right, and an ADR 002 row records the difference.
 - **Accuracy is the reference** (ADR 001).
   - The correctness bar is the accurate value of the source's algorithm (binary64, correctly rounded primitives),
     within the tolerance class the port plan (§6) assigns.
@@ -233,8 +234,9 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
 
 ### Generated data, names and build
 
-- **Constants and tables are generated, never typed by hand.** They come from rust-old's source text: every `const`,
-  every `Default` literal and the drug presets. `gen.py` writes them, and `--check` proves them current.
+- **Constants and tables are generated, never typed by hand.** They come from `scripts/oracle/spec_values.py`, 1.3.0's
+  values frozen at 2.0.1: every `const`, every `Default` literal and the drug presets. `gen.py` writes them, and
+  `--check` proves them current. A change edits the value there.
 - **Names.** Public names carry a written `msk_` prefix: `msk_*` fns, `Msk*` structs, and `MSK_*` constants, enum
   members and error codes. Private helpers use `_msk_` (D4).
 - Build with `cyrius build`, not raw `cat file | cc5`; the manifest auto-resolves deps.
@@ -247,8 +249,9 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
 - **Do not commit or push** — the user handles all git operations (commit, push, tag); this includes `git add`,
   `git mv` and anything else that stages
 - **NEVER use `gh` CLI** — use `curl` to GitHub API only
-- **Do not modify or delete `rust-old/`** — it is the functional spec, read as text, until the port is done; the
-  maintainer deletes it then. No Rust fixes, no Rust releases, and never compile or run it
+- **Do not let anything read Rust** — no script, gate or CI step reads, compiles or runs Rust source: not `rust-old/`,
+  not the tag `1.3.0` (2.0.1). The oracle's reference is accuracy, not the language. `rust-old/` is the maintainer's
+  to delete; no Rust fixes, no Rust releases
 - **Do not add Rust to the tooling** — no cargo step, crate or binary in `scripts/` or the gates (ADR 001)
 - **Do not drop or defer Rust functionality** — everything ports
 - Do not modify `lib/` files (vendored stdlib / dep snapshots)
@@ -282,7 +285,7 @@ docs/:
   architecture/                     — module map, data flow, non-obvious constraints
   guides/                           — task-oriented how-tos
   examples/                         — runnable Cyrius examples (M8)
-rust-old/                           — the frozen Rust 1.3.0 crate, its docs, benchmarks, scripts and CI
+rust-old/                           — the Rust 1.3.0 crate: read by nothing since 2.0.1, the maintainer's to delete
 ```
 
 ## CHANGELOG Format

@@ -1,6 +1,7 @@
 # Rust-test ledger
 
-> **Generated** by `python3 -I -B scripts/rust_test_ledger.py .`; `--check` gates it (port plan §6.2). Every
+> **The record, frozen at 2.0.1.** `scripts/rust_test_ledger.py` generated and gated it through 2.0.0, reading the
+> Rust text; 2.0.1 retired the script with the text (audit T7), and the ledger stays as the port's record. Every
 > test of the frozen Rust spec (`rust-old/`, mastishk 1.3.0) ports to a Cyrius test whose doc comment names it
 > (`# rust <file>: <test>`), at its module's milestone. Nothing is deferred: a test not ported yet is one whose
 > milestone hasn't come. The golden corpus (`tests/golden/`) checks every ported function on its grid besides.

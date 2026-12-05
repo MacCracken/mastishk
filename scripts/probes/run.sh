@@ -7,12 +7,11 @@
 # - Every probe builds on x86_64 with no warning line, except p10, which holds the f64 traps on purpose and must give
 #   exactly its 8 diagnostics; p10's exponent-literal trap (-D P12_EXPONENT) must be a compile error.
 # - p1 (sub-step counts) and p4 (the absorption Newton solve) must agree with their Python references
-#   (scripts/probes/p1_substeps.py, p4_solve.py: rust-old/src read as text, nothing run in Rust) on every line, on
+#   (scripts/probes/p1_substeps.py, p4_solve.py: 1.3.0's arithmetic, transcribed in Python) on every line, on
 #   x86_64 ELF, aarch64 (qemu) and x86_64 PE (wine), one target at a time. Each run's line count must match, since
 #   wine can truncate output under load and still exit 0.
 # - p3 (the spike heap) must give its reference's trace (scripts/probes/p3_spike_heap.py) on four traces and a
 #   10^6-operation one on ELF, and one trace on aarch64 and PE.
-# - p2 (BrainState's shape) checks its own claims and exits 1 if one fails (ELF and aarch64).
 # - p5 (the soaks, D8) runs Rust's active bench network, then its bench BrainState with three drugs (M6), each for 10^6
 #   ticks on an allocator that refuses everything, after a 10^4-tick warm-up: every tick Ok, no allocation attempted,
 #   the global heap and every capacity unchanged (ELF; the ~20 s run is the ticks' own cost, and the property is the
@@ -22,9 +21,9 @@
 # - p9 (rasayan 2.0.1, `cyrius deps --features biochemistry`) must build warning-free beside mastishk's modules and give
 #   the same bits on ELF, aarch64 and PE; scripts/probes/p9_names.py finds no shared top-level name.
 # - p7 (sakshi's cost) and p11 (correct rounding's cost) are measurements: they build in --gate and run outside it.
-# - p6 (the f32 stall table, Python only) must find its process list complete against rust-old/src and reproduce port
-#   plan §3.2; its table is ADR 005's.
-# - --gate leaves out the pure measurements (p0, p7, p10's run, p11; p2's timings print but are not gated).
+# - --gate leaves out the pure measurements (p0, p7, p10's run, p11).
+# - p2 (BrainState's shape, generated from the 1.3.0 types) and p6 (the f32 stall table) read the Rust text; 2.0.1
+#   retired both (audit T7). Their results stay in port-parity §3 and ADR 005.
 # Everything is written under build/probes/ (gitignored), never /tmp.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -35,24 +34,15 @@ GATE=0
 [ "${1:-}" = "--gate" ] && GATE=1
 FAILED=()
 
-# The generated input of p2, and the references of p1 and p4.
-python3 -I -B scripts/probes/p2_layout.py "$OUT/p2_layout.cyr" || FAILED+=("p2_layout.py")
+# The references of p1 and p4, and p8's inputs.
 python3 -I -B scripts/probes/p1_substeps.py > "$OUT/p1.ref" || FAILED+=("reference p1")
 python3 -I -B scripts/probes/p4_solve.py > "$OUT/p4.ref" || FAILED+=("reference p4")
 python3 -I -B scripts/probes/p8_json.py "$OUT/p8" || FAILED+=("inputs p8")
-# p6 (Python only): 1.3.0's f32 against the exact rates for every dt-driven statement. It proves its process list
-# complete against rust-old/src and reproduces port plan §3.2 first, and exits 1 if either fails.
-if python3 -I -B scripts/probes/p6_f32_stall.py > "$OUT/p6.out" 2>&1; then
-    echo "probe p6: $(sed -n 3p "$OUT/p6.out" | cut -c1-110)…"
-else
-    tail -5 "$OUT/p6.out"
-    FAILED+=("probe p6")
-fi
 python3 -I -B scripts/probes/p9_names.py || FAILED+=("p9: a name of rasayan's bundle collides with mastishk's")
 echo "references: p1 $(wc -l < "$OUT/p1.ref") lines, p4 $(wc -l < "$OUT/p4.ref") lines"
 
 # Every probe builds; only p10 warns, and exactly as often as it has diagnosed traps.
-for p in p0_math p1_substeps p2_layout p3_spike_heap p4_solve p5_soak p7_log_cost p8_json p9_rasayan \
+for p in p0_math p1_substeps p3_spike_heap p4_solve p5_soak p7_log_cost p8_json p9_rasayan \
     p10_f64_hygiene p11_cost; do
     if ! cyrius build "scripts/probes/$p.cyr" "$OUT/$p" > "$OUT/$p.build" 2>&1; then
         FAILED+=("build $p")
@@ -88,7 +78,7 @@ against() {
 }
 
 # Cross-builds for the two other targets.
-for p in p1_substeps p3_spike_heap p4_solve p2_layout p8_json p9_rasayan; do
+for p in p1_substeps p3_spike_heap p4_solve p8_json p9_rasayan; do
     cyrius build --aarch64 "scripts/probes/$p.cyr" "$OUT/$p-a64" > "$OUT/$p-a64.build" 2>&1 || FAILED+=("build $p --aarch64")
 done
 for p in p1_substeps p3_spike_heap p4_solve p8_json p9_rasayan; do
@@ -113,20 +103,6 @@ for args in "99 1 16 20000" "99 7 1000 20000" "98 3 64 20000" "98 11 6 20000" "9
 done
 against "p3-1-aarch64" "$OUT/p3-1.ref" qemu-aarch64 "./$OUT/p3_spike_heap-a64" 99 1 16 20000
 against "p3-1-pe" "$OUT/p3-1.ref" env WINEDEBUG=-all wine "./$OUT/p3_spike_heap.exe" 99 1 16 20000
-
-# p2: its own claims.
-for t in elf aarch64; do
-    if [ "$t" = elf ]; then
-        "./$OUT/p2_layout" > "$OUT/p2-$t.out" 2>&1
-    else
-        qemu-aarch64 "./$OUT/p2_layout-a64" > "$OUT/p2-$t.out" 2>&1
-    fi
-    rc=$?
-    grep -E '^(ok|FAIL)|p2:|avg' "$OUT/p2-$t.out" | sed "s/^/  [$t] /"
-    if [ "$rc" -ne 0 ] || ! grep -q 'p2: every claim holds' "$OUT/p2-$t.out"; then
-        FAILED+=("probe p2 on $t")
-    fi
-done
 
 # p5: the two soaks (the spiking network, then BrainState with three drugs), on ELF.
 "./$OUT/p5_soak" > "$OUT/p5-elf.out" 2>&1

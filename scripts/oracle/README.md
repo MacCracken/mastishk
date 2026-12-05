@@ -1,9 +1,10 @@
 # scripts/oracle — mastishk's reference: golden rows, generated data, and their checks
 
 The reference is **accuracy** (ADR 001): each golden value is its function evaluated in binary64 with correctly
-rounded primitives (MPFR), in the operation order of mastishk 1.3.0's source. `rust-old/` is the **functional spec**:
-these tools read it as text and run no Rust. The parity harness (`tests/parity.tcyr`) replays every row against the
-Cyrius port, the second implementation. Python 3 (stdlib only) and MPFR (`libmpfr.so.6`, through ctypes).
+rounded primitives (MPFR), in the operation order of mastishk 1.3.0's source. 1.3.0 is the **functional spec**: its
+values (every const, Default literal, preset and name) are in `spec_values.py`, frozen at 2.0.1, and these tools read,
+compile and run no Rust. The parity harness (`tests/parity.tcyr`) replays every row against the Cyrius port, the
+second implementation. Python 3 (stdlib only) and MPFR (`libmpfr.so.6`, through ctypes).
 
 ```sh
 python3 -I -B scripts/oracle/gen.py --write .        # write tests/golden/ (never committed) and the generated files
@@ -18,7 +19,8 @@ python3 -I -B scripts/vendor_crmath.py . --check     # src/crmath*.cyr against k
 |---|---|
 | `golden.py` | Format 1: the token codec and the file writer. Vendored from rasayan 2.0.1, with class F added |
 | `mpfr_ref.py` | The MPFR binding: correctly rounded `exp`, `log`, `pow` and `cos` in binary64, and in binary32 for class F's model of 1.3.0's f32 path; the self-checks; `--check` |
-| `rustsrc.py` | The spec's readers, from rasayan's `validate.py`, extended for f32 under D1: `const` items, their initializers evaluated in binary64, struct fields, `Default` literals, Rust's f64 text |
+| `spec_values.py` | 1.3.0's values, frozen at 2.0.1 when the generators stopped reading the Rust text (audit T7): each spec function's value, as a Python literal. A change edits a value here |
+| `textform.py` | Rust's text forms of a value, modelled in Python: serde_json's and Display's f64 text and Debug's rendering, for the JSON and Debug rows (until 2.0.1, `rustsrc.py`, which also held the readers of the Rust text) |
 | `gen.py` | The generator: each module's input vectors, accurate outputs and generated files |
 | `digests.txt` | One sha256 per golden file (D2): `--check` requires the corpus to match it, on any host |
 
@@ -48,7 +50,7 @@ One row per call: `fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note`.
 |---|---|---|
 | `tests/golden/constants.tsv` | 53 | Every scalar const of the spec's library code (49 f64, 4 integers; one tuple as two values), class A. Under D1 an f32 const is the nearest f64 of its decimal text, and an expression is evaluated in binary64. The one non-scalar item, `TransmitterTarget::ALL`, is excused to pharmacology's enum rows (M2b); `gen.py` proves the coverage |
 | `tests/golden/math.tsv` | 5,823 | Each std method the library calls (port plan §8.1): `abs`, `neg`, `is_finite`, `is_nan`, `min`, `max`, `clamp`, `ceil`, `as_u64` (A); `powi(2)`, `rem_euclid(24)` (B); `exp`, `ln`, `cos`, `powf` (C, MPFR). It covers special values, mastishk's ranges and seeded draws (xorshift64*) |
-| `tests/golden/error.tsv` | 656 | error.rs (M1 part 1), class A: `validate_dt` (228); each variant's message from its `#[error]` text (6); thiserror's Display of every variant (256), read from the spec's format strings (`gen.display_variant`); Rust's `{:?}` of a str (166, `rustsrc.debug_str`), every escape branch and ill-formed UTF-8 read as `from_utf8_lossy` reads it |
+| `tests/golden/error.tsv` | 656 | error.rs (M1 part 1), class A: `validate_dt` (228); each variant's message from its `#[error]` text (6); thiserror's Display of every variant (256), read from the spec's format strings (`gen.display_variant`); Rust's `{:?}` of a str (166, `textform.debug_str`), every escape branch and ill-formed UTF-8 read as `from_utf8_lossy` reads it |
 | `tests/golden/logging.tsv` | 196 | logging.rs (M1 part 2), class A: the level `init` and `init_with_level` give mastishk's 16 event targets for each `MASTISHK_LOG` form and default (ADR 002 row 8's grammar; a refused form takes the default, noted). `logging_xcheck.py` compares the forms with Rust's own filter through rasayan 2.0.1's measurement |
 | `tests/golden/json.tsv` | 20,429 | M1 part 3a, class A: serde_json 1.0.154's text of 9,498 doubles (60 exact ties among them) and Rust's Display of each; a String, u32, usize, bool, Option<f64>, `Vec<f64>`, `[f64; 12]` and TransmitterState written; 1,238 documents read as those kinds, the value correctly rounded. The reader model is rasayan's, and `json_xcheck.py` runs it over rasayan's 19,943 rows of serde_json's own output |
 | `tests/golden/debug.tsv` | 9,544 | M1 part 3b, class A: Rust's `{:?}` of the json doubles, and the derived Debug of each shape mastishk's types are made of (a TransmitterState, `Option<f64>`, `Vec<f64>`, an Option and a Vec of TransmitterStates, `Vec<Option<f64>>`, `Option<Vec<f64>>`), `{:?}` and `{:#?}` per row. `debug_xcheck.py` runs both models over pravash's recordings of rustc |

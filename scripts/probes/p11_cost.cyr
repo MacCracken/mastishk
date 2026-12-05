@@ -1,7 +1,7 @@
 # Probe 11 (port plan §3.4, §5 step 9): what correct rounding costs. Times the four vendored correctly rounded
 # primitives against the stdlib's counterparts on mastishk's argument ranges, then a transcription of
-# `HpaState::tick` (rust-old/src/hpa.rs: four exp calls, about 30 flops, D1's f64) against Rust 1.3.0's recorded
-# `hpa_tick` (29.2 ns at dt 0.016, a clone and a tick, on this host: rust-old/bench-history.csv). The transcription is
+# `HpaState::tick` (1.3.0's hpa.rs: four exp calls, about 30 flops, D1's f64) against Rust 1.3.0's recorded
+# `hpa_tick` (29.2 ns at dt 0.016, a clone and a tick, on this host: 1.3.0's bench-history.csv). The transcription is
 # a timing estimate only: the module itself is ported, with its rows, at M3.
 #
 #   cyrius build scripts/probes/p11_cost.cyr build/probes/p11 && ./build/probes/p11

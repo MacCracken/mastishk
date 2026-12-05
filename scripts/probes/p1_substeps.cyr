@@ -2,10 +2,10 @@
 # boundaries. scripts/probes/p1_substeps.py is the reference (the same formulas in Python over the same cases); run.sh
 # requires the outputs to be identical.
 #
-# - BrainState::tick (rust-old/src/brain.rs): when max_step is finite and positive and dt > max_step,
+# - BrainState::tick (1.3.0's brain.rs): when max_step is finite and positive and dt > max_step,
 #   steps = ((dt / max_step).ceil() as u64).clamp(1, MAX_SUBSTEPS) and step = dt / steps. A line is
 #   `b dt max_step steps step`, or `b dt max_step single` when the tick takes one step.
-# - IzhikevichNeuron::tick (rust-old/src/spiking.rs): a non-finite or non-positive dt_ms is a no-op; dt_ms <= 0.5 is
+# - IzhikevichNeuron::tick (1.3.0's spiking.rs): a non-finite or non-positive dt_ms is a no-op; dt_ms <= 0.5 is
 #   one step; otherwise full = (dt_ms / 0.5) as u64, rem = dt_ms - full * 0.5, and a remainder step when rem > 0. A
 #   line is `i dt full rem extra`, `i dt single` or `i dt noop`.
 # The casts go through _msk_f64_to_u64 (Rust's saturating `as u64`, capped at i64::MAX: ADR 002 row 15). The sleep

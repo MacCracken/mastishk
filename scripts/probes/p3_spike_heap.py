@@ -4,7 +4,7 @@ the same generator as scripts/probes/p3_spike_heap.cyr. It prints the same trace
 
     python3 -I -B scripts/probes/p3_spike_heap.py <mode> <seed> <K> <M> > build/probes/p3.ref
 
-Rust's SpikeEvent order (rust-old/src/spiking.rs): a max-heap of
+Rust's SpikeEvent order (1.3.0's spiking.rs): a max-heap of
     other.arrival_ms.total_cmp(&self.arrival_ms).then_with(|| other.synapse.cmp(&self.synapse))
 pops the earliest arrival (total_cmp), then the lower synapse. Here that is the plain ascending order under cmp, with
 the sift functions written min-first.

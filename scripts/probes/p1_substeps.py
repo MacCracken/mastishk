@@ -1,5 +1,5 @@
-"""Probe 1's reference: the step-count arithmetic of BrainState::tick and IzhikevichNeuron::tick (rust-old/src/brain.rs,
-rust-old/src/spiking.rs), in binary64 (D1), over the same cases as scripts/probes/p1_substeps.cyr. It prints the same
+"""Probe 1's reference: the step-count arithmetic of BrainState::tick and IzhikevichNeuron::tick (1.3.0's brain.rs,
+1.3.0's spiking.rs), in binary64 (D1), over the same cases as scripts/probes/p1_substeps.cyr. It prints the same
 lines. Nothing here runs Rust (ADR 001). The Rust text it models:
 
     // brain.rs

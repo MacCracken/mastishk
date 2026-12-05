@@ -12,8 +12,8 @@ the same call, for review only; the harness ignores it, except for the ADR 0002 
 (`… (f:<bits>)]`). The format is the one every port's harness reads (tanmatra's, kimiya's, ushma's).
 
 The reference values are accurate: each row's outputs are its function evaluated in binary64 with correctly rounded
-primitives (MPFR), not any implementation's printed bits. mastishk 1.3.0 (rust-old/) is the functional spec: it says
-which functions, cases and tests exist, read as text; nothing here runs it (ADR 001).
+primitives (MPFR), not any implementation's printed bits. mastishk 1.3.0 is the functional spec: it said which
+functions, cases and tests exist. Its values are in spec_values.py; nothing here reads or runs Rust (ADR 001).
 
 Tokens:
     f:<16 hex>   an f64's IEEE-754 bits, lowercase        i:<decimal>  an integer (booleans 0 / 1)
@@ -208,8 +208,8 @@ def note(func, ins, outs, extra=None):
     return f"{text} [{extra}]" if extra else text
 
 
-REFERENCE = ("reference: binary64 with correctly rounded primitives (MPFR {mpfr}); functional spec: mastishk 1.3.0 "
-             "(rust-old/), read as text")
+REFERENCE = ("reference: binary64 with correctly rounded primitives (MPFR {mpfr}); functional spec: mastishk 1.3.0, "
+             "its values in scripts/oracle/spec_values.py")
 
 
 class Module:

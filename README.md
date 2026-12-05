@@ -2,8 +2,8 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क — brain) — computational neuroscience engine for AGNOS
 
-> **Cyrius 2.0.0.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, frozen in
-> [`rust-old/`](rust-old/) as its functional spec. The Rust crate stays on
+> **Cyrius 2.0.0.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, its functional spec. The
+> port is done, and nothing in this repository reads Rust. The Rust crate stays on
 > [crates.io](https://crates.io/crates/mastishk) as 1.x for Rust consumers. Every Rust module, test, benchmark and
 > example has a Cyrius counterpart. The
 > [migration guide](docs/guides/migration-2.0.md) maps the API, and the [state](docs/development/state.md) and
@@ -117,8 +117,8 @@ The port is checked against accuracy, not against Rust's output: no Rust runs an
   match within their tolerance class. The 16 are JSON reader rows that differ on purpose: inputs serde_json reads
   that bayan, the JSON reader underneath, refuses or reads otherwise (ADR 004). serde_json never writes them.
 - **The Rust tests:** all 325 are ported ([the ledger](docs/development/rust-test-ledger.md)).
-- **The public surface:** all 593 of `rust-old/src`'s public items have their Cyrius names
-  (`scripts/surface_parity.py`).
+- **The public surface:** all 593 of 1.3.0's public items have their Cyrius names, checked through 2.0.0
+  ([ADR 002](docs/adr/002-port-api-divergences.md) records every difference).
 - **The docs:** the example prints its generated expected output on all three targets, and every code block in this
   README and the guides builds and runs (`scripts/doc_examples.py`).
 

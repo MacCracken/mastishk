@@ -2,7 +2,7 @@
 
 > Patterns, philosophy and code examples for mastishk 2.0 (Cyrius)
 
-This is 1.3.0's guide (`rust-old/docs/guides/usage.md`) with the Rust replaced by Cyrius. Coming from the Rust crate,
+This is 1.3.0's usage guide with the Rust replaced by Cyrius. Coming from the Rust crate,
 [the migration guide](migration-2.0.md) maps each kind of call.
 
 `scripts/doc_examples.py` builds and runs every code block on this page.

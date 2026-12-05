@@ -22,14 +22,15 @@ The P(-1) process in `CLAUDE.md`, on the released code. [`audit-2.0.1.md`](audit
 4. the modules' edges, docs and rules;
 5. tooling: the lint loop that skips two files, the entry point that links none of the library, CI's warning count,
    the upstream ledger's missing check;
-6. the spec's text onto the tag `1.3.0`, so that 2.0.2 can delete `rust-old/`; then the post-review benchmarks and the
-   release.
+6. the tooling stops reading Rust: 1.3.0's values frozen into `scripts/oracle/spec_values.py`, the port's
+   bookkeeping scripts and the two probes that read the text retired, so that `rust-old/` can go; then the
+   post-review benchmarks and the release.
 
 ### 2.0.2: retire the port's scaffolding
 
-- The maintainer deletes `rust-old/`, after 2.0.1 moves the generators onto the tag (audit T7).
-- `scripts/surface_parity.py` and `scripts/rust_test_ledger.py` retire with it. Their records stay: 593 of 593 public
-  items, 325 of 325 tests. CI, the gates and `CLAUDE.md` drop their port-era steps and rules.
+- The maintainer deletes `rust-old/`. Since 2.0.1 nothing reads it: the generators read `spec_values.py`, and
+  `scripts/surface_parity.py` and `scripts/rust_test_ledger.py` are retired. Their records stay: 593 of 593 public
+  items, 325 of 325 tests.
 - The crates.io deprecation notice for 1.3.x. This is the maintainer's call on how: crates.io shows only a published
   crate's README, and the Rust crate is never re-released.
 

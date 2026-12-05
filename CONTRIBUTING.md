@@ -2,8 +2,9 @@
 
 Thank you for your interest in contributing to Mastishk.
 
-mastishk 2.0 is a Cyrius library, the port of the Rust crate 1.3.0. The Rust crate is frozen in `rust-old/` as the
-functional spec: it is read as text, and never edited, compiled or run. The port's decisions are in
+mastishk 2.0 is a Cyrius library, the port of the Rust crate 1.3.0, its functional spec. The port is done: 1.3.0's
+values are frozen in `scripts/oracle/spec_values.py`, and nothing here reads, compiles or runs Rust. The reference is
+accuracy (correctly rounded binary64), not the language. The port's decisions are in
 [`docs/development/mastishk-port-plan.md`](docs/development/mastishk-port-plan.md) and [`docs/adr/`](docs/adr/), and
 [`CLAUDE.md`](CLAUDE.md) holds the rules.
 

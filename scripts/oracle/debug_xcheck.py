@@ -6,8 +6,8 @@
 mastishk runs no Rust (ADR 001). pravash 2.0.0 recorded Rust's Debug output with its Rust generator, before that
 generator left its tree, and froze it (tests/golden/debug.tsv). Two of those recordings check mastishk's models:
 
-1. `f64::debug`: rustc's `{:?}` of 6,871 doubles, against rustsrc.debug_f64.
-2. Its types' derived Debug in both forms, `{:?}` and `{:#?}`, against rustsrc.debug_render: every all-f64 struct
+1. `f64::debug`: rustc's `{:?}` of 6,871 doubles, against textform.debug_f64.
+2. Its types' derived Debug in both forms, `{:?}` and `{:#?}`, against textform.debug_render: every all-f64 struct
    row (its name and field names read from the recorded text), and FluidParticle, whose fields nest a tuple struct
    (glam's `DVec3(..)`), an integer and an array.
 
@@ -22,7 +22,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import golden as g  # noqa: E402
-import rustsrc as rs  # noqa: E402
+import textform as rs  # noqa: E402
 
 args = [a for a in sys.argv[1:] if not a.startswith("-")]
 root = pathlib.Path(args[0] if args else ".").resolve()

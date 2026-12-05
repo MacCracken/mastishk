@@ -9,6 +9,9 @@
 >   errors, check orders, events and tests exist. It is the functional spec.
 > - **Correct values** come from accuracy: each golden value is the spec's formula evaluated with correctly rounded
 >   primitives, from MPFR through Python. No golden value is "what Rust printed".
+> - **Since 2.0.1** the functionality is ported, and the tooling no longer reads the Rust text either: 1.3.0's values
+>   are frozen in `scripts/oracle/spec_values.py` ([ADR 001](../adr/001-cyrius-port-rust-spec-accuracy-reference.md),
+>   as built at 2.0.1). This plan's references to `rust-old/` describe the port as it ran.
 >
 > **No Rust anywhere in the tooling, from day one.** Nothing compiles, runs or links the Rust crate. Every generator,
 > model, ledger and probe reference is Python (stdlib plus MPFR through ctypes). rasayan

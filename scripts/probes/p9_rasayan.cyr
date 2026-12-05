@@ -24,7 +24,7 @@ fn p9_line(label, x: f64): i64 {
     return 0;
 }
 
-# The eight bridges (rust-old/src/biochemistry.rs's calls), at a resting and a stressed set of inputs, plus one
+# The eight bridges (1.3.0's biochemistry.rs's calls), at a resting and a stressed set of inputs, plus one
 # mastishk primitive in the same program.
 fn main(): i64 {
     alloc_init();

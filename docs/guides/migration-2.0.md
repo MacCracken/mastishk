@@ -85,7 +85,8 @@ Private helpers are `_msk_*`. A method that takes `&self` or `&mut self` takes a
 A by-value builder that returns `Self` changes `*p` in place: `HpaKinetics::scale_load_timescales(self, f)` is
 `msk_hpa_kinetics_scale_load_timescales(&k, f)`.
 
-`scripts/surface_parity.py` maps every Rust public item to its Cyrius name, and the gates require all of them.
+Every one of 1.3.0's 593 public items has its Cyrius name. Through 2.0.0, `scripts/surface_parity.py` checked the
+mapping in the gates, and 2.0.1 retired it with the Rust text.
 
 ## f64 everywhere (D1; ADR 005; row 1)
 

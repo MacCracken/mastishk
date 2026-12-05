@@ -58,6 +58,17 @@ features, JSON for every serde type, `Debug`, every test, every benchmark and th
 - **The spec is frozen.** Where 1.3.0 is wrong, the port does it right, and an ADR 002 row records the divergence.
   There is no Rust 2.0.
 
+## As built (2.0.1): the oracle stops reading the spec's text
+
+The reference was always accuracy, never the language: the spec said *what* to port, and the port is done. 2.0.1
+froze every value the generators read from the Rust text (each const and Default literal, the presets, the enum
+variants and field names, the serde defaults, MastishkError's formats, the tracing targets) into
+`scripts/oracle/spec_values.py`, and removed the readers. Nothing in the repository reads, compiles or runs Rust: not
+`rust-old/`, and not the tag `1.3.0`. The two bookkeeping scripts that compared the port with the Rust text
+(`surface_parity.py`, `rust_test_ledger.py`) retired with it, and so did the two M0 probes that parsed it (p2, p6).
+Their records stay. The golden corpus and the generated files are the same, byte for byte, apart from the line that
+names their source. `rust-old/` is the maintainer's to delete (audit T7; decision D3 as revised by the maintainer).
+
 ## Consequences
 
 - **Positive**

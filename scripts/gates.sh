@@ -186,9 +186,9 @@ PAT='FAIL|ledger rows|^ *L[0-9]+ ' TAILN=12 run python3 -I -B scripts/upstream_l
 # ── 5. The probes (M0 step 9): every one builds warning-free, and those with a reference agree with it ──────────
 PAT='probe|FAIL|caught|ok' TAILN=30 run bash scripts/probes/run.sh --gate
 
-# ── 6. Parity bookkeeping (from M1: every Rust public item has its Cyrius name; M8: every Rust test is ported) ────
-PAT='MISSING|STALE|UNKNOWN|surface parity' run python3 -I -B scripts/surface_parity.py .
-PAT='LEDGER|STALE|rust-test ledger' run python3 -I -B scripts/rust_test_ledger.py . --check
+# The port's bookkeeping (surface_parity.py: every 1.3.0 public item has its Cyrius name; rust_test_ledger.py: every
+# Rust test is ported) read the Rust text. Both held at the release (0 missing; 325 of 325), and 2.0.1 retired them
+# with the text (audit T7).
 
 echo "=== staged (must be empty: the maintainer does all git)"
 git diff --cached --name-only

@@ -3,7 +3,7 @@
     python3 -I -B scripts/probes/p8_json.py build/probes/p8      # writes floats.tsv, f32text.tsv and doc.json there
 
 - floats.tsv, `bits <TAB> json <TAB> display`: doubles and serde_json 1.0.154's text of each (zmij: the shortest
-  round-trip digits, ties to even; rustsrc.json_f64) and Rust's Display (rustsrc.display_f64; an exact tie rounds up).
+  round-trip digits, ties to even; textform.json_f64) and Rust's Display (textform.display_f64; an exact tie rounds up).
   The vendored src/fmtf.cyr must write both byte for byte: 2.0's writers (D6). The doubles are special values,
   mastishk's ranges, every f32 value of the f32 sweep below widened (what a 1.x value becomes in 2.0), and seeded
   draws over every binade.
@@ -22,7 +22,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "oracle"))
-import rustsrc as rs  # noqa: E402
+import textform as rs  # noqa: E402
 
 
 def bits(x):

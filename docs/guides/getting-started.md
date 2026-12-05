@@ -71,7 +71,8 @@ The reference tooling needs Python 3 and MPFR (`libmpfr.so.6`), and the three-ta
   files are the benchmarks and fuzz harnesses.
 - **`scripts/oracle/`:** the Python models that write the golden corpus (`tests/golden/`, never committed; its
   digests are) and the generated files, on MPFR.
-- **`rust-old/`:** the Rust 1.3.0 crate, the functional spec. It is read as text, and never edited, compiled or run.
+- **`scripts/oracle/spec_values.py`:** 1.3.0's values (its constants, Default literals, presets and names), frozen at
+  2.0.1. Nothing in the repository reads Rust; the generators write the data files and golden rows from these.
 
 [`../architecture/overview.md`](../architecture/overview.md) has the module map and the tick order.
 

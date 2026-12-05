@@ -52,6 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and bodh already carry a stand-in for: mastishk is a third consumer (`docs/development/issues/`).
 
 ### Changed
+- **Nothing reads Rust any more** (2.0.1 part 6, audit T7; decision D3 as revised by the maintainer). The port
+  brought over functionality, and the oracle's reference was always accuracy, not the language.
+  - Every value `gen.py` took from 1.3.0's text is frozen in `scripts/oracle/spec_values.py` (828 lines), which
+    `gen.py` reads instead: each const with its doc comment, the Default literals, the drug presets, the enum
+    variants and struct field names, the serde defaults, MastishkError's Display formats, the tracing targets and
+    the example's expected output.
+  - The readers are gone. `rustsrc.py` keeps only Rust's text forms of a value (serde_json's and Display's f64
+    text, Debug's rendering) as `scripts/oracle/textform.py`.
+  - The generated data files and golden files are identical, byte for byte, apart from the line naming their
+    source. The golden digests change for that line alone.
+  - CLAUDE.md's rules, ADR 001, the port plan, the README, the guides and the overview say so. `rust-old/` is the
+    maintainer's to delete, and nothing depends on it.
 - **The gates and CI check what they claim** (2.0.1 part 5, audit T1–T6, T9).
   - `scripts/hygiene.sh`, run by both, checks fmt, lint and doc on every source, test, bench, fuzz, probe and example
     file, then lints and vets both bundles. `cyrius lint` refuses `src/brain.cyr` and `src/pharmacology.cyr` alone;
@@ -82,6 +94,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the unscheduled integration clients.
 
   The port plan's §12 points at it.
+
+### Removed
+- **`scripts/surface_parity.py` and `scripts/rust_test_ledger.py`** (2.0.1 part 6), the port's bookkeeping, which
+  read the Rust text. Their records stay: 593 of 593 public items and 325 of 325 tests
+  (`docs/development/rust-test-ledger.md`, now a frozen record). The gates and CI drop their steps.
+- **Probes p2 (BrainState's layout) and p6 (the f32 stall table)**, which parsed the Rust text. Their results stay
+  in port-parity §3 and ADR 005. `scripts/hygiene.sh` no longer generates p2's include (part 5's T10).
 
 ### Fixed
 - **A push of an element of its own buffer read freed memory** (2.0.1 part 2, audit S1).

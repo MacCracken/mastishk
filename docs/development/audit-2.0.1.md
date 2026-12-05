@@ -178,6 +178,12 @@ M6's eight statements:
     artifact is added. CI's checkout then fetches the tag.
   - The alternative is a committed extract of what the tooling reads, which is jantu's choice. Here gen.py reads whole
     function bodies, so the extract would be most of the text.
+
+  **Revised by the maintainer (part 6):** neither. Both keep Rust text as an input to the build, which the
+  maintainer had asked never to happen: the port brought over functionality, and the oracle's reference was always
+  accuracy, not the language. The tooling stops reading Rust instead. The *values* the generators took from the text
+  are frozen into `scripts/oracle/spec_values.py`; the bookkeeping scripts and the probes that parsed the text
+  retire.
 - **D4 (T2): the entry point and the release binary.**
   - The recommendation: the gates and CI lint and vet both bundles.
   - `src/main.cyr` stays a scaffold, and its comment says so.
@@ -386,3 +392,38 @@ overread, which needs a planted overread.
 - **Benchmarks.** No library code changed, so the gates' own bench run stands in for the three quiet runs. Its
   printed lines are at the release figures within the load (3.8): `composite_arousal` 46 ns, `composite_stress`
   17 ns, `brain_mood_modifiers` 222 ns against 217.
+
+### Part 6 (2026-12-05): the tooling stops reading Rust
+
+T7 is repaired, on D3 as the maintainer revised it: nothing in the repository reads, compiles or runs Rust. The
+plan's tag-based reading would have kept the Rust text as a permanent input to the build, which the maintainer had
+asked never to happen, and was dropped before any change was made.
+
+- **The freeze.** A one-off script, kept out of the repository, found `gen.py`'s boundary with the text: 43 functions
+  whose values the models and writers use. It recorded their 117 values during a full generation and wrote them to
+  `scripts/oracle/spec_values.py`, a Python literal with exact floats, in insertion order.
+  - The values are names, field lists, literals, presets, targets, Display formats and doc comments. None is Rust
+    code: the constants' Rust expression text and source lines were dropped.
+  - `spk_literal` took a Rust pattern, so its four callers were frozen instead.
+  - Each boundary function is now a lookup that returns a copy, keeping its docstring and its cache. The 13 internal
+    extractors, the `*_src()` functions and the ten transcription checks, with their call sites, are gone.
+  - Two refactors came first, each verified byte for byte: `display_variant` split into its format data
+    (`error_format`) and its renderer, and `receptor_data`'s two field lists moved behind `rc_struct_names`.
+- **The proof.** `gen --check` gives 0 differences from the frozen values. Every output was then compared with the
+  original run line by line: 43 of 46 files change, each in the one line naming its source and nowhere else. The
+  golden digests were rewritten for that line, and the bundles carry the same header change.
+- **`rustsrc.py` → `textform.py`.** Its readers of the Rust text are deleted. What stays models Rust's text forms of a
+  value (serde_json's and Display's f64 text, Debug's rendering): the JSON and Debug rows need it, and json_xcheck and
+  debug_xcheck compare it with rustc's and serde_json's recordings, 0 differences.
+- **Retired:** `surface_parity.py` and `rust_test_ledger.py` (their records stay: 593 of 593, 325 of 325, the ledger
+  now a frozen document); probes p2 and p6, which parsed the text (their results stay in port-parity §3 and ADR 005),
+  and with p2, part 5's T10 step. The remaining probes cite `1.3.0's <file>.rs` where they cited `rust-old/src/`.
+- **Docs.** CLAUDE.md's rules say nothing may read Rust, and the constants come from `spec_values.py`. ADR 001 has a
+  2.0.1 note. The port plan, the README, CONTRIBUTING, SECURITY.md, the guides, the overview, the oracle's README and
+  the roadmap describe the state as it is.
+- **The gates without Rust.** In a copy of the tree with no `rust-old/` and no `.git` (`build/audit/norust`), the
+  full gates pass (569 s): `gen --check` 0 differences, the corpus the same on all four runs (111,512 ok, 16
+  accepted), hygiene on 94 files and both bundles, the probes, coverage 633 of 633, the ledger, the doc examples. The
+  first such run failed `distlib --check`: the bundles carry the data files' header line, and were regenerated. The
+  sibling cross-checks, which that copy cannot reach, pass in the working tree: json_xcheck, debug_xcheck and
+  logging_xcheck, 0 differences.

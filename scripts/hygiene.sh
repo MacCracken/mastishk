@@ -20,11 +20,6 @@ fails=0
 fail() { echo "FAIL $*"; fails=$((fails + 1)); }
 files=0
 alone=0
-# p2_layout.cyr includes the structs its generator writes (as scripts/probes/run.sh does first): a fresh checkout, as
-# on CI, has none, and the probe would not parse.
-mkdir -p build/probes
-python3 -I -B scripts/probes/p2_layout.py build/probes/p2_layout.cyr > /dev/null \
-    || fail "p2_layout.py (the probe's structs)"
 for f in src/*.cyr tests/*.tcyr tests/*.bcyr tests/*.fcyr tests/*.cyr scripts/probes/*.cyr docs/examples/*.cyr; do
     [ -f "$f" ] || continue
     files=$((files + 1))

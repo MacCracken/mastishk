@@ -97,13 +97,10 @@ jobs:
         # Not piped: the step must see audit's own exit status.
         run: cyrius audit
 
-      - name: Parity bookkeeping
-        # Every Rust public item has its Cyrius name, every Rust test is ported, and every UPSTREAM(Ln) stand-in has
-        # its ledger row (2.0.1 audit T6; the requests in sibling repos are verified locally, by the gates).
-        run: |
-          python3 -I -B scripts/surface_parity.py .
-          python3 -I -B scripts/rust_test_ledger.py . --check
-          python3 -I -B scripts/upstream_ledger.py --check
+      - name: Upstream ledger
+        # Every UPSTREAM(Ln) stand-in has its ledger row (2.0.1 audit T6; the requests in sibling repos are verified
+        # locally, by the gates). The port's bookkeeping scripts read the Rust text, and 2.0.1 retired them (T7).
+        run: python3 -I -B scripts/upstream_ledger.py --check
 
       - name: The example and the docs' code
         # docs/examples/basic.cyr prints gen.py's basic.expected byte for byte, and every ```cyrius block in the

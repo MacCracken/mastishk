@@ -1,4 +1,4 @@
-"""Probe 4's reference: rust-old/src/pharmacology.rs `solve_rate_ratio`, transcribed operation for operation in
+"""Probe 4's reference: 1.3.0's pharmacology.rs `solve_rate_ratio`, transcribed operation for operation in
 binary64 (D1) on MPFR's correctly rounded ln (scripts/oracle/mpfr_ref.py) and Rust's `max` semantics, over the same
 cases as scripts/probes/p4_solve.cyr (rasayan's xorshift64*). It prints the same lines: `x r iterations`.
 

@@ -33,7 +33,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import gen  # noqa: E402
 import golden as g  # noqa: E402
-import rustsrc as rs  # noqa: E402
+import textform as rs  # noqa: E402
 
 args = [a for a in sys.argv[1:] if not a.startswith("-")]
 root = pathlib.Path(args[0] if args else ".").resolve()

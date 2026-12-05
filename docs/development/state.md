@@ -752,7 +752,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 | 3: the text layer and logging (J1–J8, L1, L2, T8) | done 2026-12-05 |
 | 4: the modules (M1–M6) | done 2026-12-05 |
 | 5: tooling (T1–T6, T9, T10) | done 2026-12-05 |
-| 6: the spec's text onto the tag (T7); post-review benchmarks; the release | next |
+| 6: the tooling stops reading Rust (T7) | done 2026-12-05 |
+| 7: post-review benchmarks; `VERSION` 2.0.1; the release | next |
 
 **Part 1, 2026-12-04 (the audit):**
 - **Sweep and baseline:** the 2.0.0 commit, unchanged since. Its M8 part 3 gates are the sweep, and its release
@@ -801,6 +802,13 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 - **D4:** the release attaches the two bundles in place of the scaffold binary; `src/main.cyr` says what it is.
 - **Proof:** each new check failed on a planted defect in a copy of the tree, and the gates pass with all of them.
 
+**Part 6, 2026-12-05 (the tooling stops reading Rust):**
+- **Repairs (T7, D3 as revised by the maintainer):** 1.3.0's values are frozen in `scripts/oracle/spec_values.py`,
+  and `gen.py` reads them instead of the Rust text, its output identical but for the source line. `rustsrc.py` keeps
+  only the text-form models, as `textform.py`. `surface_parity.py`, `rust_test_ledger.py` and probes p2 and p6
+  retire.
+- **Proof:** the full gates pass in a copy of the tree with no `rust-old/` and no `.git`.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -808,7 +816,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 
 ## Source
 
-- **Rust spec:** 10,850 lines at `rust-old/`, of which 4,628 are library code; frozen and read as text.
+- **Rust spec:** mastishk 1.3.0 (10,850 lines, 4,628 of them library code), at `rust-old/` until you delete it.
+  Nothing reads it: its values are in `scripts/oracle/spec_values.py` (2.0.1).
 - **Cyrius port:** every module of 1.3.0, on the foundation files.
   - `src/constants.cyr` is generated;
   - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
@@ -861,22 +870,19 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-**2.0.1 part 6: the spec's text and the release** (audit T7), on decision D3:
-- the tooling reads the spec from the tag `1.3.0` (`git show 1.3.0:<path>`), not `rust-old/`: gen.py (through
-  rustsrc.py), the probes that read it, `surface_parity.py` and `rust_test_ledger.py`. CI's checkout fetches the tag.
-  A negative control: the gates pass with `rust-old/` moved aside;
-- the post-review benchmarks, five quiet runs as at the release, recorded in `docs/benchmarks-rust-v-cyrius.md`;
+**2.0.1 part 7: the release.**
+- the post-review benchmarks: five quiet runs, as at the 2.0.0 release, recorded in
+  `docs/benchmarks-rust-v-cyrius.md`;
 - `VERSION` 2.0.1, the CHANGELOG's `[2.0.1]` section, and the final gates.
 
 **For the maintainer:**
-- **Decision D3** in [`audit-2.0.1.md`](audit-2.0.1.md), the spec's text onto the tag `1.3.0`, with its
-  recommendation: part 6 needs it. D5 stays on the 2.0.x performance line. D1, D2, D4 and D6 are taken (parts 2–5).
+- **Decisions:** all of 2.0.1's are taken (D1–D4, D6; D3 as revised: nothing reads Rust). D5, the `exp` cache, stays on
+  the 2.0.x performance line.
 - **File the upstream drafts** in [`issues/`](issues/): five addenda to open cyrius issues (the field store of a
   call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals, and part 3's on the float parse's
   exponent digits, J7) and one to sakshi's (the span level check).
-- **Don't delete `rust-old/` yet.** The generators read it, and CI regenerates the corpus from it. Part 6 moves them
-  onto the tag `1.3.0` (audit T7); 2.0.2 then deletes the directory and retires `scripts/surface_parity.py` and
-  `scripts/rust_test_ledger.py`.
+- **`rust-old/` can go.** Nothing reads it since part 6: the gates pass without it. Deleting it is yours (2.0.2 on the
+  roadmap, or any time).
 - **2.0.x:** the crates.io deprecation notice for 1.3.x, and bhava's move to 2.0, in its own repository.
 
 Also open:

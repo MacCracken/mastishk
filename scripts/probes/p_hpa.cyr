@@ -1,4 +1,4 @@
-# p_hpa.cyr — a transcription of mastishk 1.3.0's `HpaState::tick` (rust-old/src/hpa.rs) in f64 (D1), for the cost
+# p_hpa.cyr — a transcription of mastishk 1.3.0's `HpaState::tick` (1.3.0's hpa.rs) in f64 (D1), for the cost
 # probes (P7, P11): four exp calls and about 30 flops. A timing stand-in only: the module, with its rows, is ported at
 # M3. Validation, the dt = 0 return and the trace event are left out. Needs src/crmath*.cyr and src/mathx.cyr.
 
