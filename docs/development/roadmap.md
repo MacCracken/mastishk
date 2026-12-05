@@ -1,130 +1,138 @@
 # Development Roadmap
 
-> **Status**: Released | **Current**: 2.0.0 (Cyrius). The Rust crate stays on crates.io as 1.x.
+> **Status**: Released | **Current**: 2.0.0 (Cyrius, 2026-12-04) | **Next**: 2.0.1, the P(-1) audit. The Rust
+> crate stays on crates.io as 1.x.
 >
-> **Done**: the port to Cyrius, released as 2.0.0 (2026-12-04) under
-> [mastishk-port-plan.md](mastishk-port-plan.md). The items below predate the port; plan §12 places them.
+> Done items leave this file, and the CHANGELOG keeps them: the port (M0–M8, [the port plan](mastishk-port-plan.md)
+> §13), and the 1.x accuracy follow-ups and API items that 1.2.1 and 1.3.0 shipped. What follows is open work only,
+> by release line.
 
-## After 2.0.0 (plan §12)
+## 2.0.x: maintenance (no API change)
 
-- **2.0.x** (no API change):
-  - the maintainer deletes `rust-old/`, after the generators read the spec from the tag `1.3.0` instead
-    ([`state.md`](state.md) says what reads it);
-  - `scripts/surface_parity.py` and `scripts/rust_test_ledger.py` retire, and their records stay;
-  - bhava moves to 2.0, in its own repository, as a Cyrius port or through the JSON boundary;
-  - the upstream drafts in [`issues/`](issues/) are filed and followed;
-  - performance work, beginning with the open `exp` cache decision ([`state.md`](state.md)).
-- **2.1.x**: the open accuracy follow-up below (exact region couplings), the SSRI late-rise caveat near saturation,
-  and the API refinements the port surfaced, such as parameter records for long argument lists.
-- **2.2.x onward**: the "Road to v2.0" list below (pharmacology, neuromodulators, regions, computational models).
-  Its version label predates the port, so it moves behind 2.0.0.
-- A deprecation notice for crates.io 1.3.x.
+A golden row changes only where a repair needs it, and the CHANGELOG gives the reason.
 
-## Accuracy Follow-ups (P(-1) audit, 2026-11-20)
+### 2.0.1: the P(-1) audit, hardening and repairs
 
-Found by the 1.2.0 external domain review. Eight landed in 1.2.1; see the
-CHANGELOG for numbers and citations.
+The P(-1) process in `CLAUDE.md`, on the released code. [`audit-2.0.1.md`](audit-2.0.1.md) is its ledger: the method,
+31 findings with their evidence, six decisions, and the repair plan. The parts:
+1. the audit, and this roadmap by release line;
+2. memory and contracts: pushing an element of the same container reads freed memory (S1); emptied values fault when
+   cloned (S2); a brain tick that runs out of memory leaves half a step applied (S4);
+3. the text layer and logging: the environment read, the arena's error code, the readers' memory, SECURITY.md;
+4. the modules' edges, docs and rules;
+5. tooling: the lint loop that skips two files, the entry point that links none of the library, CI's warning count,
+   the upstream ledger's missing check;
+6. the spec's text onto the tag `1.3.0`, so that 2.0.2 can delete `rust-old/`; then the post-review benchmarks and the
+   release.
 
-- [x] **Production/clearance steady state** (1.2.1) — the serotonin synthesis
-      multiplier (raphe, IDO depletion, estradiol, photoperiod, gut) now
-      shifts the steady-state baseline through the production/clearance odds
-      mapping, not just refill speed.
-- [x] **SSRI therapeutic lag** (1.2.1) — reuptake blockade drives indirect
-      agonism at 5-HT receptors; 5-HT1A autoreceptors desensitize over ~2
-      weeks and raphe feedback weakens (Blier & de Montigny 1994).
-- [x] **Allostatic load / sensitization timescale** (1.2.1) — load builds over
-      ~10 days of sustained elevation and clears over ~30 days; sensitization
-      τ ≈ 4 days.
-- [x] **HPA time constants** (1.2.1) — cortisol t½ 66 min, ACTH t½ 10 min, CRH
-      first-order clearance, saturating adrenal output with pituitary feedback.
-- [x] **PK timing** (1.2.1) — label Tmax values and Bateman absorption.
-- [x] **Stimulant mechanisms** (1.2.1) — `DrugMechanism::Releaser`;
-      amphetamine releases NE ~3.5× more potently than DA; methylphenidate
-      NET ≥ DAT.
-- [x] **Sleep architecture** (1.2.1) — N3 tracks Process S, REM lengthens per
-      cycle; ~17% N3 / ~25% REM on a normal night.
-- [x] **Inflammation timescale** (1.2.1) — cytokines peak ~2.5 h, sickness
-      ~6–8 h, resolved within 2–3 days.
-- [x] **Spiking event queue + f64 clock** (1.2.1) — every spike is delivered;
-      no precision loss over long runs.
-- [x] **LIF refractory period** (1.3.0) — `LifNeuron::refractory_ms`, default 2 ms.
-- [x] **NREM2 return after NREM3** (1.3.0) — `SleepState::post_nrem3`; cycles
-      run NREM2 → NREM3 → NREM2 → REM.
-- [ ] **Exact region couplings** — couplings apply drive and relaxation as
-      separate exponential updates; a combined exact update per coupling would
-      make `BrainState` sub-stepping unnecessary (performance only; accuracy is
-      already handled by sub-stepping).
-- [x] **Allostatic/HPA tunables** (1.3.0) — `HpaState::kinetics`
-      (`HpaKinetics`), with `scale_load_timescales` for game pacing.
+### 2.0.2: retire the port's scaffolding
 
-## Backlog
+- The maintainer deletes `rust-old/`, after 2.0.1 moves the generators onto the tag (audit T7).
+- `scripts/surface_parity.py` and `scripts/rust_test_ledger.py` retire with it. Their records stay: 593 of 593 public
+  items, 325 of 325 tests. CI, the gates and `CLAUDE.md` drop their port-era steps and rules.
+- The crates.io deprecation notice for 1.3.x. This is the maintainer's call on how: crates.io shows only a published
+  crate's README, and the Rust crate is never re-released.
 
-### Simulation API
+### 2.0.x performance
 
-- [x] `SpikingNetwork` external input currents (1.3.0) and an active-network
-      benchmark (`spiking_network_100n_active_tick_0_5ms`).
+Each change is measured before and after in `docs/benchmarks-rust-v-cyrius.md`, and leaves every golden row
+bit-identical. Speed is measured, not gated.
+- **The `exp` cache** (the open decision in [`state.md`](state.md)): memoize correctly rounded `exp` by the argument's
+  bits. A 16 ms BrainState step makes 79 calls with 31 distinct arguments. The circuit's 32 calls share one argument
+  in 31 of them, and the spiking network's 40 LIF neurons share one argument a tick.
+- **Call overhead** in the four call-bound twins (the composites, `brain_mood_modifiers`, `pharmacology_tick_idle`):
+  hand-inlining where a bench shows it, or upstream `#inline` once it takes three parameters and a branch.
+- **Upstream fixes as they ship**, each retiring a stand-in (plan §10): L1 `_msk_fmod` for the stdlib's exact
+  `f64_fmod`, L2 `src/crmath*.cyr` for ganita's correctly rounded tier, L4 `_msk_copy` / `_msk_zero` for word-at-a-time
+  `memcpy` / `memset`, L5 `src/spike_heap.cyr` for `lib/heap.cyr`.
 
-### AI Integration
+### Upstream and consumers
 
-- [ ] Daimon client for agent registration
-- [ ] Hoosh client for LLM-powered neuroscience queries
-- [ ] MCP tools: `mastishk_neurotransmitters`, `mastishk_sleep`, `mastishk_stress`, `mastishk_circadian`, `mastishk_circuit`
+- File the five drafts in [`issues/`](issues/): four addenda to open cyrius issues and one to sakshi's. Follow them,
+  and the four cyrius proposals of 2026-12-02.
+- bhava moves to 2.0 in its own repository, as a Cyrius port or through the JSON boundary.
 
----
+## 2.1.x: modelling and API refinements
 
-# Road to v2.0 — World-Class Completeness
+These change results or add API, so their golden rows change on purpose, each with its reason in the CHANGELOG.
+- **Exact region couplings.** Each coupling applies drive and relaxation as separate exponential updates. One exact
+  update per coupling would make BrainState's sub-stepping unnecessary. Accuracy is already handled by the
+  sub-stepping, so the gain is speed.
+- **The SSRI late rise near saturation.** On daily sertraline (0.6), waking serotonin jumps from 0.747 to 0.876, then
+  rises to 0.908 over 21 days, near the top of the normalized range (1.2.1's note). The late rise is squeezed against
+  the ceiling.
+- **API refinements the port surfaced**, such as parameter records for long argument lists (rasayan's 2.1 pattern).
+- **New modelling's reference.** From 2.1 a feature has no Rust text to port. An ADR must say what stands in for the
+  spec: the published formula, with its citation, modelled in gen.py before the Cyrius code. ADR 001's accuracy rule
+  is unchanged.
 
-> Based on exhaustive domain audit (2026-03-31). Every item below represents proven,
-> published neuroscience with behavioral-level significance.
+## 2.2.x–2.6.x: completeness
 
-## Pharmacological Completeness
+From the exhaustive domain audit of 2026-03-31: each item is proven, published neuroscience with behavioural-level
+significance. One theme per minor line, in dependency order. 2.2's drugs act on receptors 2.0 already has, except
+mGluR5. 2.4's regions carry 2.3's modulators: NPY and CRH in the BNST, the opioids and substance P in the PAG, NE's
+inverted U in the PFC subregions.
 
-- [ ] Negative allosteric modulator (NAM) — flumazenil (BZD reversal), mGluR5 NAMs (anxiety)
-- [ ] Inverse agonism — distinct from antagonism (reduces constitutive activity)
-- [ ] CYP450 drug metabolism — isoform tags on DrugProfile, metabolic competition model
-- [ ] Buspirone preset — 5-HT1A partial agonist
-- [ ] Aripiprazole preset — D2 partial agonist + 5-HT1A partial agonist
-- [ ] Buprenorphine preset — mu-opioid partial agonist
+### 2.2.x: pharmacology
 
-## Neuromodulator Completeness
+- Negative allosteric modulator (NAM): flumazenil (benzodiazepine reversal), mGluR5 NAMs (anxiety)
+- Inverse agonism, distinct from antagonism (it reduces constitutive activity)
+- CYP450 drug metabolism: isoform tags on DrugProfile, a metabolic competition model
+- Buspirone preset: 5-HT1A partial agonist
+- Aripiprazole preset: D2 partial agonist and 5-HT1A partial agonist
+- Buprenorphine preset: mu-opioid partial agonist
 
-- [ ] Neuropeptide Y (NPY) — strongest endogenous anxiolytic, opposes CRH in amygdala
-- [ ] Vasopressin — social behavior, pair bonding, aggression, V1a receptor
-- [ ] Dynorphin + kappa-opioid receptor — stress→dysphoria pathway
-- [ ] Substance P + NK1 receptor — pain-mood coupling
-- [ ] NE inverted-U for PFC — Yerkes-Dodson
+### 2.3.x: neuromodulators
 
-## Brain Region Expansion
+- Neuropeptide Y (NPY): the strongest endogenous anxiolytic, opposing CRH in the amygdala
+- Vasopressin: social behaviour, pair bonding, aggression, the V1a receptor
+- Dynorphin and the kappa-opioid receptor: the stress → dysphoria pathway
+- Substance P and the NK1 receptor: pain-mood coupling
+- NE's inverted U for the PFC (Yerkes-Dodson)
 
-- [ ] PFC subregions: dlPFC (working memory), vmPFC (value/emotion regulation), OFC (reversal learning)
-- [ ] Periaqueductal gray (PAG) — pain modulation, defensive behavior
-- [ ] Bed nucleus of stria terminalis (BNST) — sustained anxiety
-- [ ] Thalamus — sensory relay, attention gating
+### 2.4.x: brain regions
 
-## Computational Models
+- PFC subregions: dlPFC (working memory), vmPFC (value and emotion regulation), OFC (reversal learning)
+- Periaqueductal gray (PAG): pain modulation, defensive behaviour
+- Bed nucleus of the stria terminalis (BNST): sustained anxiety
+- Thalamus: sensory relay, attention gating
 
-- [ ] Drift-diffusion model (DDM) — two-choice decision-making
-- [ ] Rescorla-Wagner associative learning
-- [ ] Wilson-Cowan population dynamics
-- [ ] FitzHugh-Nagumo spiking model
-- [ ] Attractor networks — working memory, pattern completion
+### 2.5.x: computational models
 
-## Remaining Proven Systems
+- Drift-diffusion model (DDM): two-choice decision-making
+- Rescorla-Wagner associative learning
+- Wilson-Cowan population dynamics
+- FitzHugh-Nagumo spiking model
+- Attractor networks: working memory, pattern completion
 
-- [ ] Adenosine as general neuromodulator
-- [ ] Glycine co-transmission — obligate NMDA co-agonist
-- [ ] Nitric oxide retrograde signaling
-- [ ] H3 histamine autoreceptor
-- [ ] Astrocyte regulation of synaptic transmission
+### 2.6.x: remaining proven systems
 
-## v2.0 Criteria
+- Adenosine as a general neuromodulator
+- Glycine co-transmission, the obligate NMDA co-agonist
+- Nitric oxide retrograde signalling
+- The H3 histamine autoreceptor
+- Astrocyte regulation of synaptic transmission
 
-- [ ] 30+ neuromodulators/transmitters
-- [ ] 25+ receptor subtypes
-- [ ] 14+ brain regions
-- [ ] Computational learning models (TD, Rescorla-Wagner, DDM)
-- [ ] Complete pharmacological mechanism set (agonist, partial agonist, antagonist, inverse agonist, PAM, NAM, reuptake inhibitor)
-- [ ] Withdrawal/rebound dynamics validated against clinical timelines (1.2.0: both are now reachable and fade with receptor recovery)
-- [ ] All parameters validated against published literature with citations
-- [ ] 500+ tests
-- [ ] Benchmark regression tracking with 3+ point history
+### The completeness criteria (the 2.x line)
+
+2.0.0's figures are in parentheses.
+- 30+ neuromodulators and transmitters (12)
+- 25+ receptor subtypes (19)
+- 14+ brain regions (10)
+- Computational learning models: TD (a TdLearner in 2.0.0), Rescorla-Wagner, DDM
+- The complete pharmacological mechanism set. 2.0.0 has agonist, partial agonist, antagonist, PAM, reuptake
+  inhibitor and releaser; inverse agonist and NAM are missing.
+- Withdrawal and rebound dynamics validated against clinical timelines. Since 1.2.0 both are reachable, and they fade
+  as the receptors recover.
+- Every parameter validated against published literature, with citations
+- 500+ tests (325 Rust tests ported, plus the Cyrius suites' assertions and the golden corpus)
+- Benchmark regression tracking with a history of three or more points (`docs/benchmarks-rust-v-cyrius.md` records
+  each twin's milestones)
+
+## Unscheduled: integration
+
+These wait for the clients' Cyrius libraries:
+- a daimon client for agent registration;
+- a hoosh client for LLM-powered neuroscience queries;
+- MCP tools: `mastishk_neurotransmitters`, `mastishk_sleep`, `mastishk_stress`, `mastishk_circadian`,
+  `mastishk_circuit`.

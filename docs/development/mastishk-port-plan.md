@@ -652,8 +652,11 @@ code disagree.
 - **2.1.x**: the 1.3.0 roadmap items, which are performance and modelling rather than parity: exact region couplings
   and the SSRI late-rise caveat near saturation. Also the API refinements the port surfaces, such as parameter records
   for long argument lists (rasayan's 2.1 pattern).
-- **2.2.x onward**: `roadmap.md`'s "Road to v2.0 — World-Class Completeness" list (pharmacology, neuromodulators,
+- **2.2.x onward**: the 1.x roadmap's "Road to v2.0 — World-Class Completeness" list (pharmacology, neuromodulators,
   regions, computational models). Its version label predates the port, so it moves behind 2.0.0, the port release.
+
+`roadmap.md` carries this section forward from 2.0.1, release line by release line, with the completeness list as its
+2.2.x–2.6.x lines.
 - A deprecation notice for crates.io 1.3.x after 2.0.0.
 
 ---

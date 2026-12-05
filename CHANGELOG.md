@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The P(-1) audit for 2.0.1** (part 1) — `docs/development/audit-2.0.1.md`, the hardening pass's ledger. It comes
+  from four independent reads of `src/`, each confirmed with probe programs, a hand review of the tooling, CI and
+  docs, and 1,000,000 fuzz inputs per harness under `--poison=ab`. It holds 31 findings with their evidence, six
+  decisions for the maintainer and a repair plan in six parts. The worst findings:
+  - pushing an element of the same container reads freed memory, and faults above 4 KiB;
+  - cloning an emptied (moved-from or dropped) value faults in four of the seven owned types;
+  - a brain tick refused memory at its circuit step returns with half the step applied;
+  - the gates' lint loop never lints `src/brain.cyr` or `src/pharmacology.cyr`;
+  - the build and vet gates check none of the library, because `src/main.cyr` includes no module.
+
+  No wrong value was found on any path the golden corpus covers.
+
+### Changed
+- **The roadmap, by release line** (2.0.1 part 1). Done items leave it, and the CHANGELOG keeps them: the port, and
+  the 1.x accuracy follow-ups and API items that 1.2.1 and 1.3.0 shipped. Open work is organized as:
+  - 2.0.1 (this audit) and 2.0.2 (retiring the port's scaffolding);
+  - 2.0.x performance, upstream and consumers;
+  - 2.1.x (modelling and API refinements);
+  - 2.2.x–2.6.x (completeness, one theme per line: pharmacology, neuromodulators, regions, computational models, the
+    remaining systems);
+  - the unscheduled integration clients.
+
+  The port plan's §12 points at it.
+
 ## [2.0.0] - 2026-12-04
 
 mastishk 2.0.0 is a Cyrius library: the port of the Rust crate 1.3.0. The Rust crate stays frozen in `rust-old/` as

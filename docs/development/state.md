@@ -5,9 +5,11 @@
 
 ## Version
 
-**2.0.0** in `VERSION` (M8 part 3), the port's release; `cyrius.cyml` reads it through `${file:VERSION}`, and both
-bundles carry it. The Rust crate 1.3.0 (tag `1.3.0`, `989d71b`) is the last Rust release, and the functional spec for
-the port.
+**2.0.0** in `VERSION`, released 2026-12-05 UTC: tag `2.0.0` at `5ec6041`, with the GitHub release's tarball,
+`SHA256SUMS` and binary. CI and the release workflow passed. `cyrius.cyml` reads the version through
+`${file:VERSION}`, and both bundles carry it. **2.0.1**, the P(-1) audit, is in progress
+([`audit-2.0.1.md`](audit-2.0.1.md)); `VERSION` stays 2.0.0 until its release part. The Rust crate 1.3.0 (tag
+`1.3.0`, `989d71b`) is the last Rust release, and the functional spec for the port.
 
 ## Port progress
 
@@ -739,6 +741,30 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
   targets; 22 docs blocks built and run; function coverage 99% (630 of 633); fuzz ok; P5 zero growth in both halves;
   surface parity 0 missing; the ledger 325 of 325; `cyrius audit` clean.
 
+## 2.0.1 progress
+
+The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair plan has six parts.
+
+| Part | Status |
+|---|---|
+| 1: the audit, the roadmap by release line | done 2026-12-04 |
+| 2: memory and contracts (S1–S6) | next |
+| 3: the text layer and logging (J1–J8, L1, L2, T8) | |
+| 4: the modules (M1–M6) | |
+| 5: tooling (T1–T6) | |
+| 6: the spec's text onto the tag (T7); post-review benchmarks; the release | |
+
+**Part 1, 2026-12-04 (the audit):**
+- **Sweep and baseline:** the 2.0.0 commit, unchanged since. Its M8 part 3 gates are the sweep, and its release
+  benchmark record is the baseline. CI and the release workflow passed on GitHub.
+- **Review:** four independent reads of `src/` with probe programs (kept in `build/audit/`), and the tooling, CI and
+  docs by hand. Extra fuzzing: 1,000,000 inputs per harness under `--poison=ab --bounds`, which passed.
+- **Findings:** 31, and no wrong value on any path the corpus covers. Two memory bugs (S1, the aliased push; S2,
+  emptied values) and one contract bug (S4, half a brain step on a refusal). Two gates that check less than they
+  claim (T1, lint; T2, build and vet).
+- **Decisions D1–D6** are recorded with their recommendations. Part 2 needs D1.
+- **The roadmap** is reorganized by release line; plan §12 points at it.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -799,28 +825,34 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-The port is complete: M0–M8 are done and `VERSION` is 2.0.0. What is left is the maintainer's, in the roadmap's
-"After 2.0.0" order:
-- **Tag 2.0.0.** `release.yml` runs CI, checks `VERSION` and `cyrius.cyml` against the tag, and publishes the source
-  tarball and `SHA256SUMS` that a consumer's `cyrius deps` fetches and verifies.
+**2.0.1 part 2: memory and contracts** (audit S1–S6), on decision D1:
+- a push copies its argument before it reserves;
+- an emptied value clones as an emptied value and grows on the freelist, and an emptied profile is refused where it
+  would be administered;
+- the in-place constructors are safe when their argument lies inside `*out`;
+- the brain tick reserves the circuit's scratch before step 0;
+- the preset and clone docs are corrected.
+
+The audit's probes become suite tests, which run poisoned too.
+
+**For the maintainer:**
+- **Decisions D2–D6** in [`audit-2.0.1.md`](audit-2.0.1.md), each with its recommendation. Each is needed by its
+  part.
 - **File the upstream drafts** in [`issues/`](issues/): four addenda to open cyrius issues (the field store of a
   call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals) and one to sakshi's (the span level
-  check).
-- **2.0.x:** delete `rust-old/`, which retires `scripts/surface_parity.py` and `scripts/rust_test_ledger.py`, with
-  their records kept; the crates.io deprecation notice for 1.3.x; bhava's move to 2.0, in its own repository.
-- **Before deleting `rust-old/`, move the generators off it.** `scripts/oracle/gen.py` (through `rustsrc.py`) reads
-  the Rust text to write the constants, the data files, `basic.expected` and the golden corpus, and CI regenerates
-  the corpus with it. Two probe scripts read it too (`p2_layout.py`, `p6_f32_stall.py`). The tag
-  `1.3.0` holds the same `src/` and `examples/`, byte for byte (checked at M8 part 3). So the readers can take
-  `git show 1.3.0:<path>` instead, and CI's checkout then needs the tag (`fetch-depth: 0`). Deleting the directory
-  first fails `gen.py --check`, and with it CI.
+  check). Part 3 adds a draft for bayan's exponent parse (J7).
+- **Don't delete `rust-old/` yet.** The generators read it, and CI regenerates the corpus from it. Part 6 moves them
+  onto the tag `1.3.0` (audit T7); 2.0.2 then deletes the directory and retires `scripts/surface_parity.py` and
+  `scripts/rust_test_ledger.py`.
+- **2.0.x:** the crates.io deprecation notice for 1.3.x, and bhava's move to 2.0, in its own repository.
 
-Open for the maintainer:
-- The `exp` cache. A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments (60 of the
-  calls share 12), and at a fixed dt nearly every argument repeats from step to step; the calls are about 3.6 µs of the
-  in-place tick's 6.4 µs (13.9× Rust's at the release). Four other `exp`-bound twins are past 12× too, at the release:
-  `circuit_tick_4pop_5syn` 12.2×, `pharmacology_tick_3drugs` 14.7×, `spiking_network_100n_300syn_tick_0_5ms` 15.4×
-  and `circuit_tick_32pop_64syn_inplace` 18.3×. The circuit's tick makes 32 `exp` calls, of which 31 share one
-  argument; the spiking network's 40 LIF neurons share one argument a tick (~1.7 µs of their 40 calls).
+Also open:
+- The `exp` cache (audit D5). A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments
+  (60 of the calls share 12), and at a fixed dt nearly every argument repeats from step to step; the calls are about
+  3.6 µs of the in-place tick's 6.4 µs (13.9× Rust's at the release). Four other `exp`-bound twins are past 12× too, at
+  the release: `circuit_tick_4pop_5syn` 12.2×, `pharmacology_tick_3drugs` 14.7×,
+  `spiking_network_100n_300syn_tick_0_5ms` 15.4× and `circuit_tick_32pop_64syn_inplace` 18.3×. The circuit's tick makes
+  32 `exp` calls, of which 31 share one argument; the spiking network's 40 LIF neurons share one argument a tick
+  (~1.7 µs of their 40 calls).
 
 **P5**: both halves run in the gates (the network since M5b part 2, BrainState since M6 part 3d).

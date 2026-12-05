@@ -1,0 +1,196 @@
+# P(-1) audit for 2.0.1
+
+The hardening pass on 2.0.0 (CLAUDE.md's P(-1) process), to be released as 2.0.1. This file is the audit's ledger. It
+holds what was checked, every finding with its evidence, the decisions the maintainer is asked for, the repair plan by
+part, and each finding's outcome as the parts land. jantu's ledger of its own 2.0.1 audit
+(`jantu/docs/development/audit-2.0.1.md`) set the format.
+
+## Method (part 1, 2026-12-04)
+
+- **Intent read first:** the roadmap, the port plan (§10's upstream ledger, §12), the CHANGELOG and the issues folder.
+- **Sweep and baseline:** nothing changed after the 2.0.0 commit (`5ec6041`, tag `2.0.0`).
+  - Its gate run at M8 part 3 is the sweep: exit 0 in 616 s, the corpus of 112,786 rows on four targets, coverage 630
+    of 633 functions.
+  - Its release benchmark record (`docs/benchmarks-rust-v-cyrius.md`, "At the release") is the baseline.
+  - On GitHub, CI on `main` and the release workflow on the tag both passed. The release carries the tarball,
+    `SHA256SUMS` and the binary.
+- **Deep review:** four independent reads of `src/`, each against `rust-old/` and CLAUDE.md's rules, and each
+  confirming what it could with a probe program. jantu's 2.0.1 findings served as a checklist of defect classes, not as
+  claims. The four reads:
+  - the text layer and the input surface: `json`, `error`, `debug`, `logging`, `fmtf`'s use, and every module's JSON
+    readers on hostile documents;
+  - memory and math: `mathx`, `owned`, `spike_heap`, `crmath`'s edges, and the seven owned types' lifetimes;
+  - the behaviour modules, first half: neurotransmitter, receptor, pharmacology, hpa, chronobiology, sleep,
+    inflammation, gut_brain, autonomic;
+  - the behaviour modules, second half: regions, dmn, eeg, circuit, coupling, brain, bridge, biochemistry.
+
+  The tooling, CI and docs were reviewed by hand. The probes are kept outside the repository (`build/audit/`), and
+  each finding below quotes their output.
+- **Extra fuzzing:** copies of both harnesses, run once over 1,000,000 inputs each, with a new seed
+  (`0x9E3779B97F4A7C15`), under `--poison=ab --bounds`. Both passed: mastishk in 253 s, biochemistry in 71 s.
+- **Upstream:** cyrius is still at 6.7.18. rasayan, kimiya and pravash are at their vendored 2.0.1, impetus at 2.0.0,
+  and all three vendoring checks pass (crmath, str_debug, fmtf). No stand-in (L1, L2, L4, L5) can be retired yet.
+
+## Findings
+
+Categories:
+- **bug**: wrong behaviour reachable through the public API;
+- **hardening**: robustness against hostile or extreme input, or a latent defect;
+- **divergence**: differs from what the spec or the ADRs say;
+- **perf**: bit-identical speed;
+- **doc**, **rule**, **tooling**, **test**.
+
+"Rust the same" marks hardening where 1.3.0 behaves identically, so a repair changes a transcribed behaviour.
+
+### Memory and contracts
+
+| ID | Where | Category | Finding | Evidence | Part |
+|---|---|---|---|---|---|
+| S1 | `_msk_buf_push` (`src/owned.cyr:131`) and `msk_spiking_network_add_neuron` (`src/spiking.cyr:547`); through them `msk_drug_profile_add_binding`, `_add_transporter_binding`, `msk_spiking_network_push_neuron`, `_push_synapse`, and the moves `msk_circuit_add_population`, `msk_pharmacology_state_administer` | **bug** (memory safety) | A push reserves before it reads its argument. Pushing an element of the same container, as in Rust's `net.add_neuron(net.neurons[0].clone())`, therefore reads freed memory. It is silent below 4 KiB; above that the old block is unmapped and the process faults | probes: 64 neurons, then neuron 0 added: exit 139. 128 bindings, then binding 0: exit 139. Poisoned build: the pushed neuron's kind and `v` read `0xa5a5…`; a circuit's own population moved back in has name pointer `0xa5a5…` | 2 |
+| S2 | the clones of DrugProfile, ActiveDrug, PharmacologyState and BrainState; `add_binding` on an emptied profile (probe) and `add_population` on a dropped circuit (reading: `alloc_via(0, …)`); `msk_pharmacology_state_administer` | hardening | An emptied value (moved-from or dropped: owner 0) faults when it is cloned or grown in four of the seven owned types, while Circuit, NeuralPopulation and SpikingNetwork fall back to the freelist. Administering a moved-from profile again is accepted as a nameless drug with half-life 0; Rust refuses the reuse at compile time | probes: cloning a moved-from profile, a dropped PharmacologyState, a dropped BrainState and a dropped ActiveDrug each exit 139. A dropped circuit and network clone with tag 0. A second administer answers Ok, with 2 drugs and the second named "" | 2 |
+| S3 | `msk_spiking_neuron_izhikevich`, `_lif` (`src/spiking.cyr:253, 262`); `msk_active_drug_new` (`src/pharmacology.cyr:888`) | hardening (low) | These constructors zero `*out` before copying an argument that may lie inside it, so `msk_spiking_neuron_lif(&sn, &sn.lif)` yields a zeroed payload | probe: `v_rest` bits 0, expected `0xc050400000000000` | 2 |
+| S4 | `msk_brain_state_tick`, at step 22 (`_msk_circuit_propagate`) | **bug** (contract) | A circuit past 32 populations grows its input scratch on the first tick after it grows. If that allocation is refused, the tick returns `MSK_ERR_OUT_OF_MEMORY` after steps 0–21 (and any earlier sub-steps) have been applied. The tick's doc lists only the dt errors, "with the brain unchanged", and the migration guide promises that a failing function leaves its state as it was. Rust aborts here | probe: 40 populations, the circuit's allocator refusing: code 8; circadian phase 8 → 8.000139; cortisol baseline 0.2 → 0.216; the ledger's multiplier moved; sleep and EEG not stepped | 2 |
+| S5 | the six presets' docs (`src/pharmacology.cyr:732–841`); `docs/guides/migration-2.0.md:186` | doc | "Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched": `_msk_dp_preset_end` drops the half-built profile, which zeroes `*out` | reading (the presets are wired to the freelist, so no probe can make them fail) | 2 |
+| S6 | the docs of `msk_circuit_clone` and `msk_pharmacology_state_clone` | doc | Both say the deep copy is made "on src's allocator". In fact each population's name and each drug's profile is copied on its own recorded owner, consistently with the drops | reading | 2 |
+
+### The text layer and logging
+
+| ID | Where | Category | Finding | Evidence | Part |
+|---|---|---|---|---|---|
+| J1 | `_msk_jr_parse` (`src/json.cyr:242`), every `msk_*_from_json_a` | bug (low) | A tree allocation refused on the caller's arena is answered `MSK_ERR_DESERIALIZE`, not `MSK_ERR_OUT_OF_MEMORY`, so a too-small arena reads as a malformed document | probe: a valid TransmitterState on a 64-byte arena gives "Deserialize (bayan: out of memory in object)"; on 64 KiB it reads | 3 |
+| J2 | `msk_log_init` → the stdlib's `getenv` (`lib/io.cyr`, `_env_load`); SECURITY.md | doc, hardening | The first read of `MASTISHK_LOG` loads all of `/proc/self/environ` into a heap block kept for the process's life, other variables' secrets included. Each call also leaks a copy of the value. SECURITY.md says the library opens no files | probe: `_env_len` −1 → 3,515; the block holds `AUDIT_SECRET=hunter2`; 1,000 inits grow the heap by 8,008 bytes | 3 |
+| J3 | SECURITY.md, its Threads and JSON readers rows | doc | Beyond the two words it lists, every JSON read writes bayan's `_json_err_msg` and `_json_err_pos`, and `msk_log_init` writes log.cyr's level and getenv's lazy cache (a plain check-then-store). Invalid UTF-8 in an unread string value is accepted, as serde_json does, where the row says it is refused | reading; probe: bad UTF-8 in an unknown member reads Ok | 3 |
+| J4 | `msk_log_init` and `_msk_log_apply` (`src/logging.cyr:180`), against `logging.rs:17–20` | divergence | Rust's `try_init` leaves the first subscriber in place. The port's later call replaces sakshi's process-wide level, overriding one the host set (to INFO when `MASTISHK_LOG` is unset). Only a source comment records this, not ADR 002 | reading | 3 |
+| J5 | every non-`_a` `msk_*_from_json`; `docs/guides/usage.md`, "Serialization" | doc, hardening | The default form builds the tree on the global heap, which never frees: about 39 KB per read of a 6.6 KB brain document, and 20× a 2 MB one. The guide presents it as the restore call with no caveat | probes: 100 read-and-drop cycles grew the heap by 3,941,608 bytes; a 2,000,099-byte document grew it by 40,778,408 | 3 |
+| J6 | `msk_log_init_with_level(0)`, `msk_log_level_of(0, n, …)`, `msk_log_parse(0, n > 0)` (`src/logging.cyr:152–196`) | hardening | A null C string faults (`strlen(0)`, `load8(0)`). These are the text API's only inputs without a null guard; Rust's `&str` cannot be null | reading | 3 |
+| J7 | `lib/math.cyr` `_f64_parse_n`, reached through `bayan_f64_parse` | divergence (upstream) | The exponent's accumulator keeps six digits, so an exponent of 10⁶ or more is misread. `0.<999,999 zeros>1e1000000`, exactly 1, reads as 0.0, and `1<10⁶ zeros>e-1000000` is refused; serde_json reads both as 1.0. ADR 004 says bayan's parse is correctly rounded | probes: the 10⁵-scale cases read 1.0; the 10⁶ cases read 0.0 and are refused | 3 (draft, ADR 004 row) |
+| J8 | ADR 004's mapped table; `docs/guides/migration-2.0.md:274` | doc | An integer below −2⁶³ in an f64 field is refused (bayan's i64 range), which "integers at or past 2⁶³" does not describe | probe: −2⁶³ − 1 refused, −2⁶³ read | 3 |
+| L1 | `msk_circuit_add_population` (`src/circuit.cyr:271`), `msk_pharmacology_state_administer` (`src/pharmacology.cyr:1619`) | divergence (low) | The DEBUG event ("population added", "drug administered") is emitted before the push, so a refused push is logged as done. Rust's push aborts instead, so it never logs one that didn't happen | probe: "population added name=kept idx=0", then code 8 with 0 populations | 3 |
+| L2 | `msk_circuit_add_synapse` (`src/circuit.cyr:298`), `msk_spiking_network_add_synapse` (`src/spiking.cyr:604`), `_msk_spiking_network_input_fail` (`:662`), `msk_spiking_network_set_inputs` (`:710`) | rule (low) | A refusal's reason text is formatted before the level test, and `_msk_fail_text` gates only the emission | reading | 3 |
+| T8 | `msk_active_drug_from_json`, `msk_region_coupling_params_from_json`, `msk_transmitter_state_from_json` | test | No suite enters these three readers (coverage 630 of 633) | `cyrius coverage --exec --verbose` | 3 |
+
+### The behaviour modules
+
+The four reads found no wrong value on any path the corpus covers. These are edges, docs and rules.
+
+| ID | Where | Category | Finding | Evidence | Part |
+|---|---|---|---|---|---|
+| M1 | `_msk_melatonin_light_factor` (`src/chronobiology.cyr:105`), `msk_circadian_state_set_light` | hardening (Rust the same) | 0.9·l²/(l² + 100²) overflows to inf/inf = NaN for lux ≥ ~1.34·10¹⁵⁴ or +inf. Melatonin and alertness then stay NaN until the light changes. The limit is 0.9, and the Hill equation guards its own inf/inf case | probes: `set_light(+inf)` and `set_light(1e160)` give melatonin NaN; the golden row `melatonin_light_factor(inf)` is NaN | D2 |
+| M2 | `_msk_drug_effects_remove` / `_apply` (`src/pharmacology.cyr:1403, 1434`) | hardening (Rust the same) | A document whose ledger is inactive but carries offsets is accepted. `remove` skips it and `apply` keeps it, so the stale offset is later subtracted from a baseline nothing added to. Rust can never write such a ledger | probe: a glutamate baseline of 0.5 is 0 after three ticks of fluoxetine | D2 |
+| M3 | `msk_active_drug_is_negligible`, `msk_transmitter_state_stimulate`, `msk_neurotransmitter_profile_fire_dopamine_burst` | hardening (Rust the same) | A NaN or +inf `onset_delay` is never eliminated: the drug stays in the tick and withdrawal never starts. `stimulate(NaN)` leaves the level NaN for good | probes: a NaN onset is still active after 365 daily ticks; the level is NaN 1,000 min after `stimulate(NaN)` | D2 |
+| M4 | `_msk_ph_binding` (`src/pharmacology.cyr:1722`); ADR 002 row 9 | doc, test | The tick skips a binding whose receptor, mechanism or transporter is outside its enum. That is safe, but row 9 does not record it and no test ticks one | probe: 1,200 ticks with receptors 19 and −1, mechanism 6 and transporter 3: none refused, the baseline unchanged, the JSON writes "Unknown" | 4 |
+| M5 | `#pure` | rule (low) | `#pure` is missing on `msk_hpa_kinetics_eq`, the two allostatic rates, `_msk_absorption_relative_concentration`, `_msk_solve_rate_ratio`, `_msk_ph_deviation`, `_msk_ph_seen_before` and the four `msk_*_name` functions | reading | 4 |
+| M6 | comments and docs | doc | Eight statements the code contradicts; see the list below | probes and reading | 4 |
+| M7 | `_msk_brain_state_step` and the couplings | perf | A 16 ms step makes 79 `exp` calls with 31 distinct arguments; `1 − exp(−0.1·dt)` alone appears in four couplings and several region ticks. A per-step memo would save about 48 × 45 ns ≈ 2.2 µs of the 6.4 µs step | the benchmark record's figures | D5 |
+
+M6's eight statements:
+- `src/hpa.cyr:5–7`: "a non-positive or non-finite `*_days` value disables that process" holds for the two allostatic
+  rates, not for `sensitization_tau_days`. A τ of 0, a negative τ or NaN makes sensitization jump to load/3; only
+  +inf disables it (probe).
+- `src/pharmacology.cyr:98–100`: Coincident is used "at or beyond 1/ke". The switch is at ke·Tmax ≥ 0.98, so a Tmax of
+  985 with 1/ke = 1000 peaks at 1000 (probe).
+- `src/coupling.cyr:479`: "NREM3 highest". REM is highest, at 1.0 against NREM3's 0.7.
+- `src/brain.cyr:215`: "peaks around 25". The logistic rises until 60: 0.891 at 25, 0.99999 at 60.
+- `src/regions.cyr:1350`: "an infinite one, ±inf". +inf gives a = 1 (probe).
+- `src/mathx.cyr:51`: `_msk_clamp`'s "every call site has literal or constant bounds". `src/receptor.cyr:209` clamps to
+  `dt`; that is safe, because every caller has already refused a bad dt.
+- `src/pharmacology.cyr:2051`: says `gaba_pam_cache` is not read. It is read.
+- `docs/architecture/overview.md:96`: "keep the source's own step numbers". Its list renumbers them (testosterone is
+  "8" there, 7.5 in the source).
+
+### Tooling
+
+| ID | Where | Category | Finding | Evidence | Part |
+|---|---|---|---|---|---|
+| T1 | `scripts/gates.sh:176`, the lint loop | tooling | `cyrius lint` refuses to parse `src/brain.cyr` and `src/pharmacology.cyr` alone ("lint checks were NOT run", exit 1). The gate greps the output, which matches neither of its patterns, so both pass unlinted. Linting the bundle works: `dist/mastishk.cyr`, 0 warnings | run | 5 |
+| T2 | `src/main.cyr`; `[build] entry`; CI's Build step; the gates' build and vet; `release.yml` | tooling | The entry point includes no module. `build/mastishk` is 1,137,536 bytes, 16 more than a program that prints "x", and `cyrius vet src/main.cyr` reports "no dependencies". So the build and vet gates check none of the library, and the 2.0.0 release attached this scaffold binary. `cyrius vet dist/mastishk.cyr` vets all 8 dependencies. The comment still says the modules "join as they land" | run | 5, D4 |
+| T3 | `.github/workflows/ci.yml` | tooling | CI doesn't count warnings (the gates fail on one, and `cyrius test` must be warning-free). It also runs neither the per-file fmt/lint/doc loop nor the bundles' lint and vet | reading | 5 |
+| T4 | `scripts/gates.sh`, CLAUDE.md, ADR 004 | tooling, doc | `scripts/vendor_fmtf.py --check` passes (impetus `809ea0f`), but no gate runs it. CLAUDE.md's list of generated and vendored files leaves out `src/fmtf.cyr`, and ADR 004 says fmtf comes from rasayan 2.0.1 | run | 5 |
+| T5 | `scripts/gates.sh` | tooling | The milestone skips (coverage "until M1", the probes "M0 part 3a", surface parity and the ledger "M1") would now pass a deleted tool as SKIP. The fuzz step uses `--poison`; `--poison=ab` also catches overreads, and passes (1,000,000 inputs above) | reading | 5 |
+| T6 | port plan §10 | tooling | `scripts/upstream_ledger.py --check` is named, but was never written. Nothing fails when an `UPSTREAM(Ln)` marker and its ledger row disagree; there are six markers in `src/` (L1 ×2, L2 ×2, L4, L5) | grep | 5 |
+| T7 | the tooling's reads of `rust-old/` | tooling | `gen.py` (through `rustsrc.py`), `p2_layout.py`, `p6_f32_stall.py`, `surface_parity.py` and `rust_test_ledger.py` read it, and CI regenerates the corpus with gen.py. Deleting the directory first fails CI. The tag `1.3.0` holds the same `src/` and `examples/`, byte for byte | grep; every file compared with `git show` | 6, D3 |
+
+### Checked, no finding
+
+- **Transcription:** every tick and method of the 17 behaviour modules and spiking matches `rust-old`, statement by
+  statement: operation order, guards, clamps, NaN and ±0, unary minus, the sums' order and `powi(2)` as `x * x`. This
+  covers the sleep transition loop, the absorption Newton solve (at most 9 iterations below 0.98), BrainState's
+  sub-stepping and its 24 stages, the spiking steps, the refractory split, STDP and its shortcut, and std's BinaryHeap
+  (`sift_up`, `sift_down_to_bottom`, the tie direction).
+- **The generated data** matches Rust: the transmitter and receptor tables, the Defaults, the six presets and the sleep
+  arms.
+- **`validate_dt`:** NaN and ±inf are refused first, then a negative dt, before any mutation, and −0 passes.
+- **Logging:** all 64 events have Rust's target, message, fields and level, and each is gated before any field is
+  formatted (L2's refusal texts aside). No raw span is used.
+- **Hostile documents:** these are all handled as serde_json does or ADR 004 records:
+  - numbers past range;
+  - duplicate keys;
+  - sequence forms of the wrong length;
+  - trailing content, a BOM, `NaN`, leading zeros and raw control bytes;
+  - truncation, and keys with escapes.
+
+  `*out` is untouched on every refusal, and every partial buffer is dropped. Time is linear: a 21 MB object of 10⁶ keys
+  reads in 3.5 s, and a 1 MB mantissa in 54 ms.
+- **Writers:** every reserve bound holds against the worst case. The refusal texts fit their 160-byte stack builders
+  (at most 109 bytes).
+- **Memory:**
+  - Size arithmetic cannot wrap: counts are capped at 2³⁰.
+  - Every `_drop` can run twice.
+  - A clone refused at each allocation in turn leaks nothing and leaves `*dst` untouched, in plain and poisoned builds.
+  - Every Rust type that derives Clone and owns a buffer has a `_clone` (all seven).
+  - No tick allocates in steady state; S4's scratch grows only on the first tick after a circuit grows.
+- **Math:** `crmath` handles all 31 of C99 Annex F's `pow` special cases, and `exp`, `ln` and `cos` at their edges.
+  `_msk_fmod` and `_msk_f64_to_u64` give 0 mismatches against Python over 200,000 patterns.
+- **Rules:** none of these appears in `src/`:
+  - `+?`, `-?`, `*?`, `unwrap`, `panic`, `vec_push`, `alloc_reset`, `f64_min`, `f64_max`;
+  - `%` on an f64, `0.0 - x` for a negation, or a truth test on an f64.
+
+  `#must_use` is on every pure function and every out-pointer Result. `fmt --check` and `doc --check` are clean on
+  every file.
+
+## Decisions
+
+- **D1 (S2): an emptied value is the empty value.**
+  - A clone of an emptied value is an emptied value, as Circuit, NeuralPopulation and SpikingNetwork already behave.
+  - Growing one takes the freelist, in every owned type. Today even those three fault on growth.
+  - Administering an emptied profile, or wrapping one in an ActiveDrug, is refused with
+    `MSK_ERR_INVALID_DRUG_PARAMETER` and changes nothing.
+
+  This is the recommendation: no code that works today changes its answer. Part 2 needs it.
+- **D2 (M1–M3): the Rust-same hardening.** The recommendation:
+  - **M1:** guard the light factor's overflow with its limit, 0.9, as the Hill equation guards its own. One golden row
+    changes (`melatonin_light_factor(inf)`), and an ADR 002 row records it.
+  - **M2:** refuse a document whose inactive ledger carries any offset. Rust cannot write one, so no valid document
+    changes.
+  - **M3:** keep Rust's behaviour, and document it. NaN in, NaN out is consistent across the API; a NaN guard on every
+    stimulus is a 2.1 API question.
+- **D3 (T7): the spec's text after `rust-old/` is gone.**
+  - The recommendation: read it from the tag `1.3.0` (`git show 1.3.0:<path>`). The text stays exact and no new
+    artifact is added. CI's checkout then fetches the tag.
+  - The alternative is a committed extract of what the tooling reads, which is jantu's choice. Here gen.py reads whole
+    function bodies, so the extract would be most of the text.
+- **D4 (T2): the entry point and the release binary.**
+  - The recommendation: the gates and CI lint and vet both bundles.
+  - `src/main.cyr` stays a scaffold, and its comment says so.
+  - `release.yml` attaches the two bundles in place of the scaffold binary, which links none of the library. Every
+    sibling ships the same scaffold, so this is the maintainer's call.
+- **D5 (M7): the `exp` cache.** The open decision in `state.md`; the audit adds the brain step's repeats. It stays on
+  the roadmap's 2.0.x performance line, and is not a 2.0.1 repair.
+- **D6 (J2): the environment read.** The recommendation: read `MASTISHK_LOG` from the process's initial environment
+  block, if the stdlib exposes it, with no heap copy and no `/proc` read. Otherwise document the cache in SECURITY.md.
+  Part 3 finds out which.
+
+## Repair plan
+
+| Part | Scope | Proof |
+|---|---|---|
+| 1 | this audit; the roadmap by release line | — |
+| 2 | memory and contracts: S1 (a push copies its argument before it reserves), S2 (D1), S3, S4 (the circuit's scratch reserved before step 0), S5, S6 | the probes as suite tests; poisoned runs; the corpus unchanged |
+| 3 | the text layer and logging: J1–J8 (J7 as an upstream draft and an ADR 004 row; D6), L1, L2, T8 | tests; the corpus unchanged |
+| 4 | the modules: M1–M3 (D2), M4–M6 | tests; the corpus unchanged except D2's row |
+| 5 | tooling: T1–T6 (D4) | the gates, including a negative control for each new check |
+| 6 | the spec's text onto the tag (T7, D3); the post-review benchmarks; the CHANGELOG, `VERSION` 2.0.1 and the final gates | gates; CI |
+
+## Outcomes
+
+None yet: part 1 is the audit itself.
