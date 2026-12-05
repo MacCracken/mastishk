@@ -25,6 +25,7 @@ const MSK_EEG_BAND_COUNT = 5;
 
 # A band's Rust variant name (`"Alpha"`), its Debug and serde text, or "Unknown" for a value that is no variant.
 #must_use
+#pure
 fn msk_eeg_band_name(k): cstring {
     return _msk_name_at(&_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, k);
 }

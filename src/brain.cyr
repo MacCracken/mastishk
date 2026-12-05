@@ -212,7 +212,8 @@ fn msk_interoceptive_state_anxiety_contribution(p: *MskInteroceptiveState): f64 
 # ── AgeProfile ──
 
 # PFC maturation (0.0–1.0): a logistic rise 1 / (1 + exp(−0.3 · (age − 18))), past 60 times 1 − (age − 60) · 0.005,
-# clamped to 0–1. Executive function peaks around 25. Mirrors `AgeProfile::pfc_maturation`.
+# clamped to 0–1. Rust's doc says executive function peaks around 25; the formula keeps rising until 60 (0.891 at 25,
+# 0.99999 at 60), then declines. Mirrors `AgeProfile::pfc_maturation`.
 #must_use
 #pure
 fn msk_age_profile_pfc_maturation(p: *MskAgeProfile): f64 {

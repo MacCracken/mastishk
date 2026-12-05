@@ -61,6 +61,7 @@ const MSK_DRUG_MECHANISM_COUNT = 6;
 # A mechanism's Rust variant name (`"Releaser"`), its Debug and serde text, or "Unknown" for a value that is no
 # variant.
 #must_use
+#pure
 fn msk_drug_mechanism_name(k): cstring {
     return _msk_name_at(&_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, k);
 }
@@ -95,8 +96,9 @@ struct MskTransporterBinding {
 # The plasma concentration's time course, relative to its peak, for one profile: a tagged struct for Rust's private
 # data-carrying `Absorption` (ADR 002 row 10's form), its kind and up to three payload words (unused ones 0.0):
 # - Bateman { ka, ke, norm }: norm·(e^(−ke·t) − e^(−ka·t)), ka solved so the peak falls at Tmax;
-# - Coincident { tmax }: the ka = ke limit, (t/T)·e^(1 − t/T), when the requested Tmax is at or beyond 1/ke, the
-#   longest first-order kinetics can give for that half-life;
+# - Coincident { tmax }: the ka = ke limit, (t/T)·e^(1 − t/T) with T = 1/ke, the latest peak the solve's branch
+#   (ka ≥ ke) can give for that half-life: used from ke·Tmax ≥ 0.98 (a requested Tmax of 0.98/ke or more peaks at
+#   1/ke), and where the solve gives no usable peak;
 # - Instant { ke }: no absorption phase (Tmax ≤ 0), e^(−ke·t);
 # - RampThenGone { tmax }: no valid half-life: a linear rise to the peak at Tmax, then eliminated.
 struct _MskAbsorption {
@@ -149,6 +151,7 @@ fn _msk_solve_rate_ratio_n(x: f64, kp): f64 {
 
 # _msk_solve_rate_ratio_n without the count.
 #must_use
+#pure
 fn _msk_solve_rate_ratio(x: f64): f64 {
     var r: f64 = _msk_solve_rate_ratio_n(x, 0);
     return r;
@@ -198,6 +201,7 @@ fn _msk_absorption_new(out: *_MskAbsorption, tmax: f64, half_life: f64) {
 # The concentration relative to the peak at time `t` after administration, clamped to 0..=1, and 0 for a value
 # that is not finite. Mirrors the private `Absorption::relative_concentration`.
 #must_use
+#pure
 fn _msk_absorption_relative_concentration(p: *_MskAbsorption, t: f64): f64 {
     var c: f64 = 0.0;
     var kind = p.kind;
@@ -947,7 +951,9 @@ fn _msk_active_drug_tick_pk(p: *MskActiveDrug, dt: f64) {
 }
 
 # 1 when the drug has effectively been eliminated: past its Tmax (the absorption phase) and below 0.001; else 0.
-# Mirrors `ActiveDrug::is_negligible`.
+# Mirrors `ActiveDrug::is_negligible`. A NaN or +inf `onset_delay` is never passed, so such a drug is never
+# negligible: it stays in the tick and its withdrawal never begins, as in Rust, where no constructor checks the onset
+# either (audit M3; a check is a 2.1 API question, on the roadmap).
 #must_use
 #pure
 fn msk_active_drug_is_negligible(p: *MskActiveDrug): i64 {
@@ -1710,6 +1716,7 @@ fn msk_pharmacology_state_remove_effects(p: *MskPharmacologyState, nt: *MskNeuro
 
 # The deviation of receptor `subtype` in the map at `map` from its baseline.
 #must_use
+#pure
 fn _msk_ph_deviation(map, subtype): f64 {
     var r: *MskReceptorState = msk_receptor_map_get(map, subtype);
     var d: f64 = r.availability - r.baseline;
@@ -1826,6 +1833,7 @@ fn _msk_ph_binding(map, nt, b: *MskReceptorBinding, conc: f64, ag, ant, pend, pa
 
 # 1 when an earlier drug than drug `k` in the buffer at `drugs` has its name, else 0.
 #must_use
+#pure
 fn _msk_ph_seen_before(drugs, k): i64 {
     var j = 0;
     while (j < k) {
@@ -2058,8 +2066,26 @@ fn msk_pharmacology_state_to_json(sb, p: *MskPharmacologyState): Result {
     return msk_pharmacology_state_to_json_a(default_alloc(), sb, p);
 }
 
+# 1 when the ledger at `e` records no effect: every offset 0 (of either sign) and every multiplier 1, else 0 (a NaN
+# included).
+#must_use
+#pure
+fn _msk_drug_effects_is_identity(e): i64 {
+    var k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var off: f64 = load64(_msk_ledger_offset_at(e, k));
+        var mult: f64 = load64(_msk_ledger_mult_at(e, k));
+        if (off != 0.0 || mult != 1.0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
 # The AppliedDrugEffects at node `v` by serde's rules into the ledger at `e` (identity first): `active` defaults to
-# false, the two 12-element arrays are required; by name, or the 3-element sequence form. 1, or 0 for a refusal.
+# false, the two 12-element arrays are required; by name, or the 3-element sequence form. 1, or 0 for a refusal. An
+# inactive ledger must be the identity (2.0.1, audit M2; ADR 002 row 27): Rust writes no other, and reads one, but
+# its remove skips an inactive ledger while its apply keeps the entries it does not touch, so a later remove
+# subtracts an offset that nothing added.
 #must_use
 fn _msk_applied_from_node(v, e): i64 {
     var form = _msk_jr_form(v, 3);
@@ -2074,7 +2100,11 @@ fn _msk_applied_from_node(v, e): i64 {
         return 0;
     }
     name = name + strlen(name) + 1;
-    return _msk_jr_f64_array(_msk_jr_at(v, form, 2, name), e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+    if (_msk_jr_f64_array(_msk_jr_at(v, form, 2, name), e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS) == 0) {
+        return 0;
+    }
+    if (load64(e) == 0 && _msk_drug_effects_is_identity(e) == 0) { return 0; }
+    return 1;
 }
 
 # Reads node `v`, a JSON array of ActiveDrugs, into the state at `w`, on allocator `owner`: 1, 0 for a refusal, or
@@ -2098,7 +2128,8 @@ fn _msk_ps_read_drugs(owner, v, w): i64 {
 # The PharmacologyState at node `v` by serde's derive rules into the 1,264 bytes at `w`, its buffers on allocator
 # `owner`: 1, 0 for a refusal, or -1 for memory; *w holds nothing unless it is 1. `receptors` and `active_drugs` are
 # required; `applied` (identity), `clearance_snapshot` (a 1.1 save's drug-free clearance rates; `null` is none) and
-# `gaba_pam_cache` (1.0) may be absent; the cache is not read. By name, or a sequence of 2 to 5.
+# `gaba_pam_cache` (1.0) may be absent, and is read when present; the absorption cache, which no document holds,
+# starts empty. By name, or a sequence of 2 to 5.
 #must_use
 fn _msk_pharmacology_state_from_node(owner, v, w): i64 {
     if (v == 0) { return 0; }

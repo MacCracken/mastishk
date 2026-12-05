@@ -51,6 +51,7 @@ const MSK_RECEPTOR_SUBTYPE_COUNT = 19;
 
 # A transporter's Rust variant name (`"Sert"`), its Debug and serde text, or "Unknown" for a value that is no variant.
 #must_use
+#pure
 fn msk_transporter_type_name(k): cstring {
     return _msk_name_at(&_MSK_TRANSPORTER_TYPE_NAMES, MSK_TRANSPORTER_TYPE_COUNT, k);
 }
@@ -58,6 +59,7 @@ fn msk_transporter_type_name(k): cstring {
 # A receptor subtype's Rust variant name (`"GabaA"`), its Debug and serde text, or "Unknown" for a value that is no
 # variant.
 #must_use
+#pure
 fn msk_receptor_subtype_name(k): cstring {
     return _msk_name_at(&_MSK_RECEPTOR_SUBTYPE_NAMES, MSK_RECEPTOR_SUBTYPE_COUNT, k);
 }

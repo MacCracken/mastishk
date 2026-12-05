@@ -274,8 +274,8 @@ J1–J8, L1, L2 and T8 are repaired or recorded. No golden row changed.
 - **J7.** cyrius already has the issue open (`2026-11-17-f64-parse-drops-exponent-digits-past-six.md`, from pramana's
   audit). pramana and bodh carry a pre-pass stand-in. The draft is an addendum, with mastishk's measurements through
   `msk_transmitter_state_from_json`. ADR 004 gains a seventh mapped row; it is the only one that reads a wrong value
-  instead of refusing. mastishk carries no stand-in: whether to add one, as CLAUDE.md's stdlib-first rule suggests,
-  is the maintainer's call.
+  instead of refusing. mastishk carries no stand-in: the maintainer chose to keep it documented (2026-12-05), and the
+  upstream fix will repair it with no change here.
 - **J8.** ADR 004's mapped row and the migration guide name integers below −2⁶³.
 - **L1.** The events follow the push and read the moved value. The fix found a third site of the same shape,
   `msk_circuit_add_synapse`.
@@ -299,3 +299,39 @@ Proof:
   its 2.0.0 figure. The one changed hot path, the JSON read, is +0.2% for a TransmitterState (3,098 ns) and +1.6% for
   the brain document. The ticks, which part 3 did not touch, moved +2–4% against part 2's runs, so that spread is the
   window's. No speed claim is made.
+
+### Part 4 (2026-12-05): the behaviour modules
+
+M1–M6 are repaired or recorded, on D2 as recommended. Five golden rows change on purpose, each reviewed in a diff of
+the whole corpus before the digests were rewritten.
+
+- **M1.** `_msk_melatonin_light_factor` returns 1 − 0.9 where l² is not finite, and gen.py's `cs_light_factor` does
+  the same. The ledger expected one changed row; four change (1e155, 1e300, f64::MAX and +inf, NaN →
+  0.09999999999999998). 1e154 already gave that value, so the guard continues the curve exactly. No tick or trajectory
+  row moved. ADR 002 row 26.
+- **M2.** `_msk_applied_from_node` refuses an inactive ledger that is not the identity (`_msk_drug_effects_is_identity`:
+  every offset ±0, every multiplier 1), and gen.py's `serde_applied` refuses the same. One row changes: the reader row
+  that drops `active` from an active ledger, which 2.0.0 read, is now `E:Deserialize`. ADR 002 row 27.
+- **M3.** Documented in the three functions, with a 2.1.x roadmap item for a guard on non-finite inputs.
+- **M4.** ADR 002 row 9 records the skip; a suite test ticks five such bindings.
+- **M5.** `#pure` on thirteen functions: the eleven listed, with all six enum-name functions where the audit counted
+  four (`msk_eeg_band_name` and `msk_spiking_neuron_name` too). `#pure` checks only calls to `#io` / `#alloc`
+  functions, and the warning-free build confirms none.
+- **M6.** All eight corrected, each checked against the code first. Two wordings needed a second look:
+  - the Coincident absorption's 1/ke is the latest peak on the solve's branch (ka ≥ ke), not of first-order kinetics
+    in general;
+  - `_msk_clamp` has one non-constant bound (`dt`), whose two callers refuse a bad dt first.
+
+  The overview's step list now carries the source's numbers, 0–24 with 7.5 and 12.5.
+
+Proof:
+- **Tests.** 16 assertions: pharmacology +11, chronobiology +5.
+- **Negative control.** On part 3's source (`build/audit/neg4`) the light group fails 4 of its 5 checks. A probe that
+  writes a 9.0 offset into an inactive ledger reads on part 3's bundle and is refused now (`build/audit/text/p14`). The
+  pharmacology group uses the new identity helper, so it does not build there.
+- **Poison mode** passes all 25 files, warning-free. `gen --check`: 112,786 rows, 0 differences.
+- **The gates** pass (597 s), warning-free, with the same corpus on all four runs: 111,512 rows ok and 16 accepted,
+  and biochemistry's 1,258. Coverage is 633 of 633 functions; the doc examples are 23 of 23.
+- **Benchmarks.** Three `cyrius bench` runs at a load of 2.42–2.85. Every twin's median is within −1.0% to +1.4% of
+  its 2.0.0 figure. The one changed hot path, the circadian tick with M1's guard, is 359 and 312 ns against part 3's
+  356 and 310 (+0.8%, +0.6%), within the window's spread. No speed claim is made.

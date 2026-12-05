@@ -245,6 +245,7 @@ struct MskSpikingNeuron {
 
 # A variant's Rust name (`"Lif"`), its Debug and serde text, or "Unknown" for a kind that is no variant.
 #must_use
+#pure
 fn msk_spiking_neuron_name(k): cstring {
     return _msk_name_at(&_MSK_SPIKING_NEURON_NAMES, MSK_SPIKING_NEURON_COUNT, k);
 }

@@ -105,7 +105,9 @@ fn msk_transmitter_state_at_baseline(out: *MskTransmitterState, baseline: f64, s
 }
 
 # Applies a stimulus (positive = release, negative = inhibition): level = clamp(level + delta, 0, 1), with Rust's
-# NaN semantics. Mirrors `TransmitterState::stimulate`, and its DEBUG event.
+# NaN semantics: ±inf saturates the level at 1 or 0, and a NaN delta makes it NaN, which every later tick and stimulus
+# keeps, as in Rust (audit M3; a guard on every stimulus is a 2.1 API question, on the roadmap). Mirrors
+# `TransmitterState::stimulate`, and its DEBUG event.
 fn msk_transmitter_state_stimulate(p: *MskTransmitterState, delta: f64) {
     var lv: f64 = p.level + delta;
     var c: f64 = _msk_clamp(lv, 0.0, 1.0);
@@ -229,7 +231,8 @@ fn msk_neurotransmitter_profile_tick_all(p: *MskNeurotransmitterProfile, dt: f64
 }
 
 # Fires a phasic dopamine burst (the reward prediction error: positive = better than expected): phasic =
-# clamp(phasic + magnitude, −1, 1). Mirrors `NeurotransmitterProfile::fire_dopamine_burst`, and its DEBUG event.
+# clamp(phasic + magnitude, −1, 1). A NaN magnitude makes phasic NaN, which its decay keeps, as in Rust (audit M3).
+# Mirrors `NeurotransmitterProfile::fire_dopamine_burst`, and its DEBUG event.
 fn msk_neurotransmitter_profile_fire_dopamine_burst(p: *MskNeurotransmitterProfile, magnitude: f64) {
     var s: f64 = p.dopamine_phasic + magnitude;
     var c: f64 = _msk_clamp(s, -1.0, 1.0);

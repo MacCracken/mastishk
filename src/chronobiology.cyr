@@ -102,16 +102,23 @@ fn _msk_melatonin_curve(hour: f64): f64 {
 
 # The fraction of melatonin left under `lux` of light: 1 − 0.9·l² / (l² + 100²), l = max(lux, 0) (Rust's NaN
 # semantics: NaN lux is 0). About 50% suppression near 100 lux, saturating at 90% (Zeitzer et al. 2000). Mirrors the
-# private `melatonin_light_factor` (its `powi(2)` an exact square, x·x).
+# private `melatonin_light_factor` (its `powi(2)` an exact square, x·x), with one difference (2.0.1, audit M1; ADR 002
+# row 26): where l² overflows (lux past about 1.34·10¹⁵⁴, or +inf) Rust computes inf/inf and returns NaN, which then
+# stays in melatonin and alertness until the light changes. The port returns the limit 1 − 0.9, which the finite path
+# already gives from 1e154.
 #must_use
 #pure
 fn _msk_melatonin_light_factor(lux: f64): f64 {
     var m: f64 = _msk_max(lux, 0.0);
     var l2: f64 = m * m;
+    var sup: f64 = _MSK_CHRONOBIOLOGY_MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION;
+    if (_msk_is_finite(l2) == 0) {
+        var lim: f64 = 1.0 - sup;
+        return lim;
+    }
     var half: f64 = _MSK_CHRONOBIOLOGY_MELATONIN_LIGHT_FACTOR_HALF_LUX;
     var hh: f64 = half * half;
     var den: f64 = l2 + hh;
-    var sup: f64 = _MSK_CHRONOBIOLOGY_MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION;
     var num: f64 = sup * l2;
     var q: f64 = num / den;
     var r: f64 = 1.0 - q;

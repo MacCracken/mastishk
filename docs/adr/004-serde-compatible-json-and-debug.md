@@ -187,7 +187,8 @@ The P(-1) audit's text-layer findings (`docs/development/audit-2.0.1.md`, J1, J3
   | a number whose exponent has 7 or more significant digits, which its mantissa's decimal offset brings back in range (a token of about 100 KB or more): `0.` + 10⁶ zeros + `1e1000001` is 1.0 | read as if the exponent were cut to its first 6 digits: that token reads as 0.0, and `1` + 10⁶ zeros + `e-1000000` (also 1.0) as ∞, so refused | cyrius f64-parse-drops-exponent-digits-past-six (open; mastishk's addendum drafted) |
 
   No document serde_json writes has one: it writes an exponent of at most three digits, after one leading digit. No
-  golden row has one either. pramana and bodh carry a pre-pass that rewrites such a token; mastishk has none yet.
+  golden row has one either. pramana and bodh carry a pre-pass that rewrites such a token. mastishk keeps it
+  documented instead (the maintainer's decision, 2026-12-05): the issue's fix repairs it with no change here.
 - **The −2⁶³ edge** (J8). bayan's integer range is i64's, so an integer below −2⁶³ in an f64 field is refused, as one
   at or past 2⁶³ is. The table's row says so now. −2⁶³ itself reads.
 

@@ -3451,8 +3451,9 @@ fn _msk_min(a: f64, b: f64): f64 {
 }
 
 # Rust's `x.clamp(lo, hi)`: the same two comparisons in the same order, so a NaN x passes through and a zero keeps its
-# sign. Rust panics when lo > hi or a bound is NaN; every mastishk call site has literal or constant bounds with
-# lo <= hi, so there is no such branch. Mirrors `f32::clamp` / `f64::clamp`.
+# sign. Rust panics when lo > hi or a bound is NaN. Every mastishk call site has bounds with lo <= hi and neither NaN:
+# literal or constant bounds, and one `dt` (the receptor turnover's 0..=dt, whose two callers have refused a negative
+# or non-finite dt first). So there is no such branch. Mirrors `f32::clamp` / `f64::clamp`.
 #must_use
 #pure
 fn _msk_clamp(x: f64, lo: f64, hi: f64): f64 {
@@ -6048,7 +6049,9 @@ fn msk_transmitter_state_at_baseline(out: *MskTransmitterState, baseline: f64, s
 }
 
 # Applies a stimulus (positive = release, negative = inhibition): level = clamp(level + delta, 0, 1), with Rust's
-# NaN semantics. Mirrors `TransmitterState::stimulate`, and its DEBUG event.
+# NaN semantics: ±inf saturates the level at 1 or 0, and a NaN delta makes it NaN, which every later tick and stimulus
+# keeps, as in Rust (audit M3; a guard on every stimulus is a 2.1 API question, on the roadmap). Mirrors
+# `TransmitterState::stimulate`, and its DEBUG event.
 fn msk_transmitter_state_stimulate(p: *MskTransmitterState, delta: f64) {
     var lv: f64 = p.level + delta;
     var c: f64 = _msk_clamp(lv, 0.0, 1.0);
@@ -6172,7 +6175,8 @@ fn msk_neurotransmitter_profile_tick_all(p: *MskNeurotransmitterProfile, dt: f64
 }
 
 # Fires a phasic dopamine burst (the reward prediction error: positive = better than expected): phasic =
-# clamp(phasic + magnitude, −1, 1). Mirrors `NeurotransmitterProfile::fire_dopamine_burst`, and its DEBUG event.
+# clamp(phasic + magnitude, −1, 1). A NaN magnitude makes phasic NaN, which its decay keeps, as in Rust (audit M3).
+# Mirrors `NeurotransmitterProfile::fire_dopamine_burst`, and its DEBUG event.
 fn msk_neurotransmitter_profile_fire_dopamine_burst(p: *MskNeurotransmitterProfile, magnitude: f64) {
     var s: f64 = p.dopamine_phasic + magnitude;
     var c: f64 = _msk_clamp(s, -1.0, 1.0);
@@ -6715,6 +6719,7 @@ const MSK_RECEPTOR_SUBTYPE_COUNT = 19;
 
 # A transporter's Rust variant name (`"Sert"`), its Debug and serde text, or "Unknown" for a value that is no variant.
 #must_use
+#pure
 fn msk_transporter_type_name(k): cstring {
     return _msk_name_at(&_MSK_TRANSPORTER_TYPE_NAMES, MSK_TRANSPORTER_TYPE_COUNT, k);
 }
@@ -6722,6 +6727,7 @@ fn msk_transporter_type_name(k): cstring {
 # A receptor subtype's Rust variant name (`"GabaA"`), its Debug and serde text, or "Unknown" for a value that is no
 # variant.
 #must_use
+#pure
 fn msk_receptor_subtype_name(k): cstring {
     return _msk_name_at(&_MSK_RECEPTOR_SUBTYPE_NAMES, MSK_RECEPTOR_SUBTYPE_COUNT, k);
 }
@@ -7680,6 +7686,7 @@ const MSK_DRUG_MECHANISM_COUNT = 6;
 # A mechanism's Rust variant name (`"Releaser"`), its Debug and serde text, or "Unknown" for a value that is no
 # variant.
 #must_use
+#pure
 fn msk_drug_mechanism_name(k): cstring {
     return _msk_name_at(&_MSK_DRUG_MECHANISM_NAMES, MSK_DRUG_MECHANISM_COUNT, k);
 }
@@ -7714,8 +7721,9 @@ struct MskTransporterBinding {
 # The plasma concentration's time course, relative to its peak, for one profile: a tagged struct for Rust's private
 # data-carrying `Absorption` (ADR 002 row 10's form), its kind and up to three payload words (unused ones 0.0):
 # - Bateman { ka, ke, norm }: norm·(e^(−ke·t) − e^(−ka·t)), ka solved so the peak falls at Tmax;
-# - Coincident { tmax }: the ka = ke limit, (t/T)·e^(1 − t/T), when the requested Tmax is at or beyond 1/ke, the
-#   longest first-order kinetics can give for that half-life;
+# - Coincident { tmax }: the ka = ke limit, (t/T)·e^(1 − t/T) with T = 1/ke, the latest peak the solve's branch
+#   (ka ≥ ke) can give for that half-life: used from ke·Tmax ≥ 0.98 (a requested Tmax of 0.98/ke or more peaks at
+#   1/ke), and where the solve gives no usable peak;
 # - Instant { ke }: no absorption phase (Tmax ≤ 0), e^(−ke·t);
 # - RampThenGone { tmax }: no valid half-life: a linear rise to the peak at Tmax, then eliminated.
 struct _MskAbsorption {
@@ -7768,6 +7776,7 @@ fn _msk_solve_rate_ratio_n(x: f64, kp): f64 {
 
 # _msk_solve_rate_ratio_n without the count.
 #must_use
+#pure
 fn _msk_solve_rate_ratio(x: f64): f64 {
     var r: f64 = _msk_solve_rate_ratio_n(x, 0);
     return r;
@@ -7817,6 +7826,7 @@ fn _msk_absorption_new(out: *_MskAbsorption, tmax: f64, half_life: f64) {
 # The concentration relative to the peak at time `t` after administration, clamped to 0..=1, and 0 for a value
 # that is not finite. Mirrors the private `Absorption::relative_concentration`.
 #must_use
+#pure
 fn _msk_absorption_relative_concentration(p: *_MskAbsorption, t: f64): f64 {
     var c: f64 = 0.0;
     var kind = p.kind;
@@ -8566,7 +8576,9 @@ fn _msk_active_drug_tick_pk(p: *MskActiveDrug, dt: f64) {
 }
 
 # 1 when the drug has effectively been eliminated: past its Tmax (the absorption phase) and below 0.001; else 0.
-# Mirrors `ActiveDrug::is_negligible`.
+# Mirrors `ActiveDrug::is_negligible`. A NaN or +inf `onset_delay` is never passed, so such a drug is never
+# negligible: it stays in the tick and its withdrawal never begins, as in Rust, where no constructor checks the onset
+# either (audit M3; a check is a 2.1 API question, on the roadmap).
 #must_use
 #pure
 fn msk_active_drug_is_negligible(p: *MskActiveDrug): i64 {
@@ -9329,6 +9341,7 @@ fn msk_pharmacology_state_remove_effects(p: *MskPharmacologyState, nt: *MskNeuro
 
 # The deviation of receptor `subtype` in the map at `map` from its baseline.
 #must_use
+#pure
 fn _msk_ph_deviation(map, subtype): f64 {
     var r: *MskReceptorState = msk_receptor_map_get(map, subtype);
     var d: f64 = r.availability - r.baseline;
@@ -9445,6 +9458,7 @@ fn _msk_ph_binding(map, nt, b: *MskReceptorBinding, conc: f64, ag, ant, pend, pa
 
 # 1 when an earlier drug than drug `k` in the buffer at `drugs` has its name, else 0.
 #must_use
+#pure
 fn _msk_ph_seen_before(drugs, k): i64 {
     var j = 0;
     while (j < k) {
@@ -9677,8 +9691,26 @@ fn msk_pharmacology_state_to_json(sb, p: *MskPharmacologyState): Result {
     return msk_pharmacology_state_to_json_a(default_alloc(), sb, p);
 }
 
+# 1 when the ledger at `e` records no effect: every offset 0 (of either sign) and every multiplier 1, else 0 (a NaN
+# included).
+#must_use
+#pure
+fn _msk_drug_effects_is_identity(e): i64 {
+    var k = 0;
+    while (k < _MSK_PHARMACOLOGY_N_TRANSMITTERS) {
+        var off: f64 = load64(_msk_ledger_offset_at(e, k));
+        var mult: f64 = load64(_msk_ledger_mult_at(e, k));
+        if (off != 0.0 || mult != 1.0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+
 # The AppliedDrugEffects at node `v` by serde's rules into the ledger at `e` (identity first): `active` defaults to
-# false, the two 12-element arrays are required; by name, or the 3-element sequence form. 1, or 0 for a refusal.
+# false, the two 12-element arrays are required; by name, or the 3-element sequence form. 1, or 0 for a refusal. An
+# inactive ledger must be the identity (2.0.1, audit M2; ADR 002 row 27): Rust writes no other, and reads one, but
+# its remove skips an inactive ledger while its apply keeps the entries it does not touch, so a later remove
+# subtracts an offset that nothing added.
 #must_use
 fn _msk_applied_from_node(v, e): i64 {
     var form = _msk_jr_form(v, 3);
@@ -9693,7 +9725,11 @@ fn _msk_applied_from_node(v, e): i64 {
         return 0;
     }
     name = name + strlen(name) + 1;
-    return _msk_jr_f64_array(_msk_jr_at(v, form, 2, name), e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS);
+    if (_msk_jr_f64_array(_msk_jr_at(v, form, 2, name), e + _MSK_DE_MULTS, _MSK_PHARMACOLOGY_N_TRANSMITTERS) == 0) {
+        return 0;
+    }
+    if (load64(e) == 0 && _msk_drug_effects_is_identity(e) == 0) { return 0; }
+    return 1;
 }
 
 # Reads node `v`, a JSON array of ActiveDrugs, into the state at `w`, on allocator `owner`: 1, 0 for a refusal, or
@@ -9717,7 +9753,8 @@ fn _msk_ps_read_drugs(owner, v, w): i64 {
 # The PharmacologyState at node `v` by serde's derive rules into the 1,264 bytes at `w`, its buffers on allocator
 # `owner`: 1, 0 for a refusal, or -1 for memory; *w holds nothing unless it is 1. `receptors` and `active_drugs` are
 # required; `applied` (identity), `clearance_snapshot` (a 1.1 save's drug-free clearance rates; `null` is none) and
-# `gaba_pam_cache` (1.0) may be absent; the cache is not read. By name, or a sequence of 2 to 5.
+# `gaba_pam_cache` (1.0) may be absent, and is read when present; the absorption cache, which no document holds,
+# starts empty. By name, or a sequence of 2 to 5.
 #must_use
 fn _msk_pharmacology_state_from_node(owner, v, w): i64 {
     if (v == 0) { return 0; }
@@ -9924,8 +9961,9 @@ const MSK_HPA_STATE_DEFAULT_SENSITIZATION = 0.0;
 # The CRH → ACTH → cortisol cascade with negative feedback, chronic stress adaptation and allostatic load
 # accumulation. HpaKinetics holds the rate constants: the cascade's (how one stressor plays out over hours) and the
 # three slow `*_days` timescales (how chronic stress accumulates over days to weeks). A non-positive or NaN time
-# constant (`*_tau_s`, `cortisol_half_life_s`) means "instant"; a non-positive or non-finite `*_days` value disables
-# that process.
+# constant (`*_tau_s`, `cortisol_half_life_s`, and `sensitization_tau_days`) means "instant", and an infinite one
+# never moves. The two allostatic `*_days` values are durations behind a rate instead: a non-positive or non-finite
+# one disables that process.
 #
 # D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003), Rust's
 # `core::f32::consts::LN_2` the f64 `_MSK_LN_2` and the half-saturation floor's `f32::EPSILON` the guard value
@@ -10007,6 +10045,7 @@ fn msk_hpa_kinetics_scale_load_timescales(p: *MskHpaKinetics, factor: f64) {
 # 1 when every field of *a equals *b's (f64 `==`: NaN equals nothing, −0.0 equals +0.0), else 0. Mirrors the derived
 # `PartialEq` (ADR 002 row 12).
 #must_use
+#pure
 fn msk_hpa_kinetics_eq(a: *MskHpaKinetics, b: *MskHpaKinetics): i64 {
     var wa = a;
     var wb = b;
@@ -10060,6 +10099,7 @@ fn _msk_hpa_decay(dt: f64, tau: f64): f64 {
 # Allostatic load gained per second per unit of cortisol excess: per_second(0.5 · days_to_chronic · 86400). Mirrors
 # the private `HpaKinetics::allostatic_accumulation_rate`.
 #must_use
+#pure
 fn _msk_hpa_kinetics_allostatic_accumulation_rate(p: *MskHpaKinetics): f64 {
     var h: f64 = 0.5 * p.allostatic_days_to_chronic;
     var d: f64 = h * _MSK_HPA_SECONDS_PER_DAY;
@@ -10070,6 +10110,7 @@ fn _msk_hpa_kinetics_allostatic_accumulation_rate(p: *MskHpaKinetics): f64 {
 # Allostatic load cleared per second near baseline: per_second(recovery_days · 86400). Mirrors the private
 # `HpaKinetics::allostatic_recovery_rate`.
 #must_use
+#pure
 fn _msk_hpa_kinetics_allostatic_recovery_rate(p: *MskHpaKinetics): f64 {
     var d: f64 = p.allostatic_recovery_days * _MSK_HPA_SECONDS_PER_DAY;
     var r: f64 = _msk_hpa_per_second(d);
@@ -10541,16 +10582,23 @@ fn _msk_melatonin_curve(hour: f64): f64 {
 
 # The fraction of melatonin left under `lux` of light: 1 − 0.9·l² / (l² + 100²), l = max(lux, 0) (Rust's NaN
 # semantics: NaN lux is 0). About 50% suppression near 100 lux, saturating at 90% (Zeitzer et al. 2000). Mirrors the
-# private `melatonin_light_factor` (its `powi(2)` an exact square, x·x).
+# private `melatonin_light_factor` (its `powi(2)` an exact square, x·x), with one difference (2.0.1, audit M1; ADR 002
+# row 26): where l² overflows (lux past about 1.34·10¹⁵⁴, or +inf) Rust computes inf/inf and returns NaN, which then
+# stays in melatonin and alertness until the light changes. The port returns the limit 1 − 0.9, which the finite path
+# already gives from 1e154.
 #must_use
 #pure
 fn _msk_melatonin_light_factor(lux: f64): f64 {
     var m: f64 = _msk_max(lux, 0.0);
     var l2: f64 = m * m;
+    var sup: f64 = _MSK_CHRONOBIOLOGY_MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION;
+    if (_msk_is_finite(l2) == 0) {
+        var lim: f64 = 1.0 - sup;
+        return lim;
+    }
     var half: f64 = _MSK_CHRONOBIOLOGY_MELATONIN_LIGHT_FACTOR_HALF_LUX;
     var hh: f64 = half * half;
     var den: f64 = l2 + hh;
-    var sup: f64 = _MSK_CHRONOBIOLOGY_MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION;
     var num: f64 = sup * l2;
     var q: f64 = num / den;
     var r: f64 = 1.0 - q;
@@ -10869,6 +10917,7 @@ const MSK_SLEEP_STAGE_COUNT = 5;
 
 # A stage's Rust variant name (`"Nrem3"`), its Debug and serde text, or "Unknown" for a value that is no variant.
 #must_use
+#pure
 fn msk_sleep_stage_name(k): cstring {
     return _msk_name_at(&_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, k);
 }
@@ -13384,8 +13433,8 @@ fn msk_insula_state_tick(p: *MskInsulaState, dt: f64): Result {
 
 # Updates body awareness and pain from the autonomic and inflammation state over dt seconds: with a = 1 − exp(−0.1 ·
 # dt), awareness = clamp(awareness + (0.3 · sympathetic + 0.2 · sickness) · a, 0, 1) and pain = clamp(pain + 0.15 ·
-# sickness · a, 0, 1). dt is not checked, as in Rust (a negative dt makes `a` negative; an infinite one, ±inf). Mirrors
-# `InsulaState::update_from_body`.
+# sickness · a, 0, 1). dt is not checked, as in Rust: a negative dt makes `a` negative (−inf for −inf), +inf makes it
+# 1, and NaN makes it NaN. Mirrors `InsulaState::update_from_body`.
 fn msk_insula_state_update_from_body(p: *MskInsulaState, autonomic_sympathetic: f64, sickness: f64, dt: f64) {
     var k: f64 = -0.1;
     var q: f64 = k * dt;
@@ -13734,6 +13783,7 @@ const MSK_EEG_BAND_COUNT = 5;
 
 # A band's Rust variant name (`"Alpha"`), its Debug and serde text, or "Unknown" for a value that is no variant.
 #must_use
+#pure
 fn msk_eeg_band_name(k): cstring {
     return _msk_name_at(&_MSK_EEG_BAND_NAMES, MSK_EEG_BAND_COUNT, k);
 }
@@ -15267,6 +15317,7 @@ struct MskSpikingNeuron {
 
 # A variant's Rust name (`"Lif"`), its Debug and serde text, or "Unknown" for a kind that is no variant.
 #must_use
+#pure
 fn msk_spiking_neuron_name(k): cstring {
     return _msk_name_at(&_MSK_SPIKING_NEURON_NAMES, MSK_SPIKING_NEURON_COUNT, k);
 }
@@ -17331,8 +17382,8 @@ fn msk_apply_nt_amygdala_coupling(profile: *MskNeurotransmitterProfile, amygdala
 
 # Transmitter, amygdala and sleep modulation of the hippocampus: ACh raises encoding (0.1/s, to at most 1), BDNF
 # drives neurogenesis toward its level (at bdnf_neurogenesis/s), the amygdala's emotional salience raises encoding,
-# and the stage's consolidation rate (NREM3 highest) raises consolidation. Ok(0), or the dt refusal with the
-# hippocampus unchanged. Mirrors `apply_nt_hippocampus_coupling`, and its TRACE event.
+# and the stage's consolidation rate (REM highest at 1.0, then NREM3 at 0.7) raises consolidation. Ok(0), or the dt
+# refusal with the hippocampus unchanged. Mirrors `apply_nt_hippocampus_coupling`, and its TRACE event.
 #must_use
 fn msk_apply_nt_hippocampus_coupling(profile: *MskNeurotransmitterProfile, hippocampus: *MskHippocampusState,
   amygdala: *MskAmygdalaState, sleep: *MskSleepState, params: *MskRegionCouplingParams, dt: f64): Result {
@@ -18038,7 +18089,8 @@ fn msk_interoceptive_state_anxiety_contribution(p: *MskInteroceptiveState): f64 
 # ── AgeProfile ──
 
 # PFC maturation (0.0–1.0): a logistic rise 1 / (1 + exp(−0.3 · (age − 18))), past 60 times 1 − (age − 60) · 0.005,
-# clamped to 0–1. Executive function peaks around 25. Mirrors `AgeProfile::pfc_maturation`.
+# clamped to 0–1. Rust's doc says executive function peaks around 25; the formula keeps rising until 60 (0.891 at 25,
+# 0.99999 at 60), then declines. Mirrors `AgeProfile::pfc_maturation`.
 #must_use
 #pure
 fn msk_age_profile_pfc_maturation(p: *MskAgeProfile): f64 {

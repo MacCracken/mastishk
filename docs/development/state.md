@@ -750,8 +750,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 | 1: the audit, the roadmap by release line | done 2026-12-04 |
 | 2: memory and contracts (S1–S6) | done 2026-12-05 |
 | 3: the text layer and logging (J1–J8, L1, L2, T8) | done 2026-12-05 |
-| 4: the modules (M1–M6) | next |
-| 5: tooling (T1–T6, T9) | |
+| 4: the modules (M1–M6) | done 2026-12-05 |
+| 5: tooling (T1–T6, T9) | next |
 | 6: the spec's text onto the tag (T7); post-review benchmarks; the release | |
 
 **Part 1, 2026-12-04 (the audit):**
@@ -781,9 +781,17 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   three sites). Refusal reasons are built only at DEBUG (L2). The three unread readers are tested (T8).
 - **D6:** the stdlib exposes no Linux initial-stack `envp`, so SECURITY.md documents the environment cache.
 - **Recorded:** ADR 002 row 8 (J4); the usage guide's arena example (J5); ADR 004's seventh mapped row and the
-  addendum to cyrius's open exponent issue (J7); integers below −2⁶³ (J8).
+  addendum to cyrius's open exponent issue (J7, kept documented with no stand-in: the maintainer's decision); integers
+  below −2⁶³ (J8).
 - **Proof:** 45 new assertions in seven suites. The public-API ones fail on part 2's source, and the null texts fault
   there. Poison mode passes. No golden row changed.
+
+**Part 4, 2026-12-05 (the behaviour modules):**
+- **Repairs (D2):** the melatonin light factor's limit where l² overflows (M1: four golden rows, NaN → 0.1, ADR 002
+  row 26); an inactive drug-effect ledger holding an effect is refused (M2: one golden row, ADR 002 row 27).
+- **Recorded:** NaN inputs as in Rust (M3, with a 2.1.x roadmap item); the skipped out-of-enum binding (M4, ADR 002
+  row 9); `#pure` on thirteen functions (M5); eight corrected doc statements (M6).
+- **Proof:** 16 new assertions in two suites, the light group failing on part 3's source; poison mode passes.
 
 ## Toolchain
 
@@ -817,8 +825,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   5,210, coupling 15,555, brain 4,150, bridge 792, biochemistry 1,258): 112,770 ok and 16 accepted (ADR 004) on
   three targets, biochemistry's in `tests/parity_biochemistry.tcyr`.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 117, `tests/json.tcyr` 92, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 36, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 166, `tests/hpa.tcyr`
-  96, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
+  32, `tests/neurotransmitter.tcyr` 36, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 177, `tests/hpa.tcyr`
+  96, `tests/chronobiology.tcyr` 67, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
   `tests/circuit.tcyr` 80, `tests/spiking.tcyr` 151, `tests/coupling.tcyr` 59, `tests/brain.tcyr` 187,
   `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20; the smoke suite 2.
@@ -845,18 +853,21 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-**2.0.1 part 4: the modules** (audit M1–M6), on decision D2:
-- the melatonin light factor's inf/inf guarded with its limit, 0.9 (M1): one golden row changes, and an ADR 002 row
-  records it;
-- a document whose inactive drug-effect ledger carries offsets refused (M2);
-- a NaN or +inf onset delay and `stimulate(NaN)` documented as Rust's behaviour (M3);
-- the tick's skip of an out-of-enum binding recorded in ADR 002 row 9, and tested (M4);
-- `#pure` where it applies (M5), and the eight doc statements the code contradicts (M6).
+**2.0.1 part 5: tooling** (audit T1–T6, T9), on decision D4:
+- the gates and CI lint and vet both bundles, which `cyrius lint` can parse whole, where it refuses `src/brain.cyr`
+  and `src/pharmacology.cyr` alone (T1, T2). `src/main.cyr` stays a scaffold, and its comment says so. The release
+  attaches the two bundles in place of the scaffold binary (D4, the maintainer's call);
+- CI counts warnings, and runs the per-file fmt, lint and doc loop (T3);
+- `vendor_fmtf.py --check` joins the gates, and CLAUDE.md and ADR 004 name fmtf's source, impetus (T4);
+- the milestone SKIPs become checks, and the fuzz step runs `--poison=ab` (T5);
+- `scripts/upstream_ledger.py --check` ties each `UPSTREAM(Ln)` marker to its ledger row (T6);
+- the audit step shows its own result lines, and the doc loop covers the tests (T9).
+
+Each new check gets a negative control.
 
 **For the maintainer:**
 - **Decisions D2–D6** in [`audit-2.0.1.md`](audit-2.0.1.md), each with its recommendation. Each is needed by its
-  part: D2 by part 4, D4 by part 5 and D3 by part 6. D5 stays on the 2.0.x performance line. D1 and D6 are taken
-  (parts 2 and 3).
+  part: D4 by part 5 and D3 by part 6. D5 stays on the 2.0.x performance line. D1, D6 and D2 are taken (parts 2–4).
 - **File the upstream drafts** in [`issues/`](issues/): five addenda to open cyrius issues (the field store of a
   call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals, and part 3's on the float parse's
   exponent digits, J7) and one to sakshi's (the span level check).

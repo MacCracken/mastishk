@@ -29,6 +29,7 @@ const MSK_SLEEP_STAGE_COUNT = 5;
 
 # A stage's Rust variant name (`"Nrem3"`), its Debug and serde text, or "Unknown" for a value that is no variant.
 #must_use
+#pure
 fn msk_sleep_stage_name(k): cstring {
     return _msk_name_at(&_MSK_SLEEP_STAGE_NAMES, MSK_SLEEP_STAGE_COUNT, k);
 }

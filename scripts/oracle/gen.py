@@ -3088,7 +3088,18 @@ def ps_value(st):
 
 
 def serde_applied(v):
-    """AppliedDrugEffects by serde: `active` defaults to false, the two 12-arrays are required."""
+    """AppliedDrugEffects by serde: `active` defaults to false, the two 12-arrays are required; an inactive ledger
+    must be the identity (2.0.1, audit M2)."""
+    out = serde_applied_fields(v)
+    if not out[0] and (any(x != 0.0 for x in out[1]) or any(x != 1.0 for x in out[2])):
+        # Rust writes an inactive ledger only as the identity (remove resets it). Rust reads one with offsets, and its
+        # next remove subtracts an offset nothing added; the port refuses the document (ADR 002 row 27).
+        raise ValueError("an inactive AppliedDrugEffects with an effect")
+    return out
+
+
+def serde_applied_fields(v):
+    """AppliedDrugEffects' three fields by serde's derive rules."""
     def arr(x):
         if not isinstance(x, list) or len(x) != 12:
             raise ValueError("not a [f32; 12]")
@@ -3893,8 +3904,13 @@ def cs_melatonin_curve(hour):
 def cs_light_factor(lux):
     m = rmax(lux, 0.0)
     l2 = m * m
+    sup = cs_k("MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION")
+    if math.isinf(l2):
+        # 2.0.1, audit M1 (ADR 002 row 26): where l² overflows, the factor's limit 1 − sup, which the finite path
+        # reaches already at 1e154. Rust computes inf/inf there and returns NaN.
+        return 1.0 - sup
     half = cs_k("MELATONIN_LIGHT_FACTOR_HALF_LUX")
-    return 1.0 - cs_k("MELATONIN_LIGHT_FACTOR_MAX_SUPPRESSION") * l2 / (l2 + half * half)
+    return 1.0 - sup * l2 / (l2 + half * half)
 
 
 def cs_cortisol_curve(hour, wake):

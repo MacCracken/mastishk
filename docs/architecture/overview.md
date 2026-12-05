@@ -93,31 +93,41 @@ mastishk/
 
 `msk_brain_state_tick(&brain, dt)` checks `dt` first: a NaN or ±∞ is refused, and so is a negative one. It then
 splits `dt` into equal sub-steps of at most `coupling.max_step_seconds` (default 1 s). Each sub-step
-(`_msk_brain_state_step` in `src/brain.cyr`, whose comments keep the source's own step numbers) runs:
+(`_msk_brain_state_step` in `src/brain.cyr`) runs the steps below. They carry the source's own numbers, half steps
+included, as the step's comments do:
 
 ```
- 0. Remove last step's modulations (brain-level, then drug effects)
- 1. Circadian tick (master clock)
- 2. Circadian → HPA (cortisol baseline from wake-anchored CAR)
- 3. Sleep → NT (stage-driven baselines: ACh, 5-HT, histamine, orexin)
- 4. Source nuclei: LC (resting tonic gated by sleep stage) sets NE baseline;
-    raphe autoreceptor tracks 5-HT, scaled by 5-HT1A availability
- 5. Pharmacology (PK, net agonist/antagonist receptor adaptation, drug effects)
- 6. Brain-level modulation: one smoothed serotonin-synthesis multiplier
-    (raphe × gut × photoperiod × IDO depletion × estradiol) scales synthesis
-    rate and shifts the steady-state baseline (odds mapping); sickness → DA
- 7. NT tick (relaxation toward baselines); phasic DA delivered → TD RPE
- 8. Testosterone → amygdala
- 9. NT → Amygdala, Hippocampus, PFC (age scales the WM target)
-10. Amygdala → HPA, DMN → HPA, inflammation → HPA, HPA tick
-11. Gut-brain → inflammation, inflammation tick, gut-brain tick
-12. NT → Basal Ganglia, Cerebellum
-13. Region ticks (amygdala, hippocampus, PFC, BG, cerebellum, reward, DMN)
-14. TD learning, opponent process, ACC, insula
-15. Autonomic coupling + tick, interoceptive prediction error
-16. Arousal → circuit (NE×glutamate gain + GABA PAM)
-17. Sleep tick (Borbély adenosine + stage transitions, carrying over time)
-18. EEG target derivation + smooth transition
+ 0.  Remove last step's modulations (brain-level, then drug effects)
+ 1.  Circadian tick (master clock)
+ 2.  Circadian → HPA (cortisol baseline from wake-anchored CAR)
+ 3.  Sleep → NT (stage-driven baselines: ACh, 5-HT, histamine, orexin)
+ 4.  Source nuclei: LC (resting tonic gated by sleep stage) sets NE baseline;
+     raphe autoreceptor tracks 5-HT, scaled by 5-HT1A availability
+ 5.  Pharmacology (PK, net agonist/antagonist receptor adaptation, drug effects)
+ 6.  Brain-level modulation: one smoothed serotonin-synthesis multiplier
+     (raphe × gut × photoperiod × IDO depletion × estradiol) scales synthesis
+     rate and shifts the steady-state baseline (odds mapping); sickness → DA
+ 7.  NT tick (relaxation toward baselines); phasic DA delivered → TD RPE
+ 7.5 Testosterone → amygdala
+ 8.  NT → amygdala
+ 9.  NT → hippocampus
+10.  NT → PFC (age scales the WM target)
+11.  Amygdala → HPA
+12.  DMN → HPA
+12.5 Inflammation → HPA
+13.  HPA tick
+14.  Gut-brain → inflammation
+15.  Inflammation tick, gut-brain tick
+16.  NT → basal ganglia
+17.  NT → cerebellum
+18.  Region ticks (amygdala, hippocampus, PFC, BG, cerebellum, reward, DMN),
+     TD learning, opponent process, ACC, insula
+19.  Autonomic coupling
+20.  Autonomic tick
+21.  Interoceptive prediction error
+22.  Arousal → circuit (NE×glutamate gain + GABA PAM)
+23.  Sleep tick (Borbély adenosine + stage transitions, carrying over time)
+24.  EEG target derivation + smooth transition
 ```
 
 The tick is a transcription: the same operation order, sub-step count and clamps as 1.3.0's. Single-step rows and

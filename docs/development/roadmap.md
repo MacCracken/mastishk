@@ -62,6 +62,9 @@ These change results or add API, so their golden rows change on purpose, each wi
   rises to 0.908 over 21 days, near the top of the normalized range (1.2.1's note). The late rise is squeezed against
   the ceiling.
 - **API refinements the port surfaced**, such as parameter records for long argument lists (rasayan's 2.1 pattern).
+- **Non-finite inputs** (2.0.1 audit M3). As in Rust, `stimulate(NaN)` and `fire_dopamine_burst(NaN)` leave the level
+  NaN for good, and a NaN or +inf onset delay keeps a drug in the tick forever: no stimulus or profile parameter is
+  checked. A refusal or a guard, decided once for every input, changes the API.
 - **New modelling's reference.** From 2.1 a feature has no Rust text to port. An ADR must say what stands in for the
   spec: the published formula, with its citation, modelled in gen.py before the Cyrius code. ADR 001's accuracy rule
   is unchanged.

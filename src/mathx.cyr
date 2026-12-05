@@ -48,8 +48,9 @@ fn _msk_min(a: f64, b: f64): f64 {
 }
 
 # Rust's `x.clamp(lo, hi)`: the same two comparisons in the same order, so a NaN x passes through and a zero keeps its
-# sign. Rust panics when lo > hi or a bound is NaN; every mastishk call site has literal or constant bounds with
-# lo <= hi, so there is no such branch. Mirrors `f32::clamp` / `f64::clamp`.
+# sign. Rust panics when lo > hi or a bound is NaN. Every mastishk call site has bounds with lo <= hi and neither NaN:
+# literal or constant bounds, and one `dt` (the receptor turnover's 0..=dt, whose two callers have refused a negative
+# or non-finite dt first). So there is no such branch. Mirrors `f32::clamp` / `f64::clamp`.
 #must_use
 #pure
 fn _msk_clamp(x: f64, lo: f64, hi: f64): f64 {

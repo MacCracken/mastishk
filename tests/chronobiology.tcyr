@@ -452,6 +452,41 @@ fn events() {
     return 0;
 }
 
+# Audit 2.0.1 (M1): light past l²'s overflow (+inf, 1e300) suppresses melatonin to its limit, 10% of the curve, where
+# 2.0.0 (and Rust) made melatonin and alertness NaN until the light changed.
+fn light_overflow() {
+    test_group("chronobiology: light past l2's overflow (audit 2.0.1)");
+    var inf: f64 = 1.0 / 0.0;
+    var big: f64 = 1.0;
+    var k = 0;
+    while (k < 300) {
+        big = big * 10.0;
+        k = k + 1;
+    }
+    var lf: f64 = _msk_melatonin_light_factor(inf);
+    var want: f64 = 1.0 - 0.9;
+    assert_eq(load64(&lf) == load64(&want), 1, "the factor at +inf: 1 - 0.9");
+    var lb: f64 = _msk_melatonin_light_factor(big);
+    var near: f64 = _msk_melatonin_light_factor(10.0 * 1000.0 * 1000.0 * 1000.0);
+    assert_eq(load64(&lb) == load64(&want), 1, "at 1e300 too");
+    assert(near > want, "and above it at 1e10");
+    var cs: MskCircadianState;
+    msk_circadian_state_default(&cs);
+    var dark: MskCircadianState;
+    msk_circadian_state_default(&dark);
+    msk_circadian_state_set_light(&cs, inf);
+    msk_circadian_state_set_light(&dark, 0.0);
+    var t, v = msk_circadian_state_tick(&cs, 0.25);
+    var t2, v2 = msk_circadian_state_tick(&dark, 0.25);
+    var m: f64 = cs.melatonin;
+    var md: f64 = dark.melatonin;
+    var a: f64 = msk_circadian_state_alertness(&cs);
+    assert_eq(m == m && a == a, 1, "melatonin and alertness stay numbers");
+    var tenth: f64 = md * want;
+    assert(m >= tenth - 0.000000000001 && m <= tenth + 0.000000000001, "melatonin at 10% of the dark curve");
+    return 0;
+}
+
 # Runs the chronobiology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -474,6 +509,7 @@ fn main() {
     setters_and_round_trips();
     refused_growth();
     events();
+    light_overflow();
     return assert_summary();
 }
 

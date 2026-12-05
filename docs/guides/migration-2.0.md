@@ -383,7 +383,7 @@ sys_exit_group(r);
 
 1.3.0 narrowed rasayan's six f64 results to f32. 2.0 keeps them as f64.
 
-## Edge cases that differ (rows 6, 15, 17, 21)
+## Edge cases that differ (rows 6, 15, 17, 21, 26, 27)
 
 - **The four `f32::EPSILON` guards** keep their value, 2⁻²³, so each behaves as in 1.3.0. π and ln 2 are f64.
 - **`x as u64` from a float** saturates at 2⁶³ − 1 rather than 2⁶⁴ − 1, because Cyrius integers are i64. Neither of
@@ -392,3 +392,8 @@ sys_exit_group(r);
   panicked there.
 - **`AppliedModulation`'s four fields** are ordinary fields, since Cyrius has no field privacy. They are BrainState's
   bookkeeping: writing one changes what the next tick removes.
+- **Light past about 10¹⁵⁴ lux** (2.0.1). 1.3.0's melatonin light factor computes inf/inf there, and melatonin and
+  alertness stay NaN until the light changes. 2.0.1 gives the factor's limit, 90% suppression.
+- **A saved `applied` drug-effect ledger with `active: false` and an effect in it** (2.0.1) is refused with
+  `MSK_ERR_DESERIALIZE`. 1.3.0 reads it, and its next tick subtracts an offset nothing added. Neither version writes
+  one.

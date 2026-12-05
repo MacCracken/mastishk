@@ -3,8 +3,9 @@
 # The CRH → ACTH → cortisol cascade with negative feedback, chronic stress adaptation and allostatic load
 # accumulation. HpaKinetics holds the rate constants: the cascade's (how one stressor plays out over hours) and the
 # three slow `*_days` timescales (how chronic stress accumulates over days to weeks). A non-positive or NaN time
-# constant (`*_tau_s`, `cortisol_half_life_s`) means "instant"; a non-positive or non-finite `*_days` value disables
-# that process.
+# constant (`*_tau_s`, `cortisol_half_life_s`, and `sensitization_tau_days`) means "instant", and an infinite one
+# never moves. The two allostatic `*_days` values are durations behind a rate instead: a non-positive or non-finite
+# one disables that process.
 #
 # D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003), Rust's
 # `core::f32::consts::LN_2` the f64 `_MSK_LN_2` and the half-saturation floor's `f32::EPSILON` the guard value
@@ -86,6 +87,7 @@ fn msk_hpa_kinetics_scale_load_timescales(p: *MskHpaKinetics, factor: f64) {
 # 1 when every field of *a equals *b's (f64 `==`: NaN equals nothing, −0.0 equals +0.0), else 0. Mirrors the derived
 # `PartialEq` (ADR 002 row 12).
 #must_use
+#pure
 fn msk_hpa_kinetics_eq(a: *MskHpaKinetics, b: *MskHpaKinetics): i64 {
     var wa = a;
     var wb = b;
@@ -139,6 +141,7 @@ fn _msk_hpa_decay(dt: f64, tau: f64): f64 {
 # Allostatic load gained per second per unit of cortisol excess: per_second(0.5 · days_to_chronic · 86400). Mirrors
 # the private `HpaKinetics::allostatic_accumulation_rate`.
 #must_use
+#pure
 fn _msk_hpa_kinetics_allostatic_accumulation_rate(p: *MskHpaKinetics): f64 {
     var h: f64 = 0.5 * p.allostatic_days_to_chronic;
     var d: f64 = h * _MSK_HPA_SECONDS_PER_DAY;
@@ -149,6 +152,7 @@ fn _msk_hpa_kinetics_allostatic_accumulation_rate(p: *MskHpaKinetics): f64 {
 # Allostatic load cleared per second near baseline: per_second(recovery_days · 86400). Mirrors the private
 # `HpaKinetics::allostatic_recovery_rate`.
 #must_use
+#pure
 fn _msk_hpa_kinetics_allostatic_recovery_rate(p: *MskHpaKinetics): f64 {
     var d: f64 = p.allostatic_recovery_days * _MSK_HPA_SECONDS_PER_DAY;
     var r: f64 = _msk_hpa_per_second(d);

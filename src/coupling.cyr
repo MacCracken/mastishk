@@ -476,8 +476,8 @@ fn msk_apply_nt_amygdala_coupling(profile: *MskNeurotransmitterProfile, amygdala
 
 # Transmitter, amygdala and sleep modulation of the hippocampus: ACh raises encoding (0.1/s, to at most 1), BDNF
 # drives neurogenesis toward its level (at bdnf_neurogenesis/s), the amygdala's emotional salience raises encoding,
-# and the stage's consolidation rate (NREM3 highest) raises consolidation. Ok(0), or the dt refusal with the
-# hippocampus unchanged. Mirrors `apply_nt_hippocampus_coupling`, and its TRACE event.
+# and the stage's consolidation rate (REM highest at 1.0, then NREM3 at 0.7) raises consolidation. Ok(0), or the dt
+# refusal with the hippocampus unchanged. Mirrors `apply_nt_hippocampus_coupling`, and its TRACE event.
 #must_use
 fn msk_apply_nt_hippocampus_coupling(profile: *MskNeurotransmitterProfile, hippocampus: *MskHippocampusState,
   amygdala: *MskAmygdalaState, sleep: *MskSleepState, params: *MskRegionCouplingParams, dt: f64): Result {

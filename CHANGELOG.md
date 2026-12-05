@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Refused pushes that log nothing; refusals at INFO that emit nothing.
 
   On part 2's source, the J1 checks fail in three suites and the L1 checks in two. The null logging texts fault there.
+- **The modules' tests** (part 4): 16 assertions in two suites, pharmacology 11 (now 177) and chronobiology 5 (67).
+  - Five bindings outside their enums ticked 1,200 times beside a drug-free state: the transmitters stay identical,
+    bit for bit.
+  - An inactive ledger's edges: an offset refused; the identity with a −0.0 offset, and an active ledger, read.
+  - Light at +inf and 1e300 lux ticked: melatonin at 10% of the dark curve.
+
+  On part 3's source the light group fails 4 of its 5 checks, and a probe's inactive ledger with an offset reads.
 - **An upstream addendum** (part 3, audit J7) to cyrius's open issue on `_f64_parse_n`'s exponent digits, which pramana
   and bodh already carry a stand-in for: mastishk is a third consumer (`docs/development/issues/`).
 
@@ -78,6 +85,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocation leaves `*out` untouched, as their docs say. 2.0.0 left it zeroed.
 - **Docs** (audit S6): the circuit's and the pharmacology state's clone docs name the allocator each part is copied
   on. ADR 002 row 4 and the migration guide's memory section record the emptied-value rule and same-buffer pushes.
+- **The melatonin light factor's NaN** (2.0.1 part 4, audit M1, decision D2). Past about 1.34·10¹⁵⁴ lux (or at
+  +inf), 1 − 0.9·l² / (l² + 100²) was inf/inf = NaN, as in Rust, so melatonin and alertness stayed NaN until the light
+  changed. The factor is now its limit, 1 − 0.9, wherever l² overflows: the value the finite path already gives from
+  1e154. Four golden rows change on purpose (1e155, 1e300, f64::MAX and +inf: NaN → 0.09999999999999998). gen.py's
+  model makes the same change, and ADR 002 row 26 records it.
+- **A saved inactive drug-effect ledger holding an effect** (audit M2, D2). `PharmacologyState`'s reader took an
+  `applied` ledger marked inactive whatever it held. Its next tick then subtracted an offset nothing had added: a
+  glutamate baseline of 0.5 fell to 0 in three ticks of fluoxetine. Such a document is now refused with
+  `MSK_ERR_DESERIALIZE`; neither Rust nor the port writes one. One golden row changes on purpose: an active ledger
+  with its `active` key removed, read in 2.0.0, is a refusal. The model makes the same change, and ADR 002 row 27
+  records it.
+- **`#pure`** (audit M5) on thirteen functions that only read: the HPA kinetics' equality and two allostatic rates,
+  four pharmacology helpers, and the six enum-name functions.
+- **Docs** (audit M3, M4, M6).
+  - M3: as in Rust, `stimulate(NaN)` and `fire_dopamine_burst(NaN)` leave the level NaN for good, and a NaN or +inf
+    onset delay keeps a drug in the tick. Their docs say so, and the roadmap's 2.1.x line takes up a guard.
+  - M4: ADR 002 row 9 records that the pharmacology tick skips a binding outside its enum.
+  - M6: eight statements the code contradicted. They covered the HPA timescales, the Coincident absorption, the
+    consolidation order, `pfc_maturation`'s peak, the insula's infinite dt, `_msk_clamp`'s bounds, the reader's
+    `gaba_pam_cache`, and the architecture overview's step numbers, which now follow the source's 0–24.
+  - The migration guide's edge cases list M1 and M2.
 - **An arena too small for a document read as a malformed one** (2.0.1 part 3, audit J1).
   - Every reader answered `MSK_ERR_DESERIALIZE` when its allocator refused part of the value tree.
   - The parse is now `_msk_jr_doc`, which returns a Result: `Err(MSK_ERR_OUT_OF_MEMORY)` for a refused tree, and

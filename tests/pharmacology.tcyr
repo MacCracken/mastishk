@@ -1292,6 +1292,84 @@ fn reader_and_refusal_events() {
     return 0;
 }
 
+# Adds receptor binding (receptor, mechanism) with ec50 0.1, n 1, emax 1 to the profile at `dp`.
+fn odd_binding(dp: *MskDrugProfile, receptor, mechanism) {
+    var rb: MskReceptorBinding;
+    rb.receptor = receptor;
+    rb.ec50 = 0.1;
+    rb.hill_coeff = 1.0;
+    rb.emax = 1.0;
+    rb.mechanism = mechanism;
+    var t, v = msk_drug_profile_add_binding(dp, &rb);
+    return is_err_result(t);
+}
+
+# Adds transporter binding `transporter` with ec50 0.1, n 1, emax 1 to the profile at `dp`.
+fn odd_transporter(dp: *MskDrugProfile, transporter) {
+    var tb: MskTransporterBinding;
+    tb.transporter = transporter;
+    tb.ec50 = 0.1;
+    tb.hill_coeff = 1.0;
+    tb.emax = 1.0;
+    var t, v = msk_drug_profile_add_transporter_binding(dp, &tb);
+    return is_err_result(t);
+}
+
+# Audit 2.0.1 (M4, M2): bindings outside their enums tick with no effect at all; an inactive drug-effect ledger in a
+# document must be the identity.
+fn odd_bindings_and_ledgers() {
+    test_group("pharmacology: bindings outside their enums, inactive ledgers (audit 2.0.1)");
+    var dp: MskDrugProfile;
+    var t0, v0 = msk_drug_profile_new(&dp, "odd", 3, 100.0, 10.0);
+    var added = odd_binding(&dp, MSK_RECEPTOR_SUBTYPE_COUNT, MSK_DRUG_MECHANISM_AGONIST);
+    added = added + odd_binding(&dp, 0 - 1, MSK_DRUG_MECHANISM_ANTAGONIST);
+    added = added + odd_binding(&dp, MSK_RECEPTOR_SUBTYPE_GABA_A, MSK_DRUG_MECHANISM_COUNT);
+    added = added + odd_transporter(&dp, MSK_TRANSPORTER_TYPE_COUNT);
+    added = added + odd_transporter(&dp, 0 - 1);
+    assert_eq(added, 0, "five bindings outside their enums, all added");
+    var sb = str_builder_new();
+    var tj, vj = msk_drug_profile_to_json(sb, &dp);
+    assert_eq(contains(load64(sb), load64(sb + 8), "\"Unknown\""), 1, "serde writes them as Unknown");
+    var ps: MskPharmacologyState;
+    var nt: MskNeurotransmitterProfile;
+    fresh(&ps, &nt);
+    var cs: MskPharmacologyState;
+    var cnt: MskNeurotransmitterProfile;
+    fresh(&cs, &cnt);
+    var ta, va = msk_pharmacology_state_administer(&ps, &dp, 0.8);
+    assert_eq(run(&ps, &nt, 60.0, 10) == 1 && run(&cs, &cnt, 60.0, 10) == 1, 1, "10 ticks, none refused");
+    assert_eq(ps.n_active_drugs, 1, "the drug active");
+    assert_eq(memeq(&nt, &cnt, 392), 1, "the transmitters as a drug-free state's, bit for bit");
+    var pw = &ps;
+    assert_eq(_msk_drug_effects_is_identity(pw + 936), 1, "the applied ledger records no effect");
+    assert_eq(run(&ps, &nt, 60.0, 1190) == 1 && run(&cs, &cnt, 60.0, 1190) == 1, 1, "1,190 more, none refused");
+    assert_eq(memeq(&nt, &cnt, 392), 1, "the same transmitters after 20 hours");
+    var t2, v2 = msk_pharmacology_state_to_json(sb, &ps);
+    msk_pharmacology_state_drop(&ps);
+    msk_pharmacology_state_drop(&cs);
+    var e1 = "{\"active\":false,\"baseline_offset\":[0,0,0,0,0,0,0,0,0,0,0,0.25],";
+    var e2 = "\"clearance_multiplier\":[1,1,1,1,1,1,1,1,1,1,1,1]}";
+    var doc = str_builder_new();
+    str_builder_add_cstr(doc, e1);
+    str_builder_add_cstr(doc, e2);
+    var led[200];
+    var v3 = bayan_json_v_parse_buf(load64(doc), load64(doc + 8));
+    assert_eq(_msk_applied_from_node(v3, &led), 0, "an inactive ledger with an offset: refused");
+    var ok1 = "{\"active\":false,\"baseline_offset\":[0,0,0,0,0,0,0,0,0,0,0,-0.0],";
+    doc = str_builder_new();
+    str_builder_add_cstr(doc, ok1);
+    str_builder_add_cstr(doc, e2);
+    var v4 = bayan_json_v_parse_buf(load64(doc), load64(doc + 8));
+    assert_eq(_msk_applied_from_node(v4, &led), 1, "the identity, a -0.0 offset included: read");
+    var on = "{\"active\":true,\"baseline_offset\":[0,0,0,0,0,0,0,0,0,0,0,0.25],";
+    doc = str_builder_new();
+    str_builder_add_cstr(doc, on);
+    str_builder_add_cstr(doc, e2);
+    var v5 = bayan_json_v_parse_buf(load64(doc), load64(doc + 8));
+    assert_eq(_msk_applied_from_node(v5, &led), 1, "an active ledger with an offset: read");
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1338,6 +1416,7 @@ fn main() {
     field_addresses();
     aliasing_and_emptied();
     reader_and_refusal_events();
+    odd_bindings_and_ledgers();
     return assert_summary();
 }
 

@@ -1356,8 +1356,8 @@ fn msk_insula_state_tick(p: *MskInsulaState, dt: f64): Result {
 
 # Updates body awareness and pain from the autonomic and inflammation state over dt seconds: with a = 1 − exp(−0.1 ·
 # dt), awareness = clamp(awareness + (0.3 · sympathetic + 0.2 · sickness) · a, 0, 1) and pain = clamp(pain + 0.15 ·
-# sickness · a, 0, 1). dt is not checked, as in Rust (a negative dt makes `a` negative; an infinite one, ±inf). Mirrors
-# `InsulaState::update_from_body`.
+# sickness · a, 0, 1). dt is not checked, as in Rust: a negative dt makes `a` negative (−inf for −inf), +inf makes it
+# 1, and NaN makes it NaN. Mirrors `InsulaState::update_from_body`.
 fn msk_insula_state_update_from_body(p: *MskInsulaState, autonomic_sympathetic: f64, sickness: f64, dt: f64) {
     var k: f64 = -0.1;
     var q: f64 = k * dt;
