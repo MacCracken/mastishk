@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the build and vet gates check none of the library, because `src/main.cyr` includes no module.
 
   No wrong value was found on any path the golden corpus covers.
+- **The memory fixes' tests** (part 2): 40 assertions, from the audit's probes, in four suites.
+  - pharmacology gains 19 (now 159), spiking 8 (now 150), circuit 7 (now 73) and brain 6 (now 187).
+  - Every same-buffer push and move runs while its buffer moves past 4 KiB.
+  - Each emptied type is cloned and grown.
+  - A refused brain tick is compared with the brain before it, byte for byte.
+
+  On 2.0.0's source all four suites die with SIGSEGV. Every suite and the parity corpus also pass in poison mode
+  (`cyrius test -D CYRIUS_POISON`).
 
 ### Changed
 - **The roadmap, by release line** (2.0.1 part 1). Done items leave it, and the CHANGELOG keeps them: the port, and
@@ -31,6 +39,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the unscheduled integration clients.
 
   The port plan's §12 points at it.
+
+### Fixed
+- **A push of an element of its own buffer read freed memory** (2.0.1 part 2, audit S1).
+  - `_msk_buf_push` and `msk_spiking_network_add_neuron` reserved before reading their argument. Rust's
+    `v.push(v[0].clone())` — `msk_drug_profile_add_binding(&p, msk_drug_profile_binding(&p, 0))`, or a network's own
+    neuron or synapse — therefore read the freed block, and faulted once the block was past 4 KiB.
+  - The argument is now read at its new address.
+  - The circuit's and the pharmacology's moves (`add_population`, `administer`) empty a same-buffer source at its new
+    address too.
+- **Emptied values** (audit S2).
+  - Cloning a dropped or moved-from DrugProfile, ActiveDrug, PharmacologyState or BrainState faulted, and so did
+    growing any emptied owned value.
+  - An emptied value is now the empty value, as Circuit, NeuralPopulation and SpikingNetwork already cloned it. It
+    clones to an empty value on the freelist, and growing it records the freelist as its owner.
+  - Administering an emptied profile again (in Rust, a use after a move) is refused with
+    `MSK_ERR_INVALID_DRUG_PARAMETER`. 2.0.0 added a nameless drug instead.
+- **In-place constructors** (audit S3). `msk_spiking_neuron_izhikevich` and `_lif` cleared `*out` before copying an
+  argument that lay inside it, and `msk_active_drug_new` did the same with the drug's own profile. Each now copies
+  its argument first.
+- **A refused brain tick left half a step applied** (audit S4). A circuit past 32 populations grows its input scratch
+  on the first tick after it grows. When that growth was refused, `msk_brain_state_tick` returned
+  `MSK_ERR_OUT_OF_MEMORY` after steps 0–21 had run. It now reserves the scratch before its first step, so a refusal
+  leaves the brain unchanged, byte for byte, sub-stepped ticks included.
+- **The presets' `*out` on a refusal** (audit S5). Each of the six presets now builds into a temporary, so a refused
+  allocation leaves `*out` untouched, as their docs say. 2.0.0 left it zeroed.
+- **Docs** (audit S6): the circuit's and the pharmacology state's clone docs name the allocator each part is copied
+  on. ADR 002 row 4 and the migration guide's memory section record the emptied-value rule and same-buffer pushes.
 
 ## [2.0.0] - 2026-12-04
 

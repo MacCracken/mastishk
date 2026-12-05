@@ -1016,8 +1016,9 @@ fn msk_brain_state_fall_asleep(p: *MskBrainState) {
 }
 
 # Administers the drug with profile `profile` at normalized dose `dose` (0.0–1.0), as the pharmacology's administer:
-# the new ActiveDrug takes over the profile (*profile is left empty). Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with the
-# brain and *profile unchanged (Rust aborts there). Mirrors `BrainState::administer_drug`.
+# the new ActiveDrug takes over the profile (*profile is left empty). Ok(0); Err(MSK_ERR_INVALID_DRUG_PARAMETER) for
+# an emptied profile (one already administered, moved or dropped); or Err(MSK_ERR_OUT_OF_MEMORY) (Rust aborts there).
+# The brain and *profile are unchanged on an error. Mirrors `BrainState::administer_drug`.
 #must_use
 fn msk_brain_state_administer_drug(p: *MskBrainState, profile: *MskDrugProfile, dose: f64): Result {
     var w = p;
@@ -1380,13 +1381,17 @@ fn _msk_brain_state_step(p: *MskBrainState, dt: f64): Result {
 # _msk_brain_state_step gives it). Drug effects and parameter modulations are recomputed every step and replace the
 # previous step's, so results do not depend on tick rate. A dt longer than `coupling.max_step_seconds` (when that is
 # finite and positive; 1 s by default) is split into ceil(dt / max_step) equal sub-steps, at most MAX_SUBSTEPS
-# (1,209,600; past that the step grows), so a 60 s tick costs about 60 fine ticks. Ok(0), or
-# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA) with the brain unchanged. Mirrors
-# `BrainState::tick`, and its TRACE events.
+# (1,209,600; past that the step grows), so a 60 s tick costs about 60 fine ticks. Ok(0);
+# Err(MSK_ERR_NEGATIVE_TIME_DELTA) / Err(MSK_ERR_NON_FINITE_TIME_DELTA); or Err(MSK_ERR_OUT_OF_MEMORY) when a circuit
+# past 32 populations, grown since its last tick, can't have its input scratch (Rust aborts there). The brain is
+# unchanged on an error: the scratch is reserved before the first step. Mirrors `BrainState::tick`, and its TRACE
+# events.
 #must_use
 fn msk_brain_state_tick(p: *MskBrainState, dt: f64): Result {
     var t, v = _msk_validate_dt(dt);
     if (is_err_result(t) == 1) { return Err(v); }
+    var cw = p;
+    if (_msk_circuit_reserve_scratch(cw + _MSK_BS_CIRCUIT) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     var mx: f64 = p.coupling.max_step_seconds;
     if (_msk_is_finite(mx) == 1 && mx > 0.0 && dt > mx) {
         # Float-to-int `as` saturates; the cap bounds the work for a huge dt.

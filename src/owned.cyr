@@ -11,6 +11,9 @@
 #
 # A growable buffer is three consecutive words in its struct: (pointer, length, capacity), the length and capacity
 # in elements. The helpers below take the address of the first.
+#
+# An emptied value (dropped, or moved from: every word 0, its owner too) is the empty value. Cloning it gives an empty
+# value on the freelist, and growing it first records the freelist as its owner, so its drop frees what it grew.
 
 # ── byte copies ──
 # UPSTREAM(L4): cyrius:docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md
@@ -126,12 +129,25 @@ fn _msk_buf_reserve(owner, slot, need, esize): i64 {
     return 0;
 }
 
+# Where the address `p` lies now, when it lay inside the block `old` of `len` elements of `esize` bytes and a reserve
+# has moved that block to `now` (copying it first, then freeing it): `now` plus its offset. Any other address is
+# returned unchanged. An argument may point into the very buffer that grows, as Rust's `v.push(v[0].clone())` does.
+#must_use
+#pure
+fn _msk_buf_follow(p, old, len, esize, now): i64 {
+    if (old != 0 && p >= old && p < old + len * esize) { return now + (p - old); }
+    return p;
+}
+
 # Appends the `esize` bytes at `elem` to the buffer at `slot` on allocator `owner`: 0, or -1 with it unchanged.
+# `elem` may be one of the buffer's own elements: it is read after the reserve, at its new address.
 #must_use
 fn _msk_buf_push(owner, slot, elem, esize): i64 {
     var len = load64(slot + 8);
+    var old = load64(slot);
     if (_msk_buf_reserve(owner, slot, len + 1, esize) != 0) { return 0 - 1; }
-    _msk_copy(load64(slot) + len * esize, elem, esize);
+    var now = load64(slot);
+    _msk_copy(now + len * esize, _msk_buf_follow(elem, old, len, esize, now), esize);
     store64(slot + 8, len + 1);
     return 0;
 }

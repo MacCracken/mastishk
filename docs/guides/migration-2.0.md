@@ -181,9 +181,15 @@ For these types:
 - **Moves:** a Rust move empties the source. `msk_brain_state_administer_drug(&brain, &profile, dose)`,
   `msk_pharmacology_state_administer`, `msk_active_drug_new` and `msk_circuit_add_population` take the value over
   and leave it empty.
+- **Emptied values:** a dropped or moved-from value is the empty value. It clones to an empty value and grows on the
+  freelist. Rust refuses a use after a move at compile time; here administering an emptied profile again is refused
+  with `MSK_ERR_INVALID_DRUG_PARAMETER`.
+- **An element of the same buffer:** a push or add may take one of the value's own elements, as Rust's
+  `v.push(v[0].clone())` does. It is read after the buffer grows.
 - **Allocators:** the buffers come from the freelist. The `_a` forms take another allocator, which the value
   remembers.
-- **Refusals:** a refused allocation returns `Err(MSK_ERR_OUT_OF_MEMORY)` with everything unchanged.
+- **Refusals:** a refused allocation returns `Err(MSK_ERR_OUT_OF_MEMORY)` with everything unchanged. That includes a
+  brain tick: it reserves its circuit's scratch before its first step.
 - **Steady ticks:** a tick allocates nothing at a steady size. A spiking network's tick reserves up front, and a
   circuit past 32 populations keeps its scratch buffer.
 

@@ -1143,6 +1143,103 @@ fn field_addresses() {
     return 0;
 }
 
+# The state's active drug `k`, a pointer into its buffer.
+fn drug_at(ps: *MskPharmacologyState, k): *MskActiveDrug {
+    return ps.active_drugs + _MSK_AD_SIZE * k;
+}
+
+# Audit 2.0.1 (S1–S3): a push of an element of the same buffer while the buffer moves past 4 KiB (where the old block
+# is unmapped), an ActiveDrug re-made from its own profile, an emptied profile cloned, refused and grown, a drug's own
+# profile administered while the drug buffer moves, and dropped values cloned.
+fn aliasing_and_emptied() {
+    test_group("pharmacology: aliased pushes and emptied values (audit 2.0.1)");
+    var p: MskDrugProfile;
+    var t, v = msk_drug_profile_new(&p, "alias", 5, 3600.0, 600.0);
+    var rb: MskReceptorBinding;
+    rb.hill_coeff = 1.0;
+    rb.mechanism = MSK_DRUG_MECHANISM_AGONIST;
+    var k = 0;
+    while (k < 128) {
+        rb.receptor = k % MSK_RECEPTOR_SUBTYPE_COUNT;
+        var x: f64 = 0.001 * f64_from(k + 1);
+        rb.ec50 = x;
+        rb.emax = x;
+        var t1, v1 = msk_drug_profile_add_binding(&p, &rb);
+        k = k + 1;
+    }
+    assert_eq(p.n_bindings == 128 && p.cap_bindings == 128, 1, "128 bindings fill a 5,120-byte block");
+    var t2, v2 = msk_drug_profile_add_binding(&p, msk_drug_profile_binding(&p, 0));
+    assert_eq(is_err_result(t2) == 0 && p.n_bindings == 129, 1, "binding 0 pushed into its own full buffer");
+    var b0 = msk_drug_profile_binding(&p, 0);
+    assert_eq(memeq(msk_drug_profile_binding(&p, 128), b0, 40), 1, "is copied whole, read after the buffer moved");
+    var tb: MskTransporterBinding;
+    tb.hill_coeff = 1.0;
+    k = 0;
+    while (k < 256) {
+        tb.transporter = k % MSK_TRANSPORTER_TYPE_COUNT;
+        var y: f64 = 0.001 * f64_from(k + 1);
+        tb.ec50 = y;
+        tb.emax = y;
+        var t3, v3 = msk_drug_profile_add_transporter_binding(&p, &tb);
+        k = k + 1;
+    }
+    var t4, v4 = msk_drug_profile_add_transporter_binding(&p, msk_drug_profile_transporter_binding(&p, 0));
+    assert_eq(is_err_result(t4) == 0 && p.n_transporter_bindings == 257, 1, "and transporter binding 0 into its own");
+    var tb0 = msk_drug_profile_transporter_binding(&p, 0);
+    assert_eq(memeq(msk_drug_profile_transporter_binding(&p, 256), tb0, 32), 1, "8,192 bytes moved under it");
+    var drug: MskActiveDrug;
+    msk_active_drug_new(&drug, &p, 0.5);
+    assert_eq(p.owner, 0, "ActiveDrug::new empties the profile it takes");
+    msk_active_drug_new(&drug, msk_active_drug_profile(&drug), 0.25);
+    var kept = drug.profile.name_len == 5 && drug.profile.n_bindings == 129;
+    assert_eq(kept, 1, "re-made from its own profile, it keeps it");
+    var c: MskDrugProfile;
+    var t5, v5 = msk_drug_profile_clone(&c, &p);
+    assert_eq(is_err_result(t5), 0, "an emptied profile clones");
+    var fl = msk_freelist_alloc();
+    assert_eq(c.owner == fl && c.name_len == 0 && c.n_bindings == 0, 1, "into an empty profile on the freelist");
+    msk_drug_profile_drop(&c);
+    var ps: MskPharmacologyState;
+    var t6, v6 = msk_pharmacology_state_default(&ps);
+    var t7, v7 = msk_pharmacology_state_administer(&ps, &p, 0.5);
+    assert_eq(v7, MSK_ERR_INVALID_DRUG_PARAMETER, "administering it is refused (Rust: a use after move)");
+    assert_eq(ps.n_active_drugs, 0, "and changes nothing");
+    var t8, v8 = msk_drug_profile_add_binding(&p, &rb);
+    assert_eq(is_err_result(t8) == 0 && p.owner == fl && p.n_bindings == 1, 1, "growing it takes the freelist");
+    msk_drug_profile_drop(&p);
+    k = 0;
+    while (k < 64) {
+        var dp: MskDrugProfile;
+        preset(&dp, k % 6);
+        var t9, v9 = msk_pharmacology_state_administer(&ps, &dp, 0.1);
+        k = k + 1;
+    }
+    assert_eq(ps.n_active_drugs == 64 && ps.cap_active_drugs == 64, 1, "64 drugs fill a 7,168-byte block");
+    var first: *MskActiveDrug = drug_at(&ps, 0);
+    var nlen = first.profile.name_len;
+    var t10, v10 = msk_pharmacology_state_administer(&ps, msk_active_drug_profile(ps.active_drugs), 0.2);
+    assert_eq(is_err_result(t10) == 0 && ps.n_active_drugs == 65, 1, "drug 0's own profile administered");
+    var newest: *MskActiveDrug = drug_at(&ps, 64);
+    var oldest: *MskActiveDrug = drug_at(&ps, 0);
+    assert_eq(newest.profile.name_len == nlen && oldest.profile.owner == 0, 1, "moves from drug 0, at its new address");
+    var nt: MskNeurotransmitterProfile;
+    msk_neurotransmitter_profile_default(&nt);
+    var t11, v11 = msk_pharmacology_state_tick(&ps, 60.0, &nt);
+    assert_eq(is_err_result(t11) == 0 && ps.n_active_drugs == 64, 1, "the emptied drug ticks out");
+    msk_pharmacology_state_drop(&ps);
+    var cs: MskPharmacologyState;
+    var t12, v12 = msk_pharmacology_state_clone(&cs, &ps);
+    assert_eq(is_err_result(t12) == 0 && cs.n_active_drugs == 0, 1, "a dropped state clones");
+    assert_eq(cs.owner == fl && cs.absorption != 0, 1, "on the freelist, with a cache of its own");
+    msk_pharmacology_state_drop(&cs);
+    msk_active_drug_drop(&drug);
+    var ad: MskActiveDrug;
+    var t13, v13 = msk_active_drug_clone(&ad, &drug);
+    assert_eq(is_err_result(t13), 0, "a dropped ActiveDrug clones");
+    msk_active_drug_drop(&ad);
+    return 0;
+}
+
 # Runs the pharmacology suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1187,6 +1284,7 @@ fn main() {
     legacy_save_mid_drug_restores_clearance();
     pharmacology_serde_roundtrip();
     field_addresses();
+    aliasing_and_emptied();
     return assert_summary();
 }
 

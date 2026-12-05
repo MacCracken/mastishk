@@ -1288,6 +1288,66 @@ fn _ev_is(want) {
     return memeq(&_ev_buf, want, n);
 }
 
+# Audit 2.0.1 (S1–S3): a neuron or synapse of the network pushed into its own buffer while that buffer moves past 4
+# KiB (where the old block is unmapped), both tagged constructors re-tagging in place, and an emptied network grown.
+fn network_aliasing_and_emptied() {
+    test_group("spiking: aliased pushes, in-place constructors, emptied networks (audit 2.0.1)");
+    var iz: MskIzhikevichNeuron;
+    msk_izhikevich_neuron_regular_spiking(&iz);
+    var lif: MskLifNeuron;
+    msk_lif_neuron_default_params(&lif);
+    var a: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&a, &iz);
+    var l: MskSpikingNeuron;
+    msk_spiking_neuron_lif(&l, &lif);
+    var net: MskSpikingNetwork;
+    msk_spiking_network_new(&net);
+    var t0, v0 = msk_spiking_network_add_neuron(&net, &l);
+    var k = 1;
+    while (k < 64) {
+        var t1, v1 = msk_spiking_network_add_neuron(&net, &a);
+        k = k + 1;
+    }
+    assert_eq(net.n_neurons == 64 && net.cap_neurons == 64, 1, "64 neurons fill a 7,680-byte block");
+    var t2, v2 = msk_spiking_network_add_neuron(&net, msk_spiking_network_neuron(&net, 0));
+    assert_eq(is_err_result(t2) == 0 && v2 == 64, 1, "neuron 0 added to its own full network");
+    var n64: *MskSpikingNeuron = msk_spiking_network_neuron(&net, 64);
+    assert_eq(memeq(n64, msk_spiking_network_neuron(&net, 0), 120), 1, "copied whole: the LIF, read after the move");
+    while (net.n_neurons < net.cap_neurons) {
+        var t3, v3 = msk_spiking_network_push_neuron(&net, &a);
+    }
+    var t4, v4 = msk_spiking_network_push_neuron(&net, msk_spiking_network_neuron(&net, 0));
+    var last: *MskSpikingNeuron = msk_spiking_network_neuron(&net, net.n_neurons - 1);
+    assert_eq(is_err_result(t4) == 0 && last.kind == MSK_SPIKING_NEURON_LIF, 1, "and pushed past 15,360 bytes");
+    var t5, v5 = msk_spiking_network_add_synapse(&net, 0, 1, 0.5, 2.0);
+    k = 1;
+    while (k < 256) {
+        var t6, v6 = msk_spiking_network_add_synapse(&net, 1, 2, 0.1, 1.0);
+        k = k + 1;
+    }
+    var t7, v7 = msk_spiking_network_push_synapse(&net, msk_spiking_network_synapse(&net, 0));
+    var s256: *MskSpikingSynapse = msk_spiking_network_synapse(&net, 256);
+    var same = is_err_result(t7) == 0 && memeq(s256, msk_spiking_network_synapse(&net, 0), 32);
+    assert_eq(same, 1, "synapse 0 pushed into its own 8,192-byte buffer");
+    msk_spiking_network_drop(&net);
+    var t8, v8 = msk_spiking_network_add_neuron(&net, &a);
+    var fl = msk_freelist_alloc();
+    var grown = is_err_result(t8) == 0 && net.owner == fl && net.n_neurons == 1;
+    assert_eq(grown, 1, "a dropped network grows on the freelist");
+    msk_spiking_network_drop(&net);
+    # The payloads' offsets in MskSpikingNeuron: the Izhikevich one at 8, the LIF one at 56.
+    var sn: MskSpikingNeuron;
+    msk_spiking_neuron_lif(&sn, &lif);
+    msk_spiking_neuron_lif(&sn, &sn + 56);
+    var kept = sn.kind == MSK_SPIKING_NEURON_LIF && memeq(&sn + 56, &lif, 64);
+    assert_eq(kept, 1, "re-tagged LIF in place, it keeps its payload");
+    var sz: MskSpikingNeuron;
+    msk_spiking_neuron_izhikevich(&sz, &iz);
+    msk_spiking_neuron_izhikevich(&sz, &sz + 8);
+    assert_eq(memeq(&sz + 8, &iz, 48), 1, "and the Izhikevich one too");
+    return 0;
+}
+
 # Runs the spiking suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1334,6 +1394,7 @@ fn main() {
     network_steady_tick_allocates_nothing();
     network_refused_growth();
     network_events();
+    network_aliasing_and_emptied();
     return assert_summary();
 }
 

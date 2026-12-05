@@ -517,6 +517,42 @@ fn events() {
     return 0;
 }
 
+# Audit 2.0.1 (S1, S2): a circuit's own population moved back into it while the buffer moves past 4 KiB (the slot it
+# came from is emptied, at its new address), and an emptied circuit grown.
+fn aliasing_and_emptied() {
+    test_group("circuit: an own population moved in, an emptied circuit grown (audit 2.0.1)");
+    var c: MskCircuit;
+    msk_circuit_new(&c);
+    var pop: MskNeuralPopulation;
+    var t0, v0 = msk_neural_population_new(&pop, "first", 5, 0.3, 0.1, 1);
+    var ta, va = msk_circuit_add_population(&c, &pop);
+    var k = 1;
+    while (k < 128) {
+        var t1, v1 = msk_neural_population_new(&pop, "x", 1, 0.2, 0.1, 0);
+        var t2, v2 = msk_circuit_add_population(&c, &pop);
+        k = k + 1;
+    }
+    assert_eq(c.n_populations == 128 && c.cap_populations == 128, 1, "128 populations fill a 7,168-byte block");
+    var t3, v3 = msk_circuit_add_population(&c, msk_circuit_population(&c, 0));
+    assert_eq(is_err_result(t3) == 0 && v3 == 128, 1, "population 0 moved into its own full circuit");
+    var moved: *MskNeuralPopulation = msk_circuit_population(&c, 128);
+    var gone: *MskNeuralPopulation = msk_circuit_population(&c, 0);
+    assert_eq(moved.name_len == 5 && memeq(moved.name, "first", 5), 1, "arrives with its name");
+    assert_eq(gone.name == 0 && gone.name_len == 0, 1, "and its old slot is emptied, at its new address");
+    var t4, v4 = msk_circuit_tick(&c, 0.016);
+    assert_eq(is_err_result(t4), 0, "the circuit ticks");
+    msk_circuit_drop(&c);
+    var t5, v5 = msk_neural_population_new(&pop, "late", 4, 0.3, 0.1, 1);
+    var t6, v6 = msk_circuit_add_population(&c, &pop);
+    var fl = msk_freelist_alloc();
+    var grown = is_err_result(t6) == 0 && c.owner == fl && c.n_populations == 1;
+    assert_eq(grown, 1, "a dropped circuit grows on the freelist");
+    var t7, v7 = msk_circuit_add_synapse(&c, 0, 0, 0.5);
+    assert_eq(is_err_result(t7) == 0 && c.n_synapses == 1, 1, "synapses too");
+    msk_circuit_drop(&c);
+    return 0;
+}
+
 # Runs the circuit suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -541,6 +577,7 @@ fn main() {
     round_trips();
     refused_growth();
     events();
+    aliasing_and_emptied();
     return assert_summary();
 }
 

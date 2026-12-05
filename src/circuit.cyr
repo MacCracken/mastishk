@@ -219,16 +219,22 @@ fn msk_circuit_drop(c: *MskCircuit) {
 }
 
 # Appends the population at `pop` to the circuit's buffer, taking over its name (the source is emptied): 0, or -1
-# with both unchanged.
+# with both unchanged. `pop` may be one of the circuit's own populations: the source emptied is then that slot, at
+# its address after the buffer grew. An emptied circuit takes the freelist as its owner.
 fn _msk_circuit_take_population(c: *MskCircuit, pop: *MskNeuralPopulation): i64 {
+    if (c.owner == 0) { c.owner = msk_freelist_alloc(); }
     var w = c;
+    var old = c.populations;
+    var len = c.n_populations;
     if (_msk_buf_push(c.owner, w + _MSK_CI_POPS, pop, _MSK_NP_SIZE) != 0) { return 0 - 1; }
-    _msk_zero(pop, _MSK_NP_SIZE);
+    _msk_zero(_msk_buf_follow(pop, old, len, _MSK_NP_SIZE, c.populations), _MSK_NP_SIZE);
     return 0;
 }
 
-# Appends the synapse (from, to, weight) to the circuit's buffer, unchecked: 0, or -1 with it unchanged.
+# Appends the synapse (from, to, weight) to the circuit's buffer, unchecked: 0, or -1 with it unchanged. An emptied
+# circuit takes the freelist as its owner.
 fn _msk_circuit_push_synapse_raw(c: *MskCircuit, from, to, weight: f64): i64 {
+    if (c.owner == 0) { c.owner = msk_freelist_alloc(); }
     var w = c;
     var s[24];
     store64(&s, from);
@@ -352,6 +358,17 @@ fn _msk_circuit_propagate_into(c: *MskCircuit, inputs, n, gain: f64, dt: f64) {
     return 0;
 }
 
+# Grows the circuit's input scratch to its population count when that is past 32 and has grown since, so a tick at
+# this size allocates nothing: 0, or -1 when the growth is refused (the circuit unchanged). BrainState's tick calls it
+# before its first step, so a refusal changes nothing (audit S4).
+#must_use
+fn _msk_circuit_reserve_scratch(c: *MskCircuit): i64 {
+    var n = c.n_populations;
+    if (n <= _MSK_CIRCUIT_STACK_POPULATIONS || c.cap_scratch >= n) { return 0; }
+    var w = c;
+    return _msk_buf_reserve(c.owner, w + _MSK_CI_SCRATCH, n, 8);
+}
+
 # Accumulates the inputs and advances the populations (gain 1.0 for `tick`): up to 32 populations through a stack
 # buffer, past that through the circuit's scratch, which is grown here only when the population count has grown since
 # (ADR 002 row 18). Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with the circuit unchanged when that growth is refused.
@@ -364,10 +381,7 @@ fn _msk_circuit_propagate(c: *MskCircuit, gain: f64, dt: f64): Result {
         _msk_circuit_propagate_into(c, &inputs, n, gain, dt);
         return Ok(0);
     }
-    var w = c;
-    if (c.cap_scratch < n && _msk_buf_reserve(c.owner, w + _MSK_CI_SCRATCH, n, 8) != 0) {
-        return Err(MSK_ERR_OUT_OF_MEMORY);
-    }
+    if (_msk_circuit_reserve_scratch(c) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_circuit_propagate_into(c, c.scratch, n, gain, dt);
     return Ok(0);
 }
@@ -445,9 +459,10 @@ fn msk_circuit_apply_hebbian(c: *MskCircuit, learning_rate: f64) {
     return 0;
 }
 
-# Fills *dst with a deep copy of the circuit at `src` (each population's name, both vectors), on src's allocator:
-# Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. The input scratch is not copied (the copy grows its own on
-# its first large tick). *dst is overwritten, not dropped. Mirrors the derived `Clone`.
+# Fills *dst with a deep copy of the circuit at `src`: both vectors on src's allocator, and each population's name on
+# that population's own (an emptied circuit's copy is an empty one on the freelist). Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. The input scratch is not copied (the copy grows its own on its first
+# large tick). *dst is overwritten, not dropped. Mirrors the derived `Clone`.
 #must_use
 fn msk_circuit_clone(dst: *MskCircuit, src: *MskCircuit): Result {
     var tmp[80];

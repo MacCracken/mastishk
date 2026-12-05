@@ -249,21 +249,27 @@ fn msk_spiking_neuron_name(k): cstring {
     return _msk_name_at(&_MSK_SPIKING_NEURON_NAMES, MSK_SPIKING_NEURON_COUNT, k);
 }
 
-# Fills *out with SpikingNeuron::Izhikevich(*n), a copy (the LIF payload zeroed).
+# Fills *out with SpikingNeuron::Izhikevich(*n), a copy (the LIF payload zeroed). `n` may lie inside *out (re-tagging
+# in place): it is copied before *out is cleared.
 fn msk_spiking_neuron_izhikevich(out: *MskSpikingNeuron, n: *MskIzhikevichNeuron) {
+    var t[48];
+    _msk_copy(&t, n, 48);
     _msk_zero(out, 120);
     out.kind = MSK_SPIKING_NEURON_IZHIKEVICH;
     var w = out;
-    _msk_copy(w + 8, n, 48);
+    _msk_copy(w + 8, &t, 48);
     return 0;
 }
 
-# Fills *out with SpikingNeuron::Lif(*n), a copy (the Izhikevich payload zeroed).
+# Fills *out with SpikingNeuron::Lif(*n), a copy (the Izhikevich payload zeroed). `n` may lie inside *out (re-tagging
+# in place): it is copied before *out is cleared.
 fn msk_spiking_neuron_lif(out: *MskSpikingNeuron, n: *MskLifNeuron) {
+    var t[64];
+    _msk_copy(&t, n, 64);
     _msk_zero(out, 120);
     out.kind = MSK_SPIKING_NEURON_LIF;
     var w = out;
-    _msk_copy(w + 56, n, 64);
+    _msk_copy(w + 56, &t, 64);
     return 0;
 }
 
@@ -542,18 +548,22 @@ fn _msk_spiking_network_reserve(p: *MskSpikingNetwork, n): i64 {
 }
 
 # Adds a copy of the neuron at `n`: Ok(its index), or Err(MSK_ERR_OUT_OF_MEMORY) with the network unchanged. Its
-# input, external current and spike time start empty (0.0, 0.0, none). Mirrors `SpikingNetwork::add_neuron`.
+# input, external current and spike time start empty (0.0, 0.0, none). `n` may be one of the network's own neurons
+# (Rust's `add_neuron(net.neurons[0].clone())`): it is read at its address after the buffer grew. An emptied network
+# takes the freelist as its owner. Mirrors `SpikingNetwork::add_neuron`.
 #must_use
 fn msk_spiking_network_add_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron): Result {
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
     var idx = p.n_neurons;
+    var old = p.neurons;
     if (_msk_buf_reserve(p.owner, w + _MSK_NET_NEURONS, idx + 1, 120) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     var need = idx + 1;
     if (p.n_inputs + 1 > need) { need = p.n_inputs + 1; }
     if (p.n_external + 1 > need) { need = p.n_external + 1; }
     if (p.n_spike_times + 1 > need) { need = p.n_spike_times + 1; }
     if (_msk_spiking_network_reserve(p, need) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(p.neurons + 120 * idx, n, 120);
+    _msk_copy(p.neurons + 120 * idx, _msk_buf_follow(n, old, idx, 120, p.neurons), 120);
     p.n_neurons = idx + 1;
     var z: f64 = 0.0;
     store64(p.inputs + 8 * p.n_inputs, z);
@@ -568,9 +578,11 @@ fn msk_spiking_network_add_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron): 
 }
 
 # Appends a copy of the neuron at `n` to the neurons alone, as Rust's public `neurons` vector takes a push: Ok(0), or
-# Err(MSK_ERR_OUT_OF_MEMORY). It has no input, current or spike time until the next tick brings those into step.
+# Err(MSK_ERR_OUT_OF_MEMORY). It has no input, current or spike time until the next tick brings those into step. `n`
+# may be one of the network's own neurons, and an emptied network takes the freelist as its owner.
 #must_use
 fn msk_spiking_network_push_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron): Result {
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
     if (_msk_buf_push(p.owner, w + _MSK_NET_NEURONS, n, 120) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
@@ -616,9 +628,11 @@ fn msk_spiking_network_add_synapse(p: *MskSpikingNetwork, from, to, weight: f64,
 }
 
 # Appends a copy of the synapse at `s` unchecked, as Rust's public `synapses` vector takes a hand-built
-# SpikingSynapse: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY). A tick skips an index out of range.
+# SpikingSynapse: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY). A tick skips an index out of range. `s` may be one of the
+# network's own synapses, and an emptied network takes the freelist as its owner.
 #must_use
 fn msk_spiking_network_push_synapse(p: *MskSpikingNetwork, s: *MskSpikingSynapse): Result {
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
     if (_msk_buf_push(p.owner, w + _MSK_NET_SYNAPSES, s, 32) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Ok(0);
@@ -681,6 +695,7 @@ fn msk_spiking_network_set_input(p: *MskSpikingNetwork, neuron, current: f64): R
     }
     if (p.n_external < n) {
         var w = p;
+        if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
         if (_msk_buf_reserve(p.owner, w + _MSK_NET_EXTERNAL, n, 8) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
         _msk_zero(p.external + 8 * p.n_external, 8 * (n - p.n_external));
         p.n_external = n;
@@ -720,6 +735,7 @@ fn msk_spiking_network_set_inputs(p: *MskSpikingNetwork, currents, count): Resul
         k = k + 1;
     }
     var w = p;
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     if (_msk_buf_reserve(p.owner, w + _MSK_NET_EXTERNAL, count, 8) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     if (count > 0) { _msk_copy(p.external, currents, 8 * count); }
     p.n_external = count;

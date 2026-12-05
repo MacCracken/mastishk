@@ -109,6 +109,7 @@ M6's eight statements:
 | T5 | `scripts/gates.sh` | tooling | The milestone skips (coverage "until M1", the probes "M0 part 3a", surface parity and the ledger "M1") would now pass a deleted tool as SKIP. The fuzz step uses `--poison`; `--poison=ab` also catches overreads, and passes (1,000,000 inputs above) | reading | 5 |
 | T6 | port plan §10 | tooling | `scripts/upstream_ledger.py --check` is named, but was never written. Nothing fails when an `UPSTREAM(Ln)` marker and its ledger row disagree; there are six markers in `src/` (L1 ×2, L2 ×2, L4, L5) | grep | 5 |
 | T7 | the tooling's reads of `rust-old/` | tooling | `gen.py` (through `rustsrc.py`), `p2_layout.py`, `p6_f32_stall.py`, `surface_parity.py` and `rust_test_ledger.py` read it, and CI regenerates the corpus with gen.py. Deleting the directory first fails CI. The tag `1.3.0` holds the same `src/` and `examples/`, byte for byte | grep; every file compared with `git show` | 6, D3 |
+| T9 | `scripts/gates.sh:190` (`cyrius audit`) and the per-file doc loop | tooling | Found in part 2. The audit step prints the last 8 lines that match `ok:\|FAIL\|error\|passed\|failed\|undocumented`, and the benchmarks named `error: …` fill them. The step failed with no cause shown; the cause, "4 undocumented public fns", came 1,200 lines earlier. The doc loop checks `src/` and `docs/examples/` only, so an undocumented test function shows only through the audit | part 2's first gates: `cyrius audit (exit 1)` with four bench lines; run alone, it names four suites' `main` | 5 |
 
 ### Checked, no finding
 
@@ -157,6 +158,13 @@ M6's eight statements:
     `MSK_ERR_INVALID_DRUG_PARAMETER` and changes nothing.
 
   This is the recommendation: no code that works today changes its answer. Part 2 needs it.
+
+  **As built (part 2):** taken, with two details settled in the code.
+  - A clone of an emptied value is an empty value whose owner is the freelist, which is what the three types above
+    already gave. It is not an emptied value, so its drop and growth need no special case.
+  - `msk_active_drug_new` does not refuse. It returns no Result, as Rust's `ActiveDrug::new` returns `Self`, and
+    refusing would change its signature. An ActiveDrug built from an emptied profile holds the empty profile; it is
+    safe to clone, tick and drop. `administer`, the only path into a PharmacologyState, refuses.
 - **D2 (M1–M3): the Rust-same hardening.** The recommendation:
   - **M1:** guard the light factor's overflow with its limit, 0.9, as the Hill equation guards its own. One golden row
     changes (`melatonin_light_factor(inf)`), and an ADR 002 row records it.
@@ -188,9 +196,52 @@ M6's eight statements:
 | 2 | memory and contracts: S1 (a push copies its argument before it reserves), S2 (D1), S3, S4 (the circuit's scratch reserved before step 0), S5, S6 | the probes as suite tests; poisoned runs; the corpus unchanged |
 | 3 | the text layer and logging: J1–J8 (J7 as an upstream draft and an ADR 004 row; D6), L1, L2, T8 | tests; the corpus unchanged |
 | 4 | the modules: M1–M3 (D2), M4–M6 | tests; the corpus unchanged except D2's row |
-| 5 | tooling: T1–T6 (D4) | the gates, including a negative control for each new check |
+| 5 | tooling: T1–T6, T9 (D4) | the gates, including a negative control for each new check |
 | 6 | the spec's text onto the tag (T7, D3); the post-review benchmarks; the CHANGELOG, `VERSION` 2.0.1 and the final gates | gates; CI |
 
 ## Outcomes
 
-None yet: part 1 is the audit itself.
+Part 1 is the audit itself.
+
+### Part 2 (2026-12-05): memory and contracts
+
+S1–S6 are repaired. No golden row changed.
+
+- **S1.** `_msk_buf_push` and `msk_spiking_network_add_neuron` follow an argument that lies in their own buffer to
+  its address after the reserve (`_msk_buf_follow`).
+  - The plan said "copies its argument before it reserves". That would need a stack temporary as large as the
+    largest element on every push. Following the address costs one comparison, and copies the same bytes.
+  - The circuit's `add_population` and the pharmacology's `administer` move their argument. They empty a same-buffer
+    source at its new address, so moving an own element in stays memory-safe and empties its old slot.
+- **S2 (D1).** Every owned type's clone takes the freelist when its source's owner is 0. Every growth path records
+  the freelist as the owner first: `add_binding`, `add_transporter_binding`, `add_population`, `add_neuron`,
+  `push_neuron`, `push_synapse`, `set_input`, `set_inputs` and `administer`. `administer` refuses an emptied profile
+  before its DEBUG event, so a refusal emits nothing.
+- **S3.** The two tagged neuron constructors and `msk_active_drug_new` copy their argument to a stack temporary
+  before they clear `*out`.
+- **S4.** The tick reserves the circuit's scratch (`_msk_circuit_reserve_scratch`) after the dt checks and before
+  step 0. `_msk_circuit_propagate` still calls it, so a bare circuit tick is unchanged.
+- **S5.** The six presets build into a local `MskDrugProfile`. `_msk_dp_preset_end` copies it to `*out` on success,
+  and drops it on a refusal.
+- **S6.** The circuit's and the pharmacology state's clone docs; ADR 002 row 4; the migration guide's memory section.
+
+Proof:
+- **Tests.** 40 assertions from the probes, in four suites: pharmacology +19, spiking +8, circuit +7, brain +6.
+  - Each same-buffer push and move runs while its buffer moves past 4 KiB.
+  - Each emptied type is cloned and grown.
+  - The refused tick is compared with the brain before it, byte for byte, plain and sub-stepped.
+- **Negative control.** The new tests against 2.0.0's `src/` (a copy of the tree in `build/audit/neg`): all four
+  suites die with SIGSEGV, and brain's also fails its sub-stepped comparison.
+- **Poison mode.** `cyrius test -D CYRIUS_POISON` passes all 25 files. The corpus passes poisoned too: 111,512 rows
+  ok and 16 accepted, and biochemistry's 1,258 ok.
+- **The probes.** The 64-neuron alias probe exits 0, and its poisoned reads are the right values. All five
+  emptied-clone probes return Ok. A second `administer` of a moved profile is refused, with 1 drug kept. The S3
+  probe keeps its payload. The S4 probe gets code 8 with every field unchanged.
+- **The gates** pass (1,098 s), warning-free, with no golden row changed. The corpus passes on x86_64 ELF (plain and
+  `--bounds`), PE and aarch64: 111,512 rows ok and 16 accepted, plus biochemistry's 1,258 ok. Coverage is 630 of 633
+  functions, as before (T8). The first run failed only in `cyrius audit`: inserting each new group above `fn main()`
+  had left `main`'s doc comment on the new function, in four suites. Finding the cause took a rerun (T9).
+- **Benchmarks.** Three `cyrius bench` runs at a load of 2.2–2.4, against the release record's five runs at
+  2.25–2.91. Every twin's median is within −5.9% to +0.5% of its 2.0.0 figure; the two composites, at 44 and 16 ns,
+  are at the bench's 1 ns resolution. The brain tick's extra reserve call does not show. No speed claim is made: the
+  window is not the release's.

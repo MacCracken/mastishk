@@ -748,10 +748,10 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 | Part | Status |
 |---|---|
 | 1: the audit, the roadmap by release line | done 2026-12-04 |
-| 2: memory and contracts (S1–S6) | next |
-| 3: the text layer and logging (J1–J8, L1, L2, T8) | |
+| 2: memory and contracts (S1–S6) | done 2026-12-05 |
+| 3: the text layer and logging (J1–J8, L1, L2, T8) | next |
 | 4: the modules (M1–M6) | |
-| 5: tooling (T1–T6) | |
+| 5: tooling (T1–T6, T9) | |
 | 6: the spec's text onto the tag (T7); post-review benchmarks; the release | |
 
 **Part 1, 2026-12-04 (the audit):**
@@ -764,6 +764,16 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   claim (T1, lint; T2, build and vet).
 - **Decisions D1–D6** are recorded with their recommendations. Part 2 needs D1.
 - **The roadmap** is reorganized by release line; plan §12 points at it.
+
+**Part 2, 2026-12-05 (memory and contracts):**
+- **Repairs:** S1–S6, on D1 as built (the audit records two details). A same-buffer push reads its argument at the
+  argument's new address. An emptied value clones to an empty value on the freelist, and grows on the freelist.
+  Administering an emptied profile is refused. The in-place constructors copy their argument first. The brain tick
+  reserves the circuit's scratch before step 0. The presets build into a temporary.
+- **Proof:** 40 new assertions in four suites, all of which die with SIGSEGV on 2.0.0's source. Every suite and the
+  corpus pass in poison mode. No golden row changed. The gates pass, and every twin is within −5.9% to +0.5% of
+  its release figure (three runs; no speed claim).
+- **Found on the way:** T9, the gates' `cyrius audit` step can hide its cause (part 5).
 
 ## Toolchain
 
@@ -797,11 +807,11 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   5,210, coupling 15,555, brain 4,150, bridge 792, biochemistry 1,258): 112,770 ok and 16 accepted (ADR 004) on
   three targets, biochemistry's in `tests/parity_biochemistry.tcyr`.
 - **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 108, `tests/json.tcyr` 80, `tests/debug.tcyr`
-  32, `tests/neurotransmitter.tcyr` 30, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 140, `tests/hpa.tcyr`
+  32, `tests/neurotransmitter.tcyr` 30, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 159, `tests/hpa.tcyr`
   96, `tests/chronobiology.tcyr` 62, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 66, `tests/spiking.tcyr` 142, `tests/coupling.tcyr` 56, `tests/brain.tcyr` 181, `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20; the smoke
-  suite 2.
+  `tests/circuit.tcyr` 73, `tests/spiking.tcyr` 150, `tests/coupling.tcyr` 56, `tests/brain.tcyr` 187,
+  `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20; the smoke suite 2.
 - **Rust test ledger:** 325 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
@@ -825,19 +835,22 @@ bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` featur
 
 ## Next
 
-**2.0.1 part 2: memory and contracts** (audit S1–S6), on decision D1:
-- a push copies its argument before it reserves;
-- an emptied value clones as an emptied value and grows on the freelist, and an emptied profile is refused where it
-  would be administered;
-- the in-place constructors are safe when their argument lies inside `*out`;
-- the brain tick reserves the circuit's scratch before step 0;
-- the preset and clone docs are corrected.
-
-The audit's probes become suite tests, which run poisoned too.
+**2.0.1 part 3: the text layer and logging** (audit J1–J8, L1, L2, T8), on decision D6:
+- a tree allocation refused on the caller's arena answers `MSK_ERR_OUT_OF_MEMORY`, not `MSK_ERR_DESERIALIZE` (J1);
+- `MASTISHK_LOG` is read without a heap copy of the environment, if the stdlib allows it; otherwise SECURITY.md
+  documents the cache (J2, D6). SECURITY.md's thread and UTF-8 rows are corrected (J3);
+- `msk_log_init`'s replacing of the host's level becomes an ADR 002 row (J4);
+- the guide's restore call documents the global heap's growth, and points at the `_a` form (J5);
+- the logging entry points refuse a null C string (J6);
+- an upstream draft and an ADR 004 row for bayan's exponent parse (J7); the doc of integers below −2⁶³ (J8);
+- the DEBUG events of `add_population` and `administer` follow the push (L1), and refusal reasons are formatted after
+  the level test (L2);
+- tests enter the three readers no suite reaches (T8).
 
 **For the maintainer:**
 - **Decisions D2–D6** in [`audit-2.0.1.md`](audit-2.0.1.md), each with its recommendation. Each is needed by its
-  part.
+  part: D6 by part 3, D2 by part 4, D4 by part 5 and D3 by part 6. D5 stays on the 2.0.x performance line. D1 is
+  taken (part 2).
 - **File the upstream drafts** in [`issues/`](issues/): four addenda to open cyrius issues (the field store of a
   call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals) and one to sakshi's (the span level
   check). Part 3 adds a draft for bayan's exponent parse (J7).

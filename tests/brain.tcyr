@@ -1449,6 +1449,46 @@ fn _ev_is(want) {
     return memeq(&_ev_buf, want, n);
 }
 
+# Audit 2.0.1 (S2, S4): a tick refused at its circuit's scratch leaves the brain unchanged byte for byte, sub-stepped
+# too; a dropped brain clones; an emptied profile is refused.
+fn refused_tick_and_emptied() {
+    test_group("brain: a refused tick changes nothing; emptied values (audit 2.0.1)");
+    var b: MskBrainState;
+    var t, v = msk_brain_state_default(&b);
+    var c: *MskCircuit = msk_brain_state_circuit(&b);
+    var pop: MskNeuralPopulation;
+    var k = 0;
+    while (k < 40) {
+        var t1, v1 = msk_neural_population_new(&pop, "p", 1, 0.3, 0.1, 1);
+        var t2, v2 = msk_circuit_add_population(c, &pop);
+        k = k + 1;
+    }
+    var keep = c.owner;
+    c.owner = fail_after_n_allocs(0);
+    var before[2760];
+    _msk_copy(&before, &b, 2760);
+    var t3, v3 = msk_brain_state_tick(&b, 0.5);
+    assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "40 populations and no room for the scratch: OutOfMemory");
+    assert_eq(memeq(&before, &b, 2760), 1, "with the brain unchanged, byte for byte");
+    var t4, v4 = msk_brain_state_tick(&b, 10.0);
+    assert_eq(v4 == MSK_ERR_OUT_OF_MEMORY && memeq(&before, &b, 2760) == 1, 1, "sub-stepped too");
+    c.owner = keep;
+    var t5, v5 = msk_brain_state_tick(&b, 0.5);
+    assert_eq(is_err_result(t5) == 0 && c.cap_scratch >= 40, 1, "with room, the tick grows the scratch and runs");
+    msk_brain_state_drop(&b);
+    var b2: MskBrainState;
+    var t6, v6 = msk_brain_state_clone(&b2, &b);
+    assert_eq(is_err_result(t6), 0, "a dropped brain clones");
+    var dp: MskDrugProfile;
+    var t7, v7 = msk_drug_profile_ssri_sertraline(&dp);
+    var t8, v8 = msk_brain_state_administer_drug(&b2, &dp, 0.6);
+    var t9, v9 = msk_brain_state_administer_drug(&b2, &dp, 0.6);
+    var twice = is_err_result(t8) == 0 && v9 == MSK_ERR_INVALID_DRUG_PARAMETER;
+    assert_eq(twice, 1, "a profile administered twice is refused");
+    msk_brain_state_drop(&b2);
+    return 0;
+}
+
 # Runs the brain suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1508,6 +1548,7 @@ fn main() {
     brain_serde();
     refused_writers();
     events();
+    refused_tick_and_emptied();
     return assert_summary();
 }
 

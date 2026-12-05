@@ -611,9 +611,11 @@ fn msk_drug_profile_new(out: *MskDrugProfile, name, name_len, half_life: f64, on
 }
 
 # Appends a copy of receptor binding `b` to the profile at `p` (Rust's `bindings.push`): Ok(0), or
-# Err(MSK_ERR_OUT_OF_MEMORY) with the profile unchanged.
+# Err(MSK_ERR_OUT_OF_MEMORY) with the profile unchanged. `b` may be one of the profile's own bindings, and an emptied
+# profile takes the freelist as its owner.
 #must_use
 fn msk_drug_profile_add_binding(p: *MskDrugProfile, b: *MskReceptorBinding): Result {
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
     if (_msk_buf_push(p.owner, w + _MSK_DP_BINDINGS, b, sizeof(MskReceptorBinding)) != 0) {
         return Err(MSK_ERR_OUT_OF_MEMORY);
@@ -622,9 +624,11 @@ fn msk_drug_profile_add_binding(p: *MskDrugProfile, b: *MskReceptorBinding): Res
 }
 
 # Appends a copy of transporter binding `b` to the profile at `p` (Rust's `transporter_bindings.push`): Ok(0), or
-# Err(MSK_ERR_OUT_OF_MEMORY) with the profile unchanged.
+# Err(MSK_ERR_OUT_OF_MEMORY) with the profile unchanged. `b` may be one of the profile's own transporter bindings, and
+# an emptied profile takes the freelist as its owner.
 #must_use
 fn msk_drug_profile_add_transporter_binding(p: *MskDrugProfile, b: *MskTransporterBinding): Result {
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
     if (_msk_buf_push(p.owner, w + _MSK_DP_TRANSPORTERS, b, sizeof(MskTransporterBinding)) != 0) {
         return Err(MSK_ERR_OUT_OF_MEMORY);
@@ -661,15 +665,18 @@ fn msk_drug_profile_drop(p: *MskDrugProfile) {
     return 0;
 }
 
-# Fills *dst with a deep copy of the profile at `src`, on src's allocator: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with
-# *dst untouched. *dst is overwritten, not dropped. Mirrors the derived `Clone`.
+# Fills *dst with a deep copy of the profile at `src`, on src's allocator (an emptied profile's copy is an empty one
+# on the freelist): Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped.
+# Mirrors the derived `Clone`.
 #must_use
 fn msk_drug_profile_clone(dst: *MskDrugProfile, src: *MskDrugProfile): Result {
     var tmp[88];
     var tw = &tmp;
     var sw = src;
     var owner = src.owner;
+    if (owner == 0) { owner = msk_freelist_alloc(); }
     _msk_copy(tw, sw, _MSK_DP_SIZE);
+    store64(tw + _MSK_DP_SIZE - 8, owner);
     store64(tw, 0);
     store64(tw + _MSK_DP_BINDINGS, 0);
     store64(tw + _MSK_DP_TRANSPORTERS, 0);
@@ -719,12 +726,15 @@ fn _msk_dp_preset_tb(out: *MskDrugProfile, transporter, ec50: f64, hill_coeff: f
     return _msk_buf_push(out.owner, w + _MSK_DP_TRANSPORTERS, &b, sizeof(MskTransporterBinding));
 }
 
-# A preset's result: Ok(0), or, when an add was refused (`e` nonzero), the profile dropped and
-# Err(MSK_ERR_OUT_OF_MEMORY).
+# A preset's result from the profile it built at `tmp`: moved into *out and Ok(0), or, when an add was refused (`e`
+# nonzero), `tmp` dropped, *out untouched and Err(MSK_ERR_OUT_OF_MEMORY).
 #must_use
-fn _msk_dp_preset_end(out: *MskDrugProfile, e): Result {
-    if (e == 0) { return Ok(0); }
-    msk_drug_profile_drop(out);
+fn _msk_dp_preset_end(out: *MskDrugProfile, tmp: *MskDrugProfile, e): Result {
+    if (e == 0) {
+        _msk_copy(out, tmp, _MSK_DP_SIZE);
+        return Ok(0);
+    }
+    msk_drug_profile_drop(tmp);
     return Err(MSK_ERR_OUT_OF_MEMORY);
 }
 
@@ -732,132 +742,138 @@ fn _msk_dp_preset_end(out: *MskDrugProfile, e): Result {
 # Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched. Mirrors `DrugProfile::ssri_fluoxetine`.
 #must_use
 fn msk_drug_profile_ssri_fluoxetine(out: *MskDrugProfile): Result {
+    var tmp: MskDrugProfile;
     var nm = MSK_DRUG_PROFILE_SSRI_FLUOXETINE_NAME;
-    var t, v = msk_drug_profile_new(out, nm, strlen(nm),
+    var t, v = msk_drug_profile_new(&tmp, nm, strlen(nm),
         MSK_DRUG_PROFILE_SSRI_FLUOXETINE_HALF_LIFE,
         MSK_DRUG_PROFILE_SSRI_FLUOXETINE_ONSET_DELAY);
     if (is_err_result(t) == 1) { return Err(v); }
     var e = 0;
-    e = e | _msk_dp_preset_tb(out,
+    e = e | _msk_dp_preset_tb(&tmp,
         MSK_DRUG_PROFILE_SSRI_FLUOXETINE_TB0_TRANSPORTER,
         MSK_DRUG_PROFILE_SSRI_FLUOXETINE_TB0_EC50,
         MSK_DRUG_PROFILE_SSRI_FLUOXETINE_TB0_HILL_COEFF,
         MSK_DRUG_PROFILE_SSRI_FLUOXETINE_TB0_EMAX);
-    return _msk_dp_preset_end(out, e);
+    return _msk_dp_preset_end(out, &tmp, e);
 }
 
 # Fills *out with Rust's DrugProfile::ssri_sertraline() (src/pharmacology_data.cyr) on the freelist: Ok(0), or
 # Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched. Mirrors `DrugProfile::ssri_sertraline`.
 #must_use
 fn msk_drug_profile_ssri_sertraline(out: *MskDrugProfile): Result {
+    var tmp: MskDrugProfile;
     var nm = MSK_DRUG_PROFILE_SSRI_SERTRALINE_NAME;
-    var t, v = msk_drug_profile_new(out, nm, strlen(nm),
+    var t, v = msk_drug_profile_new(&tmp, nm, strlen(nm),
         MSK_DRUG_PROFILE_SSRI_SERTRALINE_HALF_LIFE,
         MSK_DRUG_PROFILE_SSRI_SERTRALINE_ONSET_DELAY);
     if (is_err_result(t) == 1) { return Err(v); }
     var e = 0;
-    e = e | _msk_dp_preset_tb(out,
+    e = e | _msk_dp_preset_tb(&tmp,
         MSK_DRUG_PROFILE_SSRI_SERTRALINE_TB0_TRANSPORTER,
         MSK_DRUG_PROFILE_SSRI_SERTRALINE_TB0_EC50,
         MSK_DRUG_PROFILE_SSRI_SERTRALINE_TB0_HILL_COEFF,
         MSK_DRUG_PROFILE_SSRI_SERTRALINE_TB0_EMAX);
-    return _msk_dp_preset_end(out, e);
+    return _msk_dp_preset_end(out, &tmp, e);
 }
 
 # Fills *out with Rust's DrugProfile::benzodiazepine_diazepam() (src/pharmacology_data.cyr) on the freelist: Ok(0), or
 # Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched. Mirrors `DrugProfile::benzodiazepine_diazepam`.
 #must_use
 fn msk_drug_profile_benzodiazepine_diazepam(out: *MskDrugProfile): Result {
+    var tmp: MskDrugProfile;
     var nm = MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_NAME;
-    var t, v = msk_drug_profile_new(out, nm, strlen(nm),
+    var t, v = msk_drug_profile_new(&tmp, nm, strlen(nm),
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_HALF_LIFE,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_ONSET_DELAY);
     if (is_err_result(t) == 1) { return Err(v); }
     var e = 0;
-    e = e | _msk_dp_preset_rb(out,
+    e = e | _msk_dp_preset_rb(&tmp,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_RB0_RECEPTOR,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_RB0_EC50,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_RB0_HILL_COEFF,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_RB0_EMAX,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_DIAZEPAM_RB0_MECHANISM);
-    return _msk_dp_preset_end(out, e);
+    return _msk_dp_preset_end(out, &tmp, e);
 }
 
 # Fills *out with Rust's DrugProfile::benzodiazepine_alprazolam() (src/pharmacology_data.cyr) on the freelist: Ok(0), or
 # Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched. Mirrors `DrugProfile::benzodiazepine_alprazolam`.
 #must_use
 fn msk_drug_profile_benzodiazepine_alprazolam(out: *MskDrugProfile): Result {
+    var tmp: MskDrugProfile;
     var nm = MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_NAME;
-    var t, v = msk_drug_profile_new(out, nm, strlen(nm),
+    var t, v = msk_drug_profile_new(&tmp, nm, strlen(nm),
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_HALF_LIFE,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_ONSET_DELAY);
     if (is_err_result(t) == 1) { return Err(v); }
     var e = 0;
-    e = e | _msk_dp_preset_rb(out,
+    e = e | _msk_dp_preset_rb(&tmp,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_RB0_RECEPTOR,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_RB0_EC50,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_RB0_HILL_COEFF,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_RB0_EMAX,
         MSK_DRUG_PROFILE_BENZODIAZEPINE_ALPRAZOLAM_RB0_MECHANISM);
-    return _msk_dp_preset_end(out, e);
+    return _msk_dp_preset_end(out, &tmp, e);
 }
 
 # Fills *out with Rust's DrugProfile::stimulant_amphetamine() (src/pharmacology_data.cyr) on the freelist: Ok(0), or
 # Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched. Mirrors `DrugProfile::stimulant_amphetamine`.
 #must_use
 fn msk_drug_profile_stimulant_amphetamine(out: *MskDrugProfile): Result {
+    var tmp: MskDrugProfile;
     var nm = MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_NAME;
-    var t, v = msk_drug_profile_new(out, nm, strlen(nm),
+    var t, v = msk_drug_profile_new(&tmp, nm, strlen(nm),
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_HALF_LIFE,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_ONSET_DELAY);
     if (is_err_result(t) == 1) { return Err(v); }
     var e = 0;
-    e = e | _msk_dp_preset_rb(out,
+    e = e | _msk_dp_preset_rb(&tmp,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB0_RECEPTOR,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB0_EC50,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB0_HILL_COEFF,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB0_EMAX,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB0_MECHANISM);
-    e = e | _msk_dp_preset_rb(out,
+    e = e | _msk_dp_preset_rb(&tmp,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB1_RECEPTOR,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB1_EC50,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB1_HILL_COEFF,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB1_EMAX,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_RB1_MECHANISM);
-    e = e | _msk_dp_preset_tb(out,
+    e = e | _msk_dp_preset_tb(&tmp,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB0_TRANSPORTER,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB0_EC50,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB0_HILL_COEFF,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB0_EMAX);
-    e = e | _msk_dp_preset_tb(out,
+    e = e | _msk_dp_preset_tb(&tmp,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB1_TRANSPORTER,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB1_EC50,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB1_HILL_COEFF,
         MSK_DRUG_PROFILE_STIMULANT_AMPHETAMINE_TB1_EMAX);
-    return _msk_dp_preset_end(out, e);
+    return _msk_dp_preset_end(out, &tmp, e);
 }
 
 # Fills *out with Rust's DrugProfile::stimulant_methylphenidate() (src/pharmacology_data.cyr) on the freelist: Ok(0), or
 # Err(MSK_ERR_OUT_OF_MEMORY) with *out untouched. Mirrors `DrugProfile::stimulant_methylphenidate`.
 #must_use
 fn msk_drug_profile_stimulant_methylphenidate(out: *MskDrugProfile): Result {
+    var tmp: MskDrugProfile;
     var nm = MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_NAME;
-    var t, v = msk_drug_profile_new(out, nm, strlen(nm),
+    var t, v = msk_drug_profile_new(&tmp, nm, strlen(nm),
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_HALF_LIFE,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_ONSET_DELAY);
     if (is_err_result(t) == 1) { return Err(v); }
     var e = 0;
-    e = e | _msk_dp_preset_tb(out,
+    e = e | _msk_dp_preset_tb(&tmp,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB0_TRANSPORTER,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB0_EC50,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB0_HILL_COEFF,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB0_EMAX);
-    e = e | _msk_dp_preset_tb(out,
+    e = e | _msk_dp_preset_tb(&tmp,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB1_TRANSPORTER,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB1_EC50,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB1_HILL_COEFF,
         MSK_DRUG_PROFILE_STIMULANT_METHYLPHENIDATE_TB1_EMAX);
-    return _msk_dp_preset_end(out, e);
+    return _msk_dp_preset_end(out, &tmp, e);
 }
 # Fills *out with the absorption profile of `profile` (its Tmax and half-life). Mirrors the private
 # `Absorption::for_profile`.
@@ -884,11 +900,14 @@ const _MSK_AD_SIZE = 112;
 
 # Fills *out with a drug just administered at `dose`, clamped to 0..=1 (a non-finite dose is 0: a NaN would survive
 # the clamp and poison every occupancy), concentration and time 0. It takes over the profile at `profile`, as Rust's
-# move does: *profile is left empty. Mirrors `ActiveDrug::new`.
+# move does: *profile is left empty. `profile` may be *out's own profile: it is copied before it is emptied. Mirrors
+# `ActiveDrug::new`.
 fn msk_active_drug_new(out: *MskActiveDrug, profile: *MskDrugProfile, dose: f64) {
     var o = out;
-    _msk_copy(o, profile, _MSK_DP_SIZE);
+    var t[88];
+    _msk_copy(&t, profile, _MSK_DP_SIZE);
     _msk_zero(profile, _MSK_DP_SIZE);
+    _msk_copy(o, &t, _MSK_DP_SIZE);
     out.plasma_concentration = 0.0;
     out.time_since_admin = 0.0;
     var d: f64 = 0.0;
@@ -1571,15 +1590,16 @@ fn msk_pharmacology_state_drop(p: *MskPharmacologyState) {
     return 0;
 }
 
-# Fills *dst with a deep copy of the state at `src` (each drug's profile copied, the cache copied), on src's
-# allocator: Ok(0), or Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped. Mirrors the
-# derived `Clone`.
+# Fills *dst with a deep copy of the state at `src`: the drug buffer and the cache on src's allocator, and each drug's
+# profile on that profile's own (an emptied state's copy is on the freelist, with an empty cache). Ok(0), or
+# Err(MSK_ERR_OUT_OF_MEMORY) with *dst untouched. *dst is overwritten, not dropped. Mirrors the derived `Clone`.
 #must_use
 fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacologyState): Result {
     var tmp[1264];
     var tw = &tmp;
     var sw = src;
     var owner = src.owner;
+    if (owner == 0) { owner = msk_freelist_alloc(); }
     var t, v = msk_pharmacology_state_default_a(owner, tw);
     if (is_err_result(t) == 1) { return Err(v); }
     var cache = load64(tw + 1248);
@@ -1588,7 +1608,8 @@ fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacolog
     store64(tw + _MSK_PS_DRUGS + 8, 0);
     store64(tw + _MSK_PS_DRUGS + 16, 0);
     store64(tw + 1248, cache);
-    _msk_copy(cache, src.absorption, _MSK_AC_SIZE);
+    store64(tw + _MSK_PS_SIZE - 8, owner);
+    if (src.absorption != 0) { _msk_copy(cache, src.absorption, _MSK_AC_SIZE); }
     var n = src.n_active_drugs;
     if (_msk_buf_reserve(owner, tw + _MSK_PS_DRUGS, n, _MSK_AD_SIZE) != 0) {
         msk_pharmacology_state_drop(tw);
@@ -1610,11 +1631,16 @@ fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacolog
 }
 
 # Administers the drug with profile `profile` at normalized dose `dose` (clamped to 0..=1, a non-finite dose 0): a
-# new ActiveDrug, which takes over the profile (*profile is left empty), joins the active drugs. Ok(0), or
-# Err(MSK_ERR_OUT_OF_MEMORY) with the state and *profile unchanged (Rust aborts there). Mirrors
-# `PharmacologyState::administer`, and its DEBUG event.
+# new ActiveDrug, which takes over the profile (*profile is left empty), joins the active drugs. Ok(0);
+# Err(MSK_ERR_INVALID_DRUG_PARAMETER) for an emptied profile (one already administered, moved or dropped: Rust refuses
+# the reuse at compile time); or Err(MSK_ERR_OUT_OF_MEMORY) (Rust aborts there). The state and *profile are unchanged
+# on an error. `profile` may be an active drug's own profile (msk_active_drug_profile), which that drug then gives up.
+# An emptied state takes the freelist as its owner. Mirrors `PharmacologyState::administer`, and its DEBUG event.
 #must_use
 fn msk_pharmacology_state_administer(p: *MskPharmacologyState, profile: *MskDrugProfile, dose: f64): Result {
+    if (profile.owner == 0) {
+        return Err(_msk_fail_text(MSK_ERR_INVALID_DRUG_PARAMETER, "the drug profile is empty (moved or dropped)", 44));
+    }
     if (_msk_debug_on() == 1) {
         var h[24];
         var b[_MSK_EV_CAP];
@@ -1623,12 +1649,15 @@ fn msk_pharmacology_state_administer(p: *MskPharmacologyState, profile: *MskDrug
         _msk_ev_f(sb, "dose", dose);
         _msk_debug(sb);
     }
+    if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     var w = p;
     var n = p.n_active_drugs;
+    var old = p.active_drugs;
     if (_msk_buf_reserve(p.owner, w + _MSK_PS_DRUGS, n + 1, _MSK_AD_SIZE) != 0) {
         return Err(MSK_ERR_OUT_OF_MEMORY);
     }
-    msk_active_drug_new(p.active_drugs + _MSK_AD_SIZE * n, profile, dose);
+    var src = _msk_buf_follow(profile, old, n, _MSK_AD_SIZE, p.active_drugs);
+    msk_active_drug_new(p.active_drugs + _MSK_AD_SIZE * n, src, dose);
     p.n_active_drugs = n + 1;
     return Ok(0);
 }
