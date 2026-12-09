@@ -82,7 +82,8 @@ names their source. `rust-old/` is the maintainer's to delete (audit T7; decisio
   - The 2.0 API changes type from f32 to f64, and consumers migrate.
   - Correctly rounded `exp` makes ticks several times slower than Rust's `expf` path. This is measured, not gated.
 - **Neutral**
-  - bhava stays on crates.io mastishk 1.3.x until it ports.
+  - bhava stays on crates.io mastishk 1.3.x until it ports. (Since 2026-12-08 bhava's Cyrius port consumes 2.0.x
+    under its `neuroscience` feature; bhava 2.x on crates.io keeps `mastishk = "1"`, so 1.3.x is never yanked.)
   - The roadmap's "Road to v2.0" feature list moves behind the port release.
   - ADRs 002–005 are written at M0 step 2.
 

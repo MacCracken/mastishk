@@ -88,6 +88,9 @@ bw=$(grep -i warning "$OUT/step.out" | grep -viE "$KNOWN" | wc -l)
 echo "mastishk warning lines (build): $bw"
 [ "$bw" -eq 0 ] || FAILED+=("cyrius build ($bw warning lines)")
 PAT='current|stale|differ|error|checked' TAILN=6 run cyrius distlib --check
+# mastishk's own static data (the .bss a consumer gains by including dist/mastishk.cyr) against its recorded budget
+# (2.0.2): cycc's `large static data` advisory counts every global a program links, so growth here reaches consumers.
+PAT='static data|static_data|FAIL' TAILN=8 run bash scripts/static_data.sh
 
 # ── 3. The parity corpus on every target, one at a time: ELF, ELF --bounds, PE (wine), aarch64 (qemu) ─────────────
 for t in '' --bounds --win --aarch64; do

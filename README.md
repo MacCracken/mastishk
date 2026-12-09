@@ -11,7 +11,7 @@
 
 World-class behavioral-timescale brain simulation: 12 neurotransmitters, 19 receptor subtypes, 10 brain regions, pharmacology with 6 drug presets, spiking neural networks, and a tick-rate-independent integrated brain state tick. Parameters are drawn from the neuroscience literature (see the roadmap for known accuracy gaps).
 
-Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration). bhava uses the Rust crate 1.x today; none of the five consumes the Cyrius port yet.
+Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration). bhava's Cyrius port consumes this one through its `neuroscience` feature: it reads `MskBrainMoodEffect` and calls `msk_brain_state_default` and `msk_brain_mood_modifiers`. bhava 2.x on crates.io stays on the Rust crate 1.x, which stays installable there (a deprecation notice, never a yank). The other four consume neither yet.
 
 ## Modules
 
@@ -59,7 +59,7 @@ needs:
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.1"
+tag = "2.0.2"
 modules = ["dist/mastishk.cyr"]
 ```
 

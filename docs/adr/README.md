@@ -9,6 +9,6 @@ Proposed to Accepted, or to Superseded or Deprecated. Accepted records are amend
 | [002](002-port-api-divergences.md) | API divergences from Rust 1.3.0 | Accepted (rows appended as the port finds them) |
 | [003](003-correct-rounding-is-the-accuracy-target.md) | Correct rounding is the accuracy target | Accepted |
 | [004](004-serde-compatible-json-and-debug.md) | JSON byte-identical to serde_json, and Rust's Debug text | Accepted |
-| [005](005-f64-everywhere.md) | f64 everywhere | Accepted (P6's table appended at M0 part 3) |
+| [005](005-f64-everywhere.md) | f64 everywhere | Accepted (P6's table appended at M0 part 3; class F corrected at 2.0.2: never built) |
 
 The plan of record is the [port plan](../development/mastishk-port-plan.md); ADR 001 records its accepted decisions.

@@ -25,9 +25,15 @@ ADR 001 the golden values are correctly rounded, so the port's primitives must b
 1. **Every transcendental mastishk calls is correctly rounded and target-independent:** `_msk_km_cr_exp`,
    `_msk_km_cr_ln`, `_msk_km_cr_pow` and `_msk_km_cr_cos`, in `src/crmath.cyr` with its tables in
    `src/crmath_data.cyr`.
-   - They are vendored from kimiya 2.0.1 (tag `2.0.1`, `9cb3936`) by `scripts/vendor_crmath.py`, pramana's and
-     soorat's tool. It copies the dependency closure of the four (45 functions and 39 tables, with their `_fast`
-     and `_acc` paths), renamed `_km_` → `_msk_km_`. `--check` re-derives both files from the tag.
+   - They are vendored from kimiya 2.0.2 (tag `2.0.2`, `a4e70e2`; 2.0.1 until mastishk 2.0.2) by
+     `scripts/vendor_crmath.py`, pramana's and soorat's tool. It copies the dependency closure of the four (45
+     functions, 6 tables and 33 scalars, with their `_fast` and `_acc` paths), renamed `_km_` → `_msk_km_`.
+     `--check` re-derives both files from the tag.
+   - Since kimiya 2.0.2 the 6 tables are `const` string literals, each line copied byte for byte with only its name
+     renamed (kimiya's `docs/architecture/001-vendored-mathx.md`). A const has no storage, so they are no static
+     data in a consumer's program, and the compiler stores identical literals once: kimiya's copy and every other
+     vendor's share one copy of the bytes. A NaN argument gives a quiet NaN (a signaling one is quieted, as glibc
+     does); every non-NaN result is 2.0.1's.
    - One source, kimiya, rather than rasayan's `mathx`, which is itself a kimiya subset without `cos`.
    - `UPSTREAM(L2)` until ganita's correctly rounded tier lands.
    - The parity harness compares them at 0 ulp against MPFR on x86_64 ELF, PE and aarch64 (M0 part 2c,

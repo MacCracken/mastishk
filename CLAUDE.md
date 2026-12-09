@@ -28,8 +28,9 @@ circuits, sleep architecture, HPA axis, default mode network, chronobiology
 ## Consumers
 
 bhava (emotion/personality), bodh (psychology/cognition), kiran (game engine), joshua (agent characters), agnosai
-(agent orchestration). bhava uses the Rust crate 1.x; none consumes the Cyrius port yet. The current list is in
-`state.md`.
+(agent orchestration). bhava's Cyrius port is the first consumer of mastishk's Cyrius port (its `neuroscience` feature).
+bhava 2.x on crates.io stays on the Rust crate 1.x, and secureyeoman resolves it through bhava, so crates.io's 1.3.x
+may carry a deprecation notice but is never yanked. The current list and pins are in `state.md`.
 
 ## Quick Start
 
@@ -48,7 +49,7 @@ The reference tooling (Python only; MPFR through ctypes; `scripts/oracle/README.
 python3 -I -B scripts/oracle/gen.py --write .     # write tests/golden/ (never committed) and the generated files
 python3 -I -B scripts/oracle/gen.py --check .     # regenerate in memory: digests and generated files agree
 python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against MPFR
-python3 -I -B scripts/vendor_crmath.py . --check  # src/crmath*.cyr against kimiya's tag 2.0.1
+python3 -I -B scripts/vendor_crmath.py . --check  # src/crmath*.cyr against kimiya's tag 2.0.2
 python3 -I -B scripts/oracle/logging_xcheck.py .  # MASTISHK_LOG's forms against Rust's filter (rasayan's rows)
 python3 -I -B scripts/oracle/json_xcheck.py .     # the JSON model against serde_json (rasayan's and pravash's rows)
 python3 -I -B scripts/oracle/debug_xcheck.py .    # the Debug models against rustc (pravash's recordings)
@@ -56,6 +57,7 @@ python3 -I -B scripts/vendor_str_debug.py . --check  # src/str_debug_data.cyr ag
 python3 -I -B scripts/vendor_fmtf.py --check      # src/fmtf.cyr against impetus (needs ../impetus)
 python3 -I -B scripts/upstream_ledger.py --check  # every UPSTREAM(Ln) stand-in against the port plan's §10 ledger
 bash scripts/hygiene.sh                           # fmt, lint and doc per file; both bundles' lint and vet
+bash scripts/static_data.sh                       # mastishk's own static data (ELF, aarch64, PE) against its budget
 python3 -I -B scripts/doc_examples.py .           # every ```cyrius block in the README and docs builds and runs
 ```
 
@@ -92,6 +94,7 @@ cyrius test --bounds
 cyrius bench
 cyrius coverage --exec          # target ≥ 80 % (it counts functions)
 cyrius distlib --all && cyrius distlib --check
+bash scripts/static_data.sh     # the static data a consumer pays for, against the budget (state.md)
 cyrius deps --locked
 cyrius audit                    # never pipe it through tail: you would read tail's exit status
 ```

@@ -192,9 +192,9 @@ fn _msk_debug_escapes(cp): i64 {
     var hi = _MSK_STR_DEBUG_RANGES - 1;
     while (lo <= hi) {
         var mid = (lo + hi) / 2;
-        if (cp < load64(&_MSK_STR_DEBUG_ESC + 16 * mid)) {
+        if (cp < load64(_MSK_STR_DEBUG_ESC + 16 * mid)) {
             hi = mid - 1;
-        } elif (cp > load64(&_MSK_STR_DEBUG_ESC + 16 * mid + 8)) {
+        } elif (cp > load64(_MSK_STR_DEBUG_ESC + 16 * mid + 8)) {
             lo = mid + 1;
         } else {
             return 1;

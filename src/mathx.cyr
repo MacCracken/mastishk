@@ -1,6 +1,6 @@
 # mathx.cyr — mastishk's Rust-semantics float helpers (port plan §8.1; port-parity.md §0.3).
 #
-# The correctly rounded transcendentals are src/crmath.cyr (vendored from kimiya 2.0.1: `_msk_km_cr_exp`, `_ln`,
+# The correctly rounded transcendentals are src/crmath.cyr (vendored from kimiya 2.0.2: `_msk_km_cr_exp`, `_ln`,
 # `_pow`, `_cos`; ADR 003). This file holds what Rust's f64 methods do that no Cyrius builtin does the same way:
 # - `_msk_is_nan`, `_msk_is_finite`, `_msk_max`, `_msk_min`, `_msk_clamp`: rasayan 2.0.1's `src/mathx.cyr` forms
 #   (`_ry_*`), which rasayan's math rows proved on this toolchain; mastishk's probe 0 gives the same stdlib answers;

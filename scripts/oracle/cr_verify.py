@@ -12,7 +12,7 @@ Exit status 1 on any mismatch, fast/full disagreement or cross-target difference
 
 rasayan 2.0.1's scripts/oracle/cr_verify.py (itself ushma's and kimiya's), adapted to mastishk's four primitives
 (port plan §8.1): `_msk_km_cr_exp`, `_msk_km_cr_ln`, `_msk_km_cr_pow` and `_msk_km_cr_cos`, which
-scripts/vendor_crmath.py vendors from kimiya 2.0.1 into src/crmath.cyr. Changes from rasayan's:
+scripts/vendor_crmath.py vendors from kimiya 2.0.2 into src/crmath.cyr. Changes from rasayan's:
 - expm1 is dropped (mastishk's library calls none) and cos is added, with kimiya 2.0.1's argument families for cos
   (scripts/oracle/cr_verify.py `args_sc`, seed 1008, unchanged): its specials, Lefèvre–Muller's hard cases, the
   doubles nearest k·π/2 and closest to multiples of π/2 per binade, the table edges, huge and tiny arguments. kimiya

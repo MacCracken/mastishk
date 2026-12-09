@@ -1,7 +1,8 @@
 # 005 — f64 everywhere
 
 **Status**: Accepted
-**Date**: 2026-12-02
+**Date**: 2026-12-02; corrected 2026-12-08 (2.0.2): class F's model was never built, and P6 is retired. The text
+below says what exists.
 
 ## Context
 
@@ -38,9 +39,17 @@ inputs f64.
 
 - **The reference** is the 1.3.0 formula evaluated in binary64 with correctly rounded primitives (ADR 001, ADR 003).
   The port compares against it at 0 ulp in classes B, C and T.
-- **Rust's f32 behaviour is measured, not reproduced: class F.** `gen.py --f32` models 1.3.0's f32 path. For each row
-  family it reports the largest relative difference from the f64 reference, and every discrete flip: a spike count, a
-  sleep transition or a threshold crossing. Every flip is explained in this ADR's table below. None of it is gated.
+- **Rust's f32 behaviour is not reproduced: class F.** The plan (port plan §3.1, §6) was a `gen.py --f32` mode that
+  models 1.3.0's f32 path. For each row family it would report the largest relative difference from the f64
+  reference, and every discrete flip: a spike count, a sleep transition or a threshold crossing.
+  - **It was not built** (corrected at 2.0.2). `gen.py` takes `--write`, `--check` and `--digests` only. The corpus
+    has no class F row, and none is gated.
+  - **What exists:** probe P6's per-statement measurement below (M0 part 3b), whose tables are kept but which no
+    longer runs (it read the Rust text; 2.0.1 retired it). `scripts/oracle/mpfr_ref.py` also keeps the binary32
+    primitives a model would need: `expf`, `logf`, `cosf` and `powf`, MPFR at 24 bits.
+  - **Building the model** is the maintainer's call (roadmap, 2.0.x). It would stand on `spec_values.py`, which
+    freezes 1.3.0's constants, defaults and f32 types, so it would need no Rust text (ADR 001).
+  - Meanwhile bhava's ADR 009 row 24 plans its own f32 model of mastishk 1.3.0 for its class F boundary.
 - **The f32 constants** keep 1.3.0's behaviour. The four `f32::EPSILON` guards keep the value 2⁻²³, and π becomes
   f64 π (D12, ADR 002 row 6).
 - **The spiking clock** becomes a single public f64 `time_ms` (D13, ADR 002 row 5).
@@ -59,21 +68,29 @@ inputs f64.
   - The 2.0 API changes type, and consumers migrate (bhava's `neuroscience` module).
   - State takes twice the memory. It is measured at M5 and M6; the largest state is a spiking network,
     which grows with its neurons and synapses.
-  - Rust's results are not reproduced bit for bit; class F makes the size of each difference visible instead.
+  - Rust's results are not reproduced bit for bit. Class F was to make the size of each difference visible; P6's
+    tables below are the only measurement (see the Decision).
 - **Neutral**
-  - bhava stays on Rust 1.3.x until it ports, and keeps the stall. Whether to ship a Rust 1.3.1 that widens only the
-    slow accumulators is the maintainer's call (D14). Probe P6 below gives its scope: the 17 statements that stall or
-    bias at 60 fps, the PK clock and the circadian clock among them.
+  - bhava 2.x on crates.io (Rust) depends on `mastishk = "1"` and keeps the stall. secureyeoman resolves mastishk
+    through bhava 2.0.0's `neuroscience` feature, so 1.3.x stays installable: a deprecation notice, never a yank.
+  - bhava's Cyrius port (3.0, in progress) consumes this port: it pins 2.0.x under its `neuroscience` feature and reads
+    MskBrainMoodEffect's f64 fields, narrowing where bhava 2.1.0 does (bhava ADR 009 row 24).
+  - No Rust 1.3.1 ships: the Rust code is frozen and never re-released (CLAUDE.md), which closes D14's question.
+    Probe P6 below gives the stall's scope: the 17 statements that stall or bias at 60 fps, the PK clock and the
+    circadian clock among them.
 
 ## Probe P6 (M0 part 3b, 2026-12-02): every dt-driven process
 
-`scripts/probes/p6_f32_stall.py` models every dt-driven update statement of the spec twice, in the source's operation
+`scripts/probes/p6_f32_stall.py` modelled every dt-driven update statement of the spec twice, in the source's operation
 order: as 1.3.0's f32 (every operation rounded to binary32, `expf` / `logf` correctly rounded binary32) and exactly
-(binary64, MPFR). It does this at `dt` 1/60, 1/30, 0.1 and 1 s.
+(binary64, MPFR). It did this at `dt` 1/60, 1/30, 0.1 and 1 s. It parsed the spec's Rust text, so 2.0.1 retired it
+with the other readers of that text (CHANGELOG 2.0.1, Removed; ADR 001). This section is its last output: it is not
+re-run, and nothing in the gates measures f32 since.
 - **Coverage:** 123 statements, measured as 166 processes (receptor availability over 11 parameter sets and three
   occupancy regimes, the 12 transmitter levels). It proves its own list complete: every `exp` site, every line of dt
   arithmetic and every smoothing-factor use (179 lines) is claimed by a process or one of 15 stated exclusions.
-- **Self-check:** it reproduces the table above exactly before measuring anything else. It runs in the probe gate.
+- **Self-check:** it reproduced the table above exactly before measuring anything else. It ran in the probe gate
+  until 2.0.1.
 - **What counts:** a stall is a state that freezes, or a dead band over at least 1% of its range.
 
 | Per update statement | 60 fps | 30 fps | 10 Hz | 1 Hz |
@@ -105,11 +122,12 @@ Two round trips drift in f32 rather than stalling: pharmacology's `clearance_rat
 the next tick, and the 5-HT synthesis modulation. Each drifts by up to about 2e-4 relative over 20,000 ticks. They are
 a class-F watch item.
 
-The full matrix is the probe's output (`python3 -I -B scripts/probes/p6_f32_stall.py`; `--all` adds every row). The
-port (f64) has none of these: at 2⁻⁵³ resolution, the per-tick increments of the slowest processes are ~10⁸ times
-larger than half an ulp of their state.
+The full matrix was the probe's output (with `--all`, every row); it was not kept beyond the summary here and in
+port-parity.md's Probe 6. The port (f64) has none of these: at 2⁻⁵³ resolution, the per-tick increments of the slowest
+processes are ~10⁸ times larger than half an ulp of their state.
 
-No discrete flip is listed yet. Class F rows arrive with each module, and every flip they find is explained here.
+No discrete flip is listed. P6 measured rates and stalls, not flips, and no class F row was built (see the
+Decision), so none has been measured.
 
 ## Alternatives considered
 

@@ -103,6 +103,49 @@ median of the five.
 - **The range:** 9.8× (`pharmacology_tick_idle`) to 18.1× (`brain_state_tick`, the 32-population circuit). The
   remedies below are unchanged; the `exp` cache stays on the 2.0.x performance line (audit D5).
 
+## At 2.0.2 (2026-12-09)
+
+2.0.2 moves kimiya's six tables and the Debug escape table from writable globals to `const` string literals
+(CHANGELOG 2.0.2). A table read compiles to the same instructions either way, an absolute address and a load, and
+no hot path gained an instruction. pow's new signaling-NaN test is on its special-case path only. So this is an A/B
+of the 2.0.1 and 2.0.2 code, not a new absolute record.
+- **Method:** both bench binaries were built the same way from `tests/mastishk.bcyr`, one on 2.0.1's `src/` and one
+  on 2.0.2's. They ran in rotation four times, on x86_64 with 6.7.18. The host was shared with sibling libraries'
+  gate runs, at a load of 6.2 falling to 2.7.
+- **Reading the table:** each figure is the median of the four runs. The range is 2.0.2's four runs, and the ratio
+  is 2.0.2's figure against Rust's. The absolute figures run 2–5% above 2.0.1's quiet-window record above, which is
+  the host's load.
+
+| Benchmark | Rust 1.3.0 | 2.0.1 code | 2.0.2 code | 2.0.2 runs | Change | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| `neurotransmitter_tick_all` | 67.07 ns | 806 ns | 800 ns | 781–820 | -0.7% | 11.9× |
+| `receptor_map_tick_occupied` | 64.00 ns | 694 ns | 700 ns | 671–787 | +0.7% | 10.9× |
+| `pharmacology_tick_3drugs` | 271.47 ns | 4,074 ns | 4,118 ns | 3,955–4,149 | +1.1% | 15.2× |
+| `pharmacology_tick_idle` | 20.82 ns | 215 ns | 212 ns | 207–219 | -1.2% | 10.2× |
+| `hpa_tick` | 29.17 ns | 343 ns | 340 ns | 332–354 | -0.7% | 11.7× |
+| `circuit_tick_4pop_5syn` | 95.22 ns | 1,196 ns | 1,191 ns | 1,160–1,227 | -0.4% | 12.5× |
+| `circuit_tick_32pop_64syn_inplace` | 166.16 ns | 3,154 ns | 3,110 ns | 3,038–3,170 | -1.4% | 18.7× |
+| `spiking_network_100n_300syn_tick_0_5ms` | 350.39 ns | 5,506 ns | 5,480 ns | 5,344–5,619 | -0.5% | 15.6× |
+| `spiking_network_100n_active_tick_0_5ms` | 850.04 ns | 9,218 ns | 9,140 ns | 8,897–9,313 | -0.8% | 10.8× |
+| `composite_arousal` | 2.98 ns | 47 ns | 46 ns | 44–47 | -2.1% | 15.4× |
+| `composite_stress` | 1.13 ns | 17 ns | 16 ns | 16–17 | -2.9% | 14.6× |
+| `brain_state_tick` | 534.23 ns | 10,152 ns | 10,076 ns | 9,839–10,297 | -0.7% | 18.9× |
+| `brain_state_tick_with_drugs` | 785.70 ns | 12,958 ns | 12,918 ns | 12,661–13,248 | -0.3% | 16.4× |
+| `brain_state_tick_inplace` | 458.33 ns | 6,529 ns | 6,482 ns | 6,325–6,627 | -0.7% | 14.1× |
+| `brain_mood_modifiers` | 18.13 ns | 224 ns | 226 ns | 219–231 | +0.4% | 12.4× |
+| `brain_state_tick_with_drugs_inplace` | 651.72 ns | 8,801 ns | 8,872 ns | 8,654–9,057 | +0.8% | 13.6× |
+| `brain_state_tick_60s_substepped` | 27,045 ns | 388,146 ns | 388,995 ns | 380,556–397,903 | +0.2% | 14.4× |
+
+- **No change.** Across all 67 benches the median change is −0.8%, and the 17 twins range from −2.9% to +1.1%.
+- **Two earlier sets agree.** They used `cyrius bench`, three alternations each, at loads from 5.3 to 7.8. One ran
+  the 2.0.1 code first and gave +1.1%; the other ran 2.0.2 first and gave +2.5%. In every set, whichever build ran
+  at the higher load looked slower, so the sign follows the load, not the code.
+- **Alignment.** The compiler packs string literals one after another, each with its NUL, so the tables start at no
+  particular alignment. In the bench binary they start at 5, 6, 7, 0, 1, 2 and 3 bytes past a multiple of 8, and
+  most 8-byte table loads are unaligned. A scratch build that padded every table to an 8-byte boundary ran in the
+  same rotation. It measured −1.2% against 2.0.1, which is 0.4% from 2.0.2 and within the noise. Nothing
+  measurable here depends on alignment.
+
 ## The remedies the plan names (§3.4, P11)
 
 - **A bit-identical `exp` cache.** A tick's `exp` arguments repeat from tick to tick at a fixed `dt`, because each

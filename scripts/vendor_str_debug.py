@@ -7,6 +7,13 @@ pravash 2.0.0's Rust generator read `<str as Debug>` char by char from rustc 1.9
 result as src/str_debug_data.cyr (910 ranges) before the generator left its tree. pravash is GPL-3.0-only, as mastishk
 is. This copies that file from pravash's git tag VERSION (not its working tree), renaming `_PV_` → `_MSK_`.
 
+Since 2.0.2 the ranges are written as a `const` string literal in kimiya 2.0.2's table form (kimiya's
+docs/architecture/001-vendored-mathx.md, "The tables"): pravash's 1,820 words, little-endian, every byte a `\\xHH`
+escape with upper-case hex, on one line ending in `#skip-lint`. A const has no storage, so the 14,560 bytes leave the
+program's static data (cycc's `large static data` advisory counts every global, and dead-code elimination keeps them
+all), and the compiler stores identical literals once: sharira 2.1.2 vendors the same words in the same form, so a
+program that links both holds one copy. The words are pravash's; only their spelling changes.
+
     python3 -I -B scripts/vendor_str_debug.py .            # write src/str_debug_data.cyr from ../pravash
     python3 -I -B scripts/vendor_str_debug.py . --check    # exit 1 when it differs from what ../pravash gives
 
@@ -37,10 +44,27 @@ def build():
     body = body.replace("_PV_STR_DEBUG_RANGES", "_MSK_STR_DEBUG_RANGES").replace("_PV_STR_DEBUG_ESC", "_MSK_STR_DEBUG_ESC")
     if "_PV_" in body or "_pv_" in body:
         raise SystemExit("vendor_str_debug: a pravash name is left after the renames")
-    words = re.findall(r"0x[0-9A-F]+", body.split("= {", 1)[1])
+    words = [int(w, 16) for w in re.findall(r"0x[0-9A-F]+", body.split("= {", 1)[1])]
     n = int(re.search(r"const _MSK_STR_DEBUG_RANGES = (\d+);", body).group(1))
     if len(words) != 2 * n:
         raise SystemExit(f"vendor_str_debug: {len(words)} words for {n} ranges")
+    # pravash's array becomes the literal: its words in order, each 8 bytes little-endian.
+    head_end = body.index("# The ranges, two words each: lo, hi.")
+    if not body.rstrip("\n").endswith("};"):
+        raise SystemExit("vendor_str_debug: pravash's table no longer ends the file")
+    data = b"".join(w.to_bytes(8, "little") for w in words)
+    lit = "".join(f"\\x{b:02X}" for b in data)
+    back = bytes(int(lit[k + 2:k + 4], 16) for k in range(0, len(lit), 4))
+    if [int.from_bytes(back[k:k + 8], "little") for k in range(0, len(back), 8)] != words:
+        raise SystemExit("vendor_str_debug: the literal does not decode to pravash's words")
+    body = body[:head_end] + "\n".join([
+        "# The ranges, two words each: lo, hi (range k is words 2k and 2k + 1).",
+        f"# {len(data):,} bytes: {len(words):,} little-endian 64-bit words, word i = load64(_MSK_STR_DEBUG_ESC + 8·i). "
+        "A `const`",
+        "# string literal in kimiya 2.0.2's table form (one line, every byte `\\xHH`, upper-case hex): no storage, no `&`,",
+        "# no static data, and stored once with every identical literal in a program (sharira 2.1.2's copy is the same).",
+        f"const _MSK_STR_DEBUG_ESC = \"{lit}\";   #skip-lint",
+    ]) + "\n"
     head = [
         "# str_debug_data.cyr — the code points rustc's `<str as Debug>` writes as `\\u{…}`",
         "#",

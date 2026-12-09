@@ -5,9 +5,11 @@
 
 ## Version
 
-**2.0.1** in `VERSION`, ready to tag: the P(-1) audit's release ([`audit-2.0.1.md`](audit-2.0.1.md), all seven parts
-done). Its release attaches the two bundles (`mastishk-2.0.1.cyr`, `mastishk-biochemistry-2.0.1.cyr`) beside the
-tarball, in `SHA256SUMS`. `cyrius.cyml` reads the version through `${file:VERSION}`, and both bundles carry it.
+**2.0.2** in `VERSION`, ready to tag: the static-data patch for bhava's re-pin (kimiya 2.0.2's tables and the Debug
+escape table as `const` string literals, the static-data budget, the docs; "2.0.2 progress" below). Its release
+attaches the two bundles (`mastishk-2.0.2.cyr`, `mastishk-biochemistry-2.0.2.cyr`) beside the tarball, in
+`SHA256SUMS`. `cyrius.cyml` reads the version through `${file:VERSION}`, and both bundles carry it.
+**2.0.1**, the P(-1) audit's release ([`audit-2.0.1.md`](audit-2.0.1.md)), is tag `2.0.1` at `2f7aea2`.
 **2.0.0** was released 2026-12-05 UTC: tag `2.0.0` at `5ec6041`. The Rust crate 1.3.0 (tag `1.3.0`, `989d71b`) is
 the last Rust release, and was the functional spec for the port.
 
@@ -69,7 +71,8 @@ The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with dec
 **M0 part 1, 2026-12-02:**
 - **Step 0:** 1.3.0 is tagged, and the benchmark record at that code is in `rust-old/bench-history.csv` (17 rows,
   2026-12-01T19:53:58Z). Two items are open for the maintainer: publishing 1.3.0 to crates.io if not yet done (bhava
-  depends on `mastishk = "1"`), and checking crates.io reverse dependencies. The check was not run from here because it
+  depends on `mastishk = "1"`), and checking crates.io reverse dependencies. (Closed 2026-12-08: 1.3.0 is published.
+  bhava's Rust lock pins crates.io mastishk 1.3.0, checksum `7863ff78…`.) The check was not run from here because it
   would send the crate name to an outside service; it is
   `curl -s https://crates.io/api/v1/crates/mastishk/reverse_dependencies`.
 - **Step 1:**
@@ -815,6 +818,48 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 - **Release:** `VERSION` 2.0.1, the CHANGELOG's `[2.0.1]` section, the consumers' `tag = "2.0.1"`, the bundles
   restamped, and the final gates.
 
+## 2.0.2 progress
+
+A patch for bhava's re-pin (2026-12-08). Siblings repair at the source, and bhava re-pins them all (bhava's
+`docs/development/dependency-watch.md`, "Sibling repairs"). One part, with no API change and no golden row changed.
+
+- **Re-vendored kimiya 2.0.2** (tag `2.0.2`, `a4e70e2`): its six tables as `const` string literals, each line byte for
+  byte as kimiya writes it (46,792 B); a signaling NaN argument quieted. `scripts/vendor_crmath.py` gathers the data
+  file's `const` items and checks each table's line against kimiya's.
+- **The Debug escape table as a `const` literal** (14,560 B), in kimiya's form, byte-identical to sharira 2.1.2's
+  `_SHAR_STR_DEBUG_ESC` (compared against sharira's working tree). Its words are pravash 2.0.1's, as before.
+- **The static-data budget:** `scripts/static_data.sh`, in the gates and CI.
+- **Docs:** bhava as the first Cyrius consumer; ADR 005's class F text; the `exp` cache's constraint (roadmap,
+  audit D5); the roadmap's status line.
+- **Ledger L2:** ganita archived the request as resolved in ganita 1.3.0 (an opt-in correctly rounded tier) on
+  2026-12-07, so the ledger check failed; L2 points at the archived request and stays open until the toolchain pin's
+  stdlib carries the tier (6.7.18's is ganita 1.2.15).
+- **Proof:** a probe built against 2.0.1's bundle and 2.0.2's hashes the same on x86_64 ELF, aarch64 and PE, apart
+  from the 216 NaN results of calls whose argument was a signaling NaN (now quiet). The gates pass on x86_64 ELF, PE and aarch64:
+  - every step at exit 0;
+  - the corpus is 111,512 ok plus 16 accepted, and biochemistry 1,258 ok;
+  - each target's test log is line for line 2.0.1's.
+- **Benchmarks:** no change. An A/B of the 2.0.1 and 2.0.2 code gave a median of −0.8% over 67 benches, with the
+  twins from −2.9% to +1.1% (`docs/benchmarks-rust-v-cyrius.md`, "At 2.0.2"). Table reads compile to the same
+  instructions. The literal tables are not 8-byte aligned, and padding them measured within noise.
+
+## Static data
+
+mastishk's own static data (`scripts/static_data.sh`): the static data a program gains by including
+`dist/mastishk.cyr`, over the empty program with the same stdlib leaves (ELF's `.bss`; PE's `.rdata` less the string
+pool `CYRIUS_STATS=1` reports). cycc prints `warning: large static data` past 131,072 B in a whole
+program, and dead-code elimination keeps every global, so this is what each consumer pays whatever it calls.
+
+| Target | 2.0.1 | 2.0.2 | Budget |
+|---|---|---|---|
+| x86_64 ELF | 67,528 B | 6,152 B | 6,400 B |
+| aarch64 | 67,264 B | 5,912 B | 6,144 B |
+| x86_64 PE | 67,528 B | 6,152 B | 6,400 B |
+
+The stdlib leaves alone hold 18,080 B on ELF. The `const` string literals (kimiya's six tables and the Debug escape
+set, 61,352 B) are stored once per program, however many identical copies link, and are not counted. A raise of the
+budget needs a CHANGELOG line saying why, and what it costs a consumer.
+
 ## Toolchain
 
 - **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
@@ -826,7 +871,8 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
   Nothing reads it: its values are in `scripts/oracle/spec_values.py` (2.0.1).
 - **Cyrius port:** every module of 1.3.0, on the foundation files.
   - `src/constants.cyr` is generated;
-  - `src/crmath*.cyr` is vendored from kimiya, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from pravash;
+  - `src/crmath*.cyr` is vendored from kimiya 2.0.2, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from
+    pravash 2.0.1 (its tables as `const` string literals since 2.0.2);
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
@@ -872,24 +918,32 @@ The P(-1) audit's ledger is [`audit-2.0.1.md`](audit-2.0.1.md), and its repair p
 
 ## Consumers
 
-bhava 2.0.0 (Rust) uses crates.io mastishk 1.x through its `neuroscience` feature. No Cyrius consumer yet.
+- **bhava's Cyrius port** (3.0, in progress; `~/Repos/bhava`): pins mastishk 2.0.1 (`cyrius.lock`, commit `2f7aea2`)
+  under its optional `neuroscience` feature, `modules = ["dist/mastishk.cyr"]`, and re-pins 2.0.2. Its bridge reads
+  MskBrainMoodEffect's 28 fields; its tests, benches and doc examples call `msk_brain_state_default` and
+  `msk_brain_mood_modifiers`.
+- **bhava 2.x on crates.io** (Rust) uses crates.io mastishk 1.3.0 (`mastishk = "1"`) through `neuroscience`, and
+  secureyeoman resolves it through bhava 2.0.0. So 1.3.x may carry a deprecation notice but is never yanked.
+- bodh, kiran, joshua and agnosai consume neither port yet.
 
 ## Next
 
-**Tag 2.0.1.** The release workflow checks `VERSION` and `cyrius.cyml` against the tag, runs CI, and attaches the
-tarball and both bundles. After it, the roadmap's next lines:
-- **2.0.2:** you delete `rust-old/` (nothing reads it), and the crates.io deprecation notice for 1.3.x;
+**Tag 2.0.2.** The release workflow checks `VERSION` and `cyrius.cyml` against the tag, runs CI, and attaches the
+tarball and both bundles. bhava re-pins it with the other sibling repairs. After it, the roadmap's next lines:
+- **2.0.3:** you delete `rust-old/` (nothing reads it), and the crates.io deprecation notice for 1.3.x (never a yank);
 - **2.0.x performance:** the `exp` cache (audit D5) and call overhead, then the upstream stand-ins as they land.
 
 **For the maintainer:**
 - **Decisions:** all of 2.0.1's are taken (D1–D4, D6; D3 as revised: nothing reads Rust). D5, the `exp` cache, stays on
-  the 2.0.x performance line.
+  the 2.0.x performance line, as a per-step memo, never a static global table (2.0.2).
+- **The class F model** (`gen.py --f32`, roadmap 2.0.x): ADR 005 planned it and it was never built. Build it, or
+  leave class F to bhava's own model (its ADR 009 row 24): yours to decide.
 - **File the upstream drafts** in [`issues/`](issues/): five addenda to open cyrius issues (the field store of a
   call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals, and part 3's on the float parse's
   exponent digits, J7) and one to sakshi's (the span level check).
-- **`rust-old/` can go.** Nothing reads it since part 6: the gates pass without it. Deleting it is yours (2.0.2 on the
-  roadmap, or any time).
-- **2.0.x:** the crates.io deprecation notice for 1.3.x, and bhava's move to 2.0, in its own repository.
+- **`rust-old/` can go.** Nothing reads it since 2.0.1 part 6: the gates pass without it. Deleting it is yours (2.0.3
+  on the roadmap, or any time).
+- **2.0.x:** the crates.io deprecation notice for 1.3.x. A notice only: bhava 2.x on crates.io needs 1.x installable.
 
 Also open:
 - The `exp` cache (audit D5). A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments
@@ -898,6 +952,9 @@ Also open:
   the release: `circuit_tick_4pop_5syn` 12.2×, `pharmacology_tick_3drugs` 14.7×,
   `spiking_network_100n_300syn_tick_0_5ms` 15.4× and `circuit_tick_32pop_64syn_inplace` 18.3×. The circuit's tick makes
   32 `exp` calls, of which 31 share one argument; the spiking network's 40 LIF neurons share one argument a tick
-  (~1.7 µs of their 40 calls).
+  (~1.7 µs of their 40 calls). Its constraint (2.0.2): not a static global table, which every consumer would pay for
+  in static data (a 64 KB memo would put bhava's core plus `neuroscience` back over cycc's advisory) and which would be
+  mutable state shared across callers. A per-step memo, on the stack or in caller-owned scratch, or in MskBrainState's
+  owned memory.
 
 **P5**: both halves run in the gates (the network since M5b part 2, BrainState since M6 part 3d).

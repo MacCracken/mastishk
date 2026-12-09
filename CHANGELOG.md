@@ -7,6 +7,143 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-08
+
+mastishk 2.0.2 is a patch for bhava's re-pin. Its constant tables leave the static data a consumer's program counts,
+so bhava's core plus `neuroscience` no longer crosses cycc's `large static data` advisory (131,072 B).
+- **Static data:** mastishk's own share falls from 67,528 B to 6,152 B on x86_64 ELF and PE, and from 67,264 B to
+  5,912 B on aarch64. A new gate step holds it to a budget.
+- **Results:** no public name, signature or golden row changes. Every non-NaN result is bit-identical to 2.0.1's on
+  x86_64 ELF, PE and aarch64. A signaling NaN argument to a primitive now gives a quiet NaN.
+- **Docs:** bhava's Cyrius port is recorded as the first Cyrius consumer, and ADR 005 now says what exists of class F.
+
+### Changed
+- **crmath: re-vendored from kimiya 2.0.2** (tag `2.0.2`, `a4e70e2`). This follows kimiya's CHANGELOG 2.0.2,
+  "Migration (vendors)", and its contract page `docs/architecture/001-vendored-mathx.md`.
+  - kimiya's six tables that `src/crmath.cyr` reads are now `const` string literals: `_MSK_KM_CR_EXP_T`, `_EXP_ACC`,
+    `_LN_T`, `_LN_ACC`, `_SC_T` and `_TWOPI`, 46,792 B. Each holds kimiya's little-endian 64-bit words, every byte a
+    `\xHH` escape, on one line ending in `#skip-lint`. The 33 scalars stay `var`s.
+  - `scripts/vendor_crmath.py` now gathers the data file's `const` items as well as its `var` items. It copies each
+    table's line byte for byte and renames only the name, and it refuses a line that would differ in anything else.
+    That way kimiya's copy, mastishk's and every other vendor's are identical literals, which the compiler stores once.
+  - The vendored functions come back reading the tables without `&`. mastishk's own code reads no table, so nothing
+    else changed (kimiya's Migration step 2: "mastishk: none").
+  - Each table decodes to the 2.0.1 array's words, all 5,849 of them.
+- **The Debug escape table is a `const` string literal** (`src/str_debug_data.cyr`, error).
+  - `_MSK_STR_DEBUG_ESC` is 910 ranges, 1,820 words, 14,560 B. It was `var _MSK_STR_DEBUG_ESC: i64[1820]`. It is now
+    `const _MSK_STR_DEBUG_ESC = "\x01\x00…";   #skip-lint`, in kimiya 2.0.2's form: little-endian words, every byte
+    escaped with upper-case hex, one line.
+  - `_msk_debug_escapes` reads `load64(_MSK_STR_DEBUG_ESC + 16 * mid)`, and `+ 8` for the range's end.
+  - `scripts/vendor_str_debug.py` still takes the words from pravash 2.0.1 (tag `2.0.1`, `e3f614c`). It writes them in
+    the new form and checks that the literal decodes back to pravash's words. `scripts/oracle/textform.py` reads the
+    literal.
+  - sharira 2.1.2 holds the same table as `_SHAR_STR_DEBUG_ESC`. Its literal is byte-identical to this one (compared
+    on 2026-12-08 against sharira's 2.1.2 working tree), so a program that links both stores the bytes once.
+- **Docs: bhava is a Cyrius consumer.**
+  - bhava's Cyrius port pins mastishk 2.0.1 under its `neuroscience` feature and re-pins this release. Its bridge
+    reads MskBrainMoodEffect's 28 fields. Its tests, benches and examples call `msk_brain_state_default` and
+    `msk_brain_mood_modifiers`.
+  - CLAUDE.md, the README, `docs/architecture/overview.md`, `state.md`, the port plan's inputs and ADR 001 said that no
+    one consumes the Cyrius port. They now say otherwise.
+  - The same pages, and ADR 005, now say: bhava 2.x on crates.io stays on `mastishk = "1"`, and secureyeoman resolves
+    it through bhava 2.0.0. So crates.io's 1.3.x may carry a deprecation notice, but it is never yanked.
+  - `state.md` closes its M0 item "publishing 1.3.0 to crates.io if not yet done": 1.3.0 is published.
+  - The roadmap's status line read "Current: 2.0.0, Next: 2.0.1". The consumers' snippets now say `tag = "2.0.2"`.
+- **Roadmap.**
+  - The scaffolding retirement (deleting `rust-old/`, the 1.3.x notice) moves to 2.0.3, since this release took 2.0.2.
+  - The planned `exp` cache (2.0.x performance, audit D5) now records a constraint: it is not a static global table.
+    cycc counts every global, and dead-code elimination keeps them all, so a 64 KB memo would put every bhava
+    neuroscience build back over the line. A process-wide mutable cache would also be state shared across callers.
+    The memo lives per step, on the stack or in caller-owned scratch, or in MskBrainState's owned memory.
+
+### Fixed
+- **A signaling NaN argument gives a quiet NaN** (crmath, kimiya 2.0.2's fix).
+  - exp, ln, pow and cos, each with its `_fast` and `_acc` path, returned a signaling NaN argument as it came. Each NaN
+    branch now returns `x + x`, or `x + y` for pow. That quiets the NaN and keeps its sign and payload, as glibc does
+    (IEEE 754-2019 §6.2).
+  - `pow(sNaN, ±0)` and `pow(+1, sNaN)` give a quiet NaN, not 1.
+  - A quiet NaN argument gives the bits it gave before.
+  - Nothing here relied on the old behaviour:
+    - gen.py's special values include one signaling NaN (`0x7FF0000000000001`), which reaches the exp, ln and cos
+      rows. The parity harness counts any NaN as matching any NaN, so those rows pass unchanged.
+    - No pow row has a signaling operand.
+    - No test or workaround quieted a result.
+- **The upstream ledger's L2 row pointed at a moved request** (port plan §10).
+  - On 2026-12-07 ganita archived its correctly-rounded-tier issue as resolved in ganita 1.3.0, which ships an opt-in
+    tier, `ganita_f64_<f>_cr`. `upstream_ledger.py --check` then failed the gates, since the request was no longer at
+    its old path.
+  - L2 now names `ganita:docs/development/issues/archived/2026-11-09-correctly-rounded-exp-sin-cos-hypot.md`, and so
+    do the `UPSTREAM(L2)` notes `vendor_crmath.py` writes.
+  - L2 stays open. The 6.7.18 toolchain's stdlib carries ganita 1.2.15, which has no such tier, so the stand-in goes
+    when the toolchain pin moves.
+- **ADR 005 described a class F model that does not exist.**
+  - It said "`gen.py --f32` models 1.3.0's f32 path", but `gen.py` takes only `--write`, `--check` and `--digests`, and
+    the corpus has no class F row. It also gave run commands for `scripts/probes/p6_f32_stall.py`, which 2.0.1
+    removed.
+  - The ADR now says the model was planned and never built. P6's tables are its last output, and P6 does not run
+    again: it read the Rust text. `mpfr_ref.py` keeps the binary32 primitives a model would use.
+  - The port plan's class F lines say the same.
+  - Whether to build the model is the maintainer's call. The roadmap's new "class F model" item says what it would
+    cover. bhava's ADR 009 row 24 plans its own model meanwhile.
+
+### Added
+- **The static-data budget** (`scripts/static_data.sh`; a gates step and a CI step).
+  - It builds a program that includes `dist/mastishk.cyr`, and the empty program with the same stdlib leaves (the
+    bundle's `# Requires` block), for x86_64 ELF, aarch64 and PE (cross builds, not run). It reports the difference
+    of their static data, which is mastishk's own: the `.bss` on ELF, and on PE `.rdata` less the string pool
+    `CYRIUS_STATS=1` reports (bhava's P9 method).
+  - It fails past a recorded budget: 6,400 B on x86_64 ELF and PE, and 6,144 B on aarch64. These are the 2.0.2
+    figures plus room for a few scalar globals. It also fails if any build warns.
+  - Before this, nothing measured the bundle's static data. mastishk's own harnesses hit the advisory twice
+    (port-parity §4.21 and §4.30), and bhava's build was the first to cross it.
+  - A planted 512 B table fails it, on all three targets.
+
+| Static data (B) | 2.0.1 | 2.0.2 |
+|---|---|---|
+| mastishk's own, x86_64 ELF | 67,528 | 6,152 |
+| mastishk's own, aarch64 | 67,264 | 5,912 |
+| mastishk's own, PE | 67,528 | 6,152 |
+| with its stdlib leaves, x86_64 ELF | 85,608 | 24,232 |
+| the stdlib leaves alone, x86_64 ELF | 18,080 | 18,080 |
+
+The saving, 61,376 B on ELF, is the seven tables (61,352 B) plus 24 B of alignment. bhava measured its core plus
+`neuroscience` at 132,952 B on ELF with mastishk 2.0.1. With 2.0.2 and bhava's core unchanged, it would hold
+71,576 B.
+
+### Performance
+- **No change.** An A/B of the 2.0.1 and 2.0.2 code ran four rotations. The median change over 67 benches was
+  −0.8%, and the 17 twins ranged from −2.9% to +1.1%. Two `cyrius bench` sets in opposite orders gave +1.1% and
+  +2.5%, and in each the build that ran at the higher load looked slower. The full table is in
+  `docs/benchmarks-rust-v-cyrius.md`, "At 2.0.2".
+- A table read compiles to the same instructions either way.
+- The literal tables start at no particular alignment, so most 8-byte table loads are unaligned. Padding them to
+  8 bytes in a scratch build measured within 0.4% of 2.0.2, which is noise.
+
+### Verification
+- **Bit-identical to 2.0.1.** One probe program was built against 2.0.1's `dist/mastishk.cyr` and again against
+  2.0.2's, then run on x86_64 ELF, aarch64 (qemu) and PE (wine). It hashes:
+  - exp, ln, pow and cos through every entry point: the root, `_fast` with its flag, and `_acc`. That is 120,000
+    arguments each for exp, ln and cos, and 180,000 for pow, so 1,620,000 results in all.
+    - For each function, 60,000 arguments are raw 64-bit patterns, with NaN, ±∞ and subnormals among them.
+    - The rest come from the working ranges. pow's include integer exponents of negative bases.
+  - `_msk_debug_escapes` over all 1,114,112 code points.
+  - 300 brain ticks (dt 0.5, then 16), the 28 mood-modifier fields, and the brain's `{:#?}` text.
+
+  Results:
+  - The hash that treats every NaN as equal, and the raw-bit hash of every call without a signaling-NaN argument, are
+    the same in both builds and on all three targets.
+  - The only differences are the 216 NaN results of calls whose argument was a signaling NaN: 2.0.1 returned them
+    signaling, 2.0.2 quiet.
+- **The gates** (`scripts/gates.sh`) pass, with every step at exit 0.
+  - `gen.py --check`: 46 files, 112,786 rows, 0 differences.
+  - `cr_verify.py`: correctly rounded, the same bits on every target.
+  - The corpus on x86_64 ELF, ELF `--bounds`, PE and aarch64: 111,512 rows ok plus 16 accepted, and biochemistry's
+    1,258 ok. Each target gives one summary, with no warning.
+  - Each target's test log is line for line the 2.0.1 gates' log, per-function parity lines included.
+  - The example's output matches on three targets, and the 23 doc blocks build and run.
+  - Coverage is 633 of 633 functions. Hygiene, the audit, the ledger and the probes are clean, and the new
+    static-data step passes on all three targets.
+
 ## [2.0.1] - 2026-12-05
 
 mastishk 2.0.1 is the P(-1) hardening release: an audit of 2.0.0 (`docs/development/audit-2.0.1.md`, 33 findings)

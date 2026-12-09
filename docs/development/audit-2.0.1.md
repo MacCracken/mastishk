@@ -191,6 +191,11 @@ M6's eight statements:
     sibling ships the same scaffold, so this is the maintainer's call.
 - **D5 (M7): the `exp` cache.** The open decision in `state.md`; the audit adds the brain step's repeats. It stays on
   the roadmap's 2.0.x performance line, and is not a 2.0.1 repair.
+  - A constraint added at 2.0.2: not as a static global table. cycc counts every global toward its `large static data`
+    advisory (131,072 B), and dead-code elimination keeps them all, so a memo table reaches every consumer's build (a
+    64 KB memo would put bhava's core plus `neuroscience` back over the line). A process-wide mutable cache would also
+    be state shared across callers. The memo lives per step, on the stack or in caller-owned scratch, or in
+    MskBrainState's owned memory; `scripts/static_data.sh` gates mastishk's static data against its budget.
 - **D6 (J2): the environment read.** The recommendation: read `MASTISHK_LOG` from the process's initial environment
   block, if the stdlib exposes it, with no heap copy and no `/proc` read. Otherwise document the cache in SECURITY.md.
   Part 3 finds out which.

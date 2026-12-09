@@ -95,6 +95,12 @@ jobs:
         # The same script as the gates (2.0.1 audit T1–T3, T9).
         run: bash scripts/hygiene.sh
 
+      - name: Static data (mastishk's own share, against its budget)
+        # The static data a consumer gains by including dist/mastishk.cyr, on x86_64 ELF, aarch64 and PE (cross
+        # builds, not run), against the budget recorded in the script (2.0.2): cycc's `large static data` advisory
+        # counts every global.
+        run: bash scripts/static_data.sh
+
       - name: Audit (fmt, lint, docs, tests, bench)
         # Not piped: the step must see audit's own exit status.
         run: cyrius audit

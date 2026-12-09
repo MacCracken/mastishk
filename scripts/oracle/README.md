@@ -12,7 +12,7 @@ python3 -I -B scripts/oracle/gen.py --check .        # regenerate in memory: gol
 python3 -I -B scripts/oracle/gen.py --digests .      # rewrite digests.txt, after a reviewed change only
 python3 -I -B scripts/oracle/mpfr_ref.py             # the MPFR binding's self-checks
 python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against MPFR
-python3 -I -B scripts/vendor_crmath.py . --check     # src/crmath*.cyr against kimiya's tag 2.0.1 (needs ../kimiya)
+python3 -I -B scripts/vendor_crmath.py . --check     # src/crmath*.cyr against kimiya's tag 2.0.2 (needs ../kimiya)
 ```
 
 | File | What it is |

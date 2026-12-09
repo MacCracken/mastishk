@@ -22,7 +22,7 @@ needs:
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.1"
+tag = "2.0.2"
 modules = ["dist/mastishk.cyr"]
 ```
 
@@ -357,7 +357,7 @@ modules = ["dist/rasayan.cyr"]
 
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.1"
+tag = "2.0.2"
 modules = ["dist/mastishk-biochemistry.cyr"]
 ```
 
