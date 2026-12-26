@@ -3,16 +3,14 @@
 #
 # tests/golden/json.tsv compares every writer with serde_json byte for byte and every reader with serde's decision.
 # Here: the writers never abort (a builder whose allocator refuses to grow gets -1 back, with nothing written, where
-# lib/str.cyr's puts would exit the process); the reserve is exact enough that the printer's puts never grow a
-# builder; a document written field by field is serde_json's; the unsigned usize path; a nested struct read through
-# its node, a 1.x document's f32 texts read to the nearest f64, a write-then-read round trip, one arena reused over
-# many documents, and each helper's edges.
+# lib/str.cyr's puts would exit the process); the longest f64 text fits the array writer's reserve; a document written
+# field by field is serde_json's; the unsigned usize path; a nested struct read through its node, a 1.x document's f32
+# texts read to the nearest f64, a write-then-read round trip, one arena reused over many documents, each helper's
+# edges, what the readers do with a member given twice, a number past the largest double, an integer past i64, `-0`
+# and deep nesting, and the memory a document's tree takes.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/json.cyr"
@@ -110,23 +108,30 @@ fn refused_growth() {
     test_group("json: a refused grow returns -1, never exits");
     var a = fail_after_n_allocs(0);
     assert(a != 0, "a test allocator");
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     assert_eq(_msk_jw_byte(a, sb, 123), 0, "a byte fits the 8 bytes");
     var big: f64 = f_of(0x8010000000000000);
-    assert_eq(_msk_jw_f64(a, sb, big), 0 - 1, "an f64 needs 32: refused");
+    assert_eq(_msk_jw_f64(a, sb, big), 0 - 1, "an f64's 24 bytes: refused");
     assert_eq(_msk_jw_key(a, sb, "synthesis_rate", 0), 0 - 1, "a key past the room: refused");
     assert_eq(_msk_jw_str(a, sb, "fluoxetine", 10), 0 - 1, "a string: refused");
-    assert_eq(_msk_jw_u64(a, sb, 7), 0 - 1, "an integer: refused");
+    assert_eq(_msk_jw_u64(a, sb, 7), 0 - 1, "an integer needs the room a usize can take, 20: refused");
+    assert_eq(_msk_jw_u64(a, sb, 0 - 1), 0 - 1, "usize::MAX: refused");
+    assert_eq(load64(sb + 8), 1, "none of them wrote a byte");
     var arr[16];
     store64(&arr, 0);
     store64(&arr + 8, 0);
     assert_eq(_msk_jw_f64_array(a, sb, &arr, 2), 0 - 1, "an array: refused");
-    var w[32];
+    var w: f64[4];
+    w[0] = big;
+    w[1] = big;
+    w[2] = big;
+    w[3] = big;
     assert_eq(_msk_jw_f64_fields(a, sb, &w, 4, _ts_names), 0 - 1, "a struct: refused");
     assert_eq(load64(sb + 8), 3, "only the bytes that fit: `{`, then the struct's `{` and `}` around refused fields");
     assert_eq(load8(&buf), 123, "the first is `{`");
@@ -138,18 +143,17 @@ fn refused_growth() {
     return 0;
 }
 
-# The reserve covers every printer's worst case: the longest serde_json f64 texts write into exactly the room
-# reserved, with no grow (the builder's buffer never moves).
+# The array writer reserves _MSK_JW_F64_MAX bytes an element, a comma each and two brackets, once: arrays of the longest
+# serde_json f64 texts fit that room, so the buffer grows once at most.
 fn reserve_bounds() {
-    test_group("json: the reserve covers the longest f64 texts");
+    test_group("json: the array's reserve covers the longest f64 texts");
     var sb = str_builder_new();
     var a = default_alloc();
-    assert_eq(_msk_jw_reserve(a, sb, _MSK_JW_F64_MAX), 0, "room for one f64");
     var before = load64(sb);
     var m: f64 = f_of(0x8010000000000000);
     _msk_jw_f64(a, sb, m);
     assert_eq(holds(sb, "-2.2250738585072014e-308"), 1, "-MIN_POSITIVE");
-    assert(load64(sb + 8) <= _MSK_JW_F64_MAX, "within the bound");
+    assert_eq(load64(sb + 8), _MSK_JW_F64_MAX, "the longest text: the whole bound");
     store64(sb + 8, 0);
     var mx: f64 = f_of(0xFFEFFFFFFFFFFFFF);
     _msk_jw_f64(a, sb, mx);
@@ -158,7 +162,19 @@ fn reserve_bounds() {
     var pos: f64 = f_of(0xBEE9E3B6AD9E6E2F);
     _msk_jw_f64(a, sb, pos);
     assert(load64(sb + 8) <= _MSK_JW_F64_MAX, "a 17-digit positional text, within the bound");
-    assert_eq(load64(sb), before, "the buffer never moved");
+    assert_eq(load64(sb), before, "one text fits the 64-byte builder: its buffer never moved");
+    # Forty of them through a second allocator that grants one grow: enough, so the reserve was the whole room.
+    var arr: f64[40];
+    var k = 0;
+    while (k < 40) {
+        arr[k] = m;
+        k = k + 1;
+    }
+    var one = fail_after_n_allocs(1);
+    var sb2 = str_builder_new();
+    assert_eq(_msk_jw_f64_array(one, sb2, &arr, 40), 0, "forty: one grow");
+    assert_eq(load64(sb2 + 8), 40 * 25 + 1, "24 bytes each, 39 commas, two brackets");
+    assert_eq(_msk_jw_f64_array(a, sb2, &arr, 0 - 1), 0 - 1, "a negative count: refused");
     return 0;
 }
 
@@ -223,7 +239,8 @@ fn one_x_document() {
     return 0;
 }
 
-# What the writers write, the readers read back bit for bit (fmtf's shortest digits, bayan's correctly rounded parse).
+# What the writers write, the readers read back bit for bit (the stdlib's shortest digits, bayan's correctly rounded
+# parse).
 fn round_trip() {
     test_group("json readers: write, then read back");
     var a = arena_allocator_growable(4096);
@@ -312,6 +329,151 @@ fn edges() {
     return 0;
 }
 
+# A TransmitterState document with the member text `more` after its four fields, on arena allocator `a`: 1 when it
+# reads as that type.
+fn with_member(a, more): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"level\":1,\"baseline\":2,\"synthesis_rate\":3,\"clearance_rate\":4,");
+    str_builder_add_cstr(sb, more);
+    str_builder_putc(sb, 125);
+    reset_via(a);
+    var w4[32];
+    return _msk_jr_f64_fields(_msk_jr_parse(a, load64(sb), load64(sb + 8)), &w4, 4, _ts_names);
+}
+
+# The member lookup every codec reads through: a key given twice is refused by each reader, whatever its two values
+# are, and an absent one stays absent. Keys the type does not read may repeat.
+fn given_twice() {
+    test_group("json readers: a member given twice");
+    var a = arena_allocator_growable(4096);
+    var w[8];
+    var w2[8];
+    var has[8];
+    var one = doc(a, "{\"x\":1.5,\"y\":2,\"y\":2}");
+    assert_eq(_msk_jr_f64(_msk_jr_member(one, "x"), &w), 1, "given once beside another given twice: read");
+    assert_eq(_msk_jr_member(one, "z"), 0, "absent");
+    assert_eq(_msk_jr_f64(_msk_jr_at(one, 1, 0, "x"), &w), 1, "and through _msk_jr_at");
+    store64(&w, 77);
+    store64(&has, 77);
+    var y = _msk_jr_member(one, "y");
+    assert_eq(y != 0, 1, "given twice is not absent: a codec must not take its default");
+    assert_eq(_msk_jr_f64(y, &w), 0, "no f64");
+    assert_eq(_msk_jr_opt_f64(y, &has, &w), 0, "no Option");
+    assert_eq(_msk_jr_int(y, 0, 10, &w), 0, "no u32");
+    assert_eq(_msk_jr_u64(y, &w), 0, "no usize");
+    assert_eq(_msk_jr_bool(y, &w), 0, "no bool");
+    assert_eq(_msk_jr_str(y, &w, &w2), 0, "no string");
+    assert_eq(_msk_jr_len(y), 0 - 1, "no Vec");
+    assert_eq(_msk_jr_form(y, 0), 0, "no struct");
+    assert_eq(_msk_jr_unit(y, "a\0b\0", 2, &w), 0, "no unit variant");
+    assert_eq(load64(&w) == 77 && load64(&has) == 77, 1, "and nothing was written");
+    var nul = doc(a, "{\"y\":null,\"y\":null}");
+    assert_eq(_msk_jr_opt_f64(_msk_jr_member(nul, "y"), &has, &w), 0, "null twice is no None");
+    var w4[32];
+    assert_eq(with_member(a, "\"u\":1,\"u\":2"), 1, "an unknown member twice: ignored");
+    assert_eq(with_member(a, "\"level\":1"), 0, "a field twice: refused");
+    var req = doc(a, "{\"level\":1,\"baseline\":2,\"baseline\":2}");
+    assert_eq(_msk_jr_f64_fields_opt(req, &w4, 2, _ts_names, 1), 0, "a defaulted field twice: refused");
+    assert_eq(_msk_jr_f64_fields_opt(doc(a, "{\"level\":1}"), &w4, 2, _ts_names, 1), 1, "absent: its default");
+    return 0;
+}
+
+# The number `<pre><k zeros><post>` as an f64, its word into *w, its tree on arena allocator `a`: 1 when it reads.
+fn long_number(a, pre, k, post, w): i64 {
+    var np = strlen(pre);
+    var nq = strlen(post);
+    var d = alloc(np + k + nq);
+    memcpy(d, pre, np);
+    memset(d + np, 48, k);
+    memcpy(d + np + k, post, nq);
+    reset_via(a);
+    return _msk_jr_f64(_msk_jr_parse(a, d, np + k + nq), w);
+}
+
+# Numbers at the edges of their types, read where a type reads them and passed over where none does.
+fn numbers() {
+    test_group("json readers: integers of any size, -0, and numbers past the largest double");
+    var a = arena_allocator_growable(4096);
+    var w[8];
+    assert_eq(_msk_jr_u64(doc(a, "18446744073709551615"), &w), 1, "usize::MAX");
+    assert_eq(load64(&w), 0 - 1, "is all ones");
+    assert_eq(_msk_jr_u64(doc(a, "9223372036854775808"), &w), 1, "2^63");
+    assert_eq(load64(&w), 0x8000000000000000, "is the sign bit");
+    assert_eq(_msk_jr_u64(doc(a, "9223372036854775807"), &w), 1, "i64::MAX");
+    assert_eq(load64(&w), 0x7FFFFFFFFFFFFFFF, "its word");
+    assert_eq(_msk_jr_u64(doc(a, "0"), &w), 1, "0");
+    assert_eq(load64(&w), 0, "is 0");
+    store64(&w, 77);
+    assert_eq(_msk_jr_u64(doc(a, "18446744073709551616"), &w), 0, "2^64: no usize");
+    assert_eq(_msk_jr_u64(doc(a, "-1"), &w), 0, "-1: no usize");
+    assert_eq(_msk_jr_u64(doc(a, "-9223372036854775808"), &w), 0, "i64::MIN: no usize");
+    assert_eq(_msk_jr_u64(doc(a, "-0"), &w), 0, "-0: no usize (serde_json reads it as a float)");
+    assert_eq(_msk_jr_u64(doc(a, "1.0"), &w), 0, "1.0: no usize");
+    assert_eq(_msk_jr_u64(0, &w), 0, "no tree");
+    assert_eq(_msk_jr_int(doc(a, "-0"), 0, 4294967295, &w), 0, "-0: no u32");
+    assert_eq(_msk_jr_int(doc(a, "18446744073709551615"), 0, 4294967295, &w), 0, "2^64 - 1: no u32");
+    assert_eq(load64(&w), 77, "nothing written");
+    assert_eq(_msk_jr_f64(doc(a, "-0"), &w), 1, "-0 as an f64");
+    assert_eq(load64(&w), 0x8000000000000000, "is -0.0");
+    assert_eq(_msk_jr_f64(doc(a, "18446744073709551615"), &w), 1, "2^64 - 1 as an f64");
+    assert_eq(load64(&w), 0x43F0000000000000, "rounds to 2^64");
+    assert_eq(_msk_jr_f64(doc(a, "9007199254740993"), &w), 1, "2^53 + 1");
+    assert_eq(load64(&w), 0x4340000000000000, "ties to even: 2^53");
+    assert_eq(_msk_jr_f64(doc(a, "123456789012345678901234567890"), &w), 1, "thirty digits");
+    assert_eq(load64(&w), 0x45F8EE90FF6C373E, "the nearest f64");
+    assert_eq(_msk_jr_f64(doc(a, "-9223372036854775809"), &w), 1, "past i64::MIN");
+    assert_eq(load64(&w), 0xC3E0000000000000, "-2^63");
+    store64(&w, 77);
+    assert_eq(_msk_jr_f64(doc(a, "1e400"), &w), 0, "1e400: past the largest double");
+    assert_eq(_msk_jr_f64(doc(a, "-1e400"), &w), 0, "-1e400");
+    assert_eq(load64(&w), 77, "nothing written");
+    assert_eq(with_member(a, "\"u\":[1e400,-0]"), 1, "1e400 in a member the type ignores: passed over");
+    # Exponents of seven digits, beside a million zeros and beside fewer. Before cyrius 6.7.20 the parse kept only an
+    # exponent's first six digits, 100000 of each of these four: they read 0.0, were refused, read 0.1 and read 1.0.
+    var big = arena_allocator_growable(65536);
+    assert_eq(long_number(big, "0.", 1000000, "1e1000001", &w), 1, "0.<a million zeros>1e1000001");
+    assert_eq(load64(&w), 0x3FF0000000000000, "is 1.0");
+    store64(&w, 77);
+    assert_eq(long_number(big, "1", 1000000, "e-1000000", &w), 1, "1<a million zeros>e-1000000");
+    assert_eq(load64(&w), 0x3FF0000000000000, "is 1.0");
+    store64(&w, 77);
+    assert_eq(long_number(big, "0.", 100000, "1e1000000", &w), 0, "0.<100,000 zeros>1e1000000: too large");
+    assert_eq(load64(&w), 77, "nothing written");
+    assert_eq(long_number(big, "1", 100000, "e-1000000", &w), 1, "1<100,000 zeros>e-1000000");
+    assert_eq(load64(&w), 0, "is 0.0: below the smallest");
+    return 0;
+}
+
+# `k` nested arrays as an ignored member of a TransmitterState document: 1 when it reads.
+fn deep(a, k): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "\"u\":");
+    var i = 0;
+    while (i < k) {
+        str_builder_putc(sb, 91);
+        i = i + 1;
+    }
+    while (i > 0) {
+        str_builder_putc(sb, 93);
+        i = i - 1;
+    }
+    str_builder_putc(sb, 0);
+    return with_member(a, load64(sb));
+}
+
+# What a member the type ignores may hold: 511 levels under the document's own, and no text that is not JSON.
+fn ignored_members() {
+    test_group("json readers: nesting and texts in a member the type ignores");
+    var a = arena_allocator_growable(65536);
+    assert_eq(deep(a, 130), 1, "130 levels");
+    assert_eq(deep(a, 511), 1, "511 levels under the object: the document nests 512");
+    assert_eq(deep(a, 512), 0, "one more: refused");
+    assert_eq(with_member(a, "\"u\":\"a\x01b\""), 0, "a raw control byte: no JSON");
+    assert_eq(with_member(a, "\"u\":\"a\xFFb\""), 0, "a string that is not UTF-8: refused (ADR 004)");
+    assert_eq(with_member(a, "\"u\":\"\\ud800\""), 0, "a lone surrogate escape: refused (ADR 004)");
+    return 0;
+}
+
 # Audit 2.0.1 (J1, J3): a tree the caller's allocator refuses is OutOfMemory, not Deserialize, and a parse leaves
 # bayan's process-wide error slots as they were (its state is a stack local).
 fn refused_tree() {
@@ -343,6 +505,64 @@ fn refused_tree() {
     return 0;
 }
 
+# Appends the C string `text` to `sb` `k` times, a comma between two when `comma` is 1.
+fn repeat(sb, text, k, comma) {
+    var i = 0;
+    while (i < k) {
+        if (i > 0 && comma == 1) { str_builder_putc(sb, 44); }
+        str_builder_add_cstr(sb, text);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Reads `sb`'s document into a tree: the read's answer (0, or the refusal's code) when the tree takes at most 40 bytes
+# of the global heap for each byte of the document and `more` besides, and an arena of that size answers alike. -1 when
+# it takes more, -2 when the arena answers otherwise.
+fn tree_fits(sb, more): i64 {
+    var p = load64(sb);
+    var n = load64(sb + 8);
+    var room = 40 * n + more;
+    var used = alloc_used();
+    var t, v = _msk_jr_doc(default_alloc(), p, n);
+    if (alloc_used() - used > room) { return 0 - 1; }
+    var code = 0;
+    if (is_err_result(t) == 1) { code = v; }
+    var at, av = _msk_jr_doc(arena_allocator(room), p, n);
+    var acode = 0;
+    if (is_err_result(at) == 1) { acode = av; }
+    if (acode != code) { return 0 - 2; }
+    return code;
+}
+
+# tree_fits over an array of 4,097 of `text`: one element past a doubling of the array's buffer, its dearest length.
+fn array_fits(text): i64 {
+    var sb = str_builder_new();
+    str_builder_putc(sb, 91);
+    repeat(sb, text, 4097, 1);
+    str_builder_putc(sb, 93);
+    return tree_fits(sb, 0);
+}
+
+# What the default form keeps of a read, since the global heap never frees, and the arena that always holds one
+# (SECURITY.md): 40 bytes for each byte of the document. An empty array is the dearest, 80 bytes for its two, and
+# nested ones have no comma to thin them. A refused document can leave 512 arrays open, each a byte short: 40 bytes more
+# for each.
+fn tree_heap() {
+    test_group("json readers: a tree takes at most 40 bytes for each byte of its document");
+    var sb = str_builder_new();
+    repeat(sb, "[", 512, 0);
+    assert_eq(tree_fits(sb, 512 * 40), MSK_ERR_DESERIALIZE, "512 arrays left open: refused, 20 KiB past it");
+    repeat(sb, "]", 512, 0);
+    assert_eq(tree_fits(sb, 0), 0, "512 nested arrays");
+    assert_eq(array_fits("[]"), 0, "empty arrays");
+    assert_eq(array_fits("{}"), 0, "empty objects");
+    assert_eq(array_fits("{\"\":0}"), 0, "objects of one member");
+    assert_eq(array_fits("\"\""), 0, "empty strings");
+    assert_eq(array_fits("0"), 0, "one-digit numbers");
+    return 0;
+}
+
 # Runs the json suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -355,7 +575,11 @@ fn main() {
     round_trip();
     arena_reuse();
     edges();
+    given_twice();
+    numbers();
+    ignored_members();
     refused_tree();
+    tree_heap();
     return assert_summary();
 }
 

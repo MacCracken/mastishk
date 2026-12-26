@@ -15,10 +15,7 @@
 # input's words as currents. Each type's codec joins with its module.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -641,12 +638,12 @@ fn fz_spiking_f64s(w, n) {
 fn fuzz_inputs(data, len) {
     var net: *MskSpikingNetwork = &_fz_net;
     var before[24];
-    _msk_copy(&before, net.external, 24);
+    memcpy(&before, net.external, 24);
     var nb = net.n_external;
     var count = len / 8;
     if (count > 8) { count = 8; }
     var cs[64];
-    _msk_copy(&cs, data, 8 * count);
+    memcpy(&cs, data, 8 * count);
     var t, v = msk_spiking_network_set_inputs(net, &cs, count);
     if (is_err_result(t) == 0) {
         _fz_inputs = _fz_inputs + 1;
@@ -656,7 +653,7 @@ fn fuzz_inputs(data, len) {
             if (fz_finite(load64(net.external + 8 * k)) == 0) { _fz_bad = _fz_bad + 1; }
             k = k + 1;
         }
-        _msk_copy(&before, net.external, 24);
+        memcpy(&before, net.external, 24);
         nb = 3;
     } else {
         if (v != MSK_ERR_INVALID_CIRCUIT || net.n_external != nb || memeq(net.external, &before, 24) == 0) {

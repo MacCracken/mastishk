@@ -4,8 +4,9 @@
 #   bash scripts/probes/run.sh            # build every probe, run each and print what it measures
 #   bash scripts/probes/run.sh --gate     # what scripts/gates.sh runs
 #
-# - Every probe builds on x86_64 with no warning line, except p10, which holds the f64 traps on purpose and must give
-#   exactly its 8 diagnostics; p10's exponent-literal trap (-D P12_EXPONENT) must be a compile error.
+# - Every probe builds on x86_64 with no warning line, except the two that hold f64 traps on purpose: p10 must give
+#   exactly its 10 diagnostics and p0 the one for its `%` row; p10's exponent-literal trap (-D P12_EXPONENT) must be a
+#   compile error.
 # - p1 (sub-step counts) and p4 (the absorption Newton solve) must agree with their Python references
 #   (scripts/probes/p1_substeps.py, p4_solve.py: 1.3.0's arithmetic, transcribed in Python) on every line, on
 #   x86_64 ELF, aarch64 (qemu) and x86_64 PE (wine), one target at a time. Each run's line count must match, since
@@ -16,9 +17,10 @@
 #   ticks on an allocator that refuses everything, after a 10^4-tick warm-up: every tick Ok, no allocation attempted,
 #   the global heap and every capacity unchanged (ELF; the ~20 s run is the ticks' own cost, and the property is the
 #   allocation policy, not the target).
-# - p8 (JSON) must find fmtf's serde_json and Display forms identical to scripts/probes/p8_json.py's on every double, and
-#   bayan's reads of every 1.x f32 text exact, as a number and through a document's value tree (ELF, aarch64, PE).
-# - p9 (rasayan 2.0.1, `cyrius deps --features biochemistry`) must build warning-free beside mastishk's modules and give
+# - p8 (JSON) must find the stdlib's serde_json and Display forms identical to scripts/probes/p8_json.py's on every
+#   double, and bayan's reads of every 1.x f32 text exact, as a number and through a document's value tree (ELF,
+#   aarch64, PE).
+# - p9 (rasayan 2.1.0, `cyrius deps --features biochemistry`) must build warning-free beside mastishk's modules and give
 #   the same bits on ELF, aarch64 and PE; scripts/probes/p9_names.py finds no shared top-level name.
 # - p7 (sakshi's cost) and p11 (correct rounding's cost) are measurements: they build in --gate and run outside it.
 # - --gate leaves out the pure measurements (p0, p7, p10's run, p11).
@@ -41,7 +43,7 @@ python3 -I -B scripts/probes/p8_json.py "$OUT/p8" || FAILED+=("inputs p8")
 python3 -I -B scripts/probes/p9_names.py || FAILED+=("p9: a name of rasayan's bundle collides with mastishk's")
 echo "references: p1 $(wc -l < "$OUT/p1.ref") lines, p4 $(wc -l < "$OUT/p4.ref") lines"
 
-# Every probe builds; only p10 warns, and exactly as often as it has diagnosed traps.
+# Every probe builds; only p0 and p10 warn, and exactly as often as they have diagnosed traps.
 for p in p0_math p1_substeps p3_spike_heap p4_solve p5_soak p7_log_cost p8_json p9_rasayan \
     p10_f64_hygiene p11_cost; do
     if ! cyrius build "scripts/probes/$p.cyr" "$OUT/$p" > "$OUT/$p.build" 2>&1; then
@@ -51,14 +53,16 @@ for p in p0_math p1_substeps p3_spike_heap p4_solve p5_soak p7_log_cost p8_json 
     fi
     w=$(grep -c 'warning' "$OUT/$p.build")
     expect=0
-    [ "$p" = p10_f64_hygiene ] && expect=8
+    [ "$p" = p0_math ] && expect=1
+    [ "$p" = p10_f64_hygiene ] && expect=10
     echo "probe build $p: $w warning lines (expected $expect)"
     [ "$w" -eq "$expect" ] || FAILED+=("build $p: $w warning lines, expected $expect")
 done
 if cyrius build -D P12_EXPONENT scripts/probes/p10_f64_hygiene.cyr "$OUT/p10e" > "$OUT/p10e.build" 2>&1; then
     FAILED+=("p10: an exponent literal compiled")
 else
-    grep -qE "expected ';', got identifier 'e'" "$OUT/p10e.build" || FAILED+=("p10: the exponent literal's error changed")
+    grep -q "exponent notation is not supported in literals" "$OUT/p10e.build" ||
+        FAILED+=("p10: the exponent literal's error changed")
     echo "probe build p10 -D P12_EXPONENT: a compile error, as expected"
 fi
 

@@ -35,10 +35,7 @@
 # Rust's `brain_mood_modifiers` twin, on its brain_with_drugs() state.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"

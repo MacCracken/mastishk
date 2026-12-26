@@ -8,10 +8,7 @@
 # in the shapes mastishk's 64 events take.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -249,7 +246,7 @@ fn fb(b): f64 {
 # The Display text of x, its length into *n.
 fn display_of(x: f64, n) {
     var sb = str_builder_new();
-    _msk_fmt_f64_display(sb, x);
+    fmt_float_display(sb, x);
     store64(n, load64(sb + 8));
     return load64(sb);
 }
@@ -311,7 +308,8 @@ fn extremes() {
 }
 
 # Audit 2.0.1 (J6, J2): a null C string or a negative length is refused where 2.0.0 faulted, a null default is ERROR,
-# and inits after the first allocate nothing (MASTISHK_LOG is read once per process).
+# and inits after the first allocate nothing (MASTISHK_LOG is read once per process). Without a variable the level is
+# the default's; with one, what the environment names (the gates and CI run this suite with MASTISHK_LOG set too).
 fn null_texts_and_reinit() {
     test_group("logging: null texts, repeated inits (audit 2.0.1)");
     assert_eq(msk_log_parse(0, 5), 0 - 1, "msk_log_parse(0, 5): refused");
@@ -320,7 +318,7 @@ fn null_texts_and_reinit() {
     assert_eq(msk_log_level_of(0, 0, 0), LOG_ERROR, "a null default: error");
     assert_eq(msk_log_level_of(0, 7, "warn"), LOG_WARN, "env 0 is unset, whatever its length");
     assert_eq(msk_log_level_of("debug", 0 - 1, "warn"), LOG_WARN, "a negative-length value: the default");
-    var env = _msk_log_env_value();
+    var env = getenv("MASTISHK_LOG");
     var en = 0;
     if (env != 0) { en = strlen(env); }
     assert_eq(msk_log_init_with_level(0), msk_log_level_of(env, en, 0), "msk_log_init_with_level(0)");
@@ -332,7 +330,56 @@ fn null_texts_and_reinit() {
         k = k + 1;
     }
     assert_eq(alloc_used(), used, "a hundred more inits: no heap byte");
-    assert_eq(_msk_log_env_value() == env, 1, "the value, read once");
+    assert_eq(msk_log_init(), first, "and the same level");
+    return 0;
+}
+
+# What the environment says is kept as the level it names, never as an address: a first init whose environment text was
+# on an arena leaves nothing that the arena's reset, or its next text, can change. And the three states: a level read, a
+# value refused, no value.
+fn env_level_kept() {
+    test_group("logging: MASTISHK_LOG is kept as the level it names");
+    var state = _msk_log_env_state;
+    var level = _msk_log_env_level;
+    var ar = arena_allocator_growable(4096);
+    alloc_push(ar);
+    var text = alloc(16);
+    memcpy(text, "debug", 6);
+    _msk_log_env_keep(text);
+    alloc_pop();
+    assert_eq(msk_log_init_with_level("warn"), LOG_DEBUG, "the environment's level");
+    reset_via(ar);
+    alloc_push(ar);
+    var next = alloc(16);
+    alloc_pop();
+    assert_eq(next == text, 1, "the arena gives the text's bytes out again");
+    memcpy(next, "error", 6);
+    assert_eq(msk_log_init_with_level("warn"), LOG_DEBUG, "the same level after they hold another text");
+    assert_eq(sakshi_get_level(), SK_DEBUG, "and sakshi is at it");
+    # A refused value is reported, at the default's level. The hook takes the line.
+    sakshi_set_emit_hook(&_ev_hook);
+    _msk_log_env_keep("verbose");
+    var events = _ev_count;
+    assert_eq(msk_log_init_with_level("warn"), LOG_WARN, "a value the port refuses: the default");
+    assert_eq(_ev_count, events + 1, "and one line");
+    assert_eq(_ev_level, SK_WARN, "at WARN");
+    var line = "mastishk: MASTISHK_LOG refused (not a list of levels or mastishk=<level>): default used";
+    assert_eq(_ev_is(line), 1, "which says so");
+    assert_eq(msk_log_init_with_level("nope"), LOG_ERROR, "both refused: error");
+    assert_eq(_ev_count, events + 1, "where WARN is off, so no line");
+    _msk_log_env_keep("info");
+    assert_eq(msk_log_init_with_level("nope"), LOG_INFO, "a value the port reads: the default is not looked at");
+    assert_eq(_ev_count, events + 1, "and nothing is reported");
+    _msk_log_env_keep(0);
+    assert_eq(_msk_log_env_state, _MSK_LOG_UNSET, "no value is remembered too: the environment is not read again");
+    assert_eq(msk_log_init_with_level("trace"), LOG_TRACE, "no value: the default");
+    assert_eq(msk_log_init_with_level("off"), MSK_LOG_OFF, "a default of off");
+    _msk_log_env_keep("");
+    assert_eq(msk_log_init_with_level("info"), MSK_LOG_OFF, "a value with no item is off, not unset");
+    _msk_log_env_state = state;
+    _msk_log_env_level = level;
+    msk_log_init();
+    sakshi_clear_emit_hook();
     return 0;
 }
 
@@ -346,6 +393,7 @@ fn main() {
     events();
     extremes();
     null_texts_and_reinit();
+    env_level_kept();
     return assert_summary();
 }
 

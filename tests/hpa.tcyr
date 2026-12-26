@@ -7,10 +7,7 @@
 # round trips, a refused allocation, and the two events' text, captured through sakshi's emit hook.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -310,7 +307,7 @@ fn decay_helper() {
     var c: f64 = _msk_hpa_decay(1.0, _MSK_INF);
     assert_eq(near(c, 1.0), 1, "an infinite τ keeps everything");
     var d: f64 = _msk_hpa_decay(900.0, 900.0);
-    var e1: f64 = _msk_km_cr_exp(-1.0);
+    var e1: f64 = ganita_f64_exp_cr(-1.0);
     var dd: f64 = d - e1;
     var add: f64 = f64_abs(dd);
     assert(add < 0.000001, "e^-1 at dt = τ");
@@ -425,11 +422,12 @@ fn round_trips() {
 fn refused_growth() {
     test_group("hpa: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var h: MskHpaState;
     msk_hpa_state_default(&h);

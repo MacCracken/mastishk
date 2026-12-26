@@ -4,7 +4,7 @@
 
 - floats.tsv, `bits <TAB> json <TAB> display`: doubles and serde_json 1.0.154's text of each (zmij: the shortest
   round-trip digits, ties to even; textform.json_f64) and Rust's Display (textform.display_f64; an exact tie rounds up).
-  The vendored src/fmtf.cyr must write both byte for byte: 2.0's writers (D6). The doubles are special values,
+  The stdlib's lib/float_text.cyr must write both byte for byte: 2.x's writers (D6). The doubles are special values,
   mastishk's ranges, every f32 value of the f32 sweep below widened (what a 1.x value becomes in 2.0), and seeded
   draws over every binade.
 - f32text.tsv, `text <TAB> bits`: what a 1.x document holds for an f32 field: the shortest decimal digits that round

@@ -1,7 +1,8 @@
 # Migrating from mastishk 1.3.0 (Rust) to 2.0.0 (Cyrius)
 
 mastishk 2.0.0 is the Cyrius port of the Rust crate 1.3.0. It has the same models, defaults, validation rules and
-tick order, and every public function has a counterpart. This guide maps the Rust API onto the Cyrius one.
+tick order, and every public function has a counterpart. This guide maps the Rust API onto the Cyrius one. It is
+current for 2.1.0, which changed no public name or signature.
 
 How the port was verified:
 - **Surface:** all 214 of 1.3.0's public functions and methods have a counterpart.
@@ -16,20 +17,20 @@ ships is the maintainer's call (D14).
 
 ## Getting the library
 
-Declare mastishk in your `cyrius.cyml`. `cyrius deps` vendors the bundle into `lib/`, with the stdlib modules it
-needs:
+Declare mastishk in your `cyrius.cyml`. 2.1.0 needs cyrius 6.7.23 or later. `cyrius deps` vendors the bundle into
+`lib/`, with the stdlib modules it needs:
 
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.2"
+tag = "2.1.0"
 modules = ["dist/mastishk.cyr"]
 ```
 
 | Profile | Bundle | Holds | Rust 1.3.0 features |
 |---|---|---|---|
 | `[lib]` | `dist/mastishk.cyr` | every module, and logging through `MASTISHK_LOG` | `default` (`std`), `logging` |
-| `[lib.biochemistry]` | `dist/mastishk-biochemistry.cyr` | `[lib]`, plus precursor-driven synthesis on rasayan 2.0.1 | `biochemistry`, `full` |
+| `[lib.biochemistry]` | `dist/mastishk-biochemistry.cyr` | `[lib]`, plus precursor-driven synthesis on rasayan 2.1.0 | `biochemistry`, `full` |
 
 `[lib]` holds both Rust's default feature (`std`) and `logging` (port plan §4.2):
 - Cyrius has no `std` / `no_std` split.
@@ -279,14 +280,11 @@ one public f64 `time_ms`. A 1.x document's two clocks are read as 1.3.0's own ne
 - **The readers** apply serde's derive rules: defaults for missing fields, unknown fields ignored, a repeated known
   field refused, the sequence form accepted, and each type's validation where Rust's constructor validates.
 - **1.x documents:** they load, their f32 text read as the nearest f64 of the decimal (row 11).
-- **Six rare inputs** that serde_json reads are refused or read otherwise (ADR 004's tables):
-  - the integer `-0`;
-  - integers outside i64's range (at or past 2⁶³, or below −2⁶³);
-  - a repeated key or a lone surrogate in a member serde skips, and nesting past 128 levels there;
-  - a number whose exponent has seven or more digits, in a token of about 100 KB or more. It is read as if the
-    exponent were cut to six digits, the one case that reads a wrong value instead of refusing.
-
-  serde_json writes none of them.
+- **Three rare inputs** that serde_json reads are refused (ADR 004's amendment), all in a member the type does not
+  have: a lone surrogate escape, a string or a key that is not UTF-8, and nesting past 512 levels. serde_json writes
+  none of them. 2.0.x also refused or misread the integer `-0`, integers outside i64's range, a repeated key in such a
+  member, and a number of about 100 KB or more whose exponent has seven or more digits; 2.1.0 treats them as serde_json
+  does.
 
 ```cyrius
 var nt: MskNeurotransmitterProfile;
@@ -347,17 +345,17 @@ sakshi's default level is INFO, so mastishk prints nothing until its level is ra
 
 ## The biochemistry profile (D5; row 24)
 
-Declare rasayan 2.0.1 beside mastishk's biochemistry bundle, and include rasayan's bundle first:
+Declare rasayan 2.1.0 beside mastishk's biochemistry bundle, and include rasayan's bundle first:
 
 ```toml
 [deps.rasayan]
 git = "https://github.com/MacCracken/rasayan.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/rasayan.cyr"]
 
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.2"
+tag = "2.1.0"
 modules = ["dist/mastishk-biochemistry.cyr"]
 ```
 

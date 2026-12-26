@@ -2,11 +2,10 @@
 # `msk_<type>_debug(a, sb, alt, depth, p)` writes with, from M2a.
 #
 # ── the contract ──
-# As src/json.cyr's writers: each takes the builder's allocator `a`, reserves its own worst case through the
-# non-aborting `_sb_grow_a` first, then writes, so it never reaches lib/str.cyr's `_sb_die`. Each returns 0, or -1 when
-# the room was refused, having written nothing; a type's writer ORs the results and returns
-# Err(MSK_ERR_OUT_OF_MEMORY) for a nonzero total. `alt` is 1 for `{:#?}`, and `depth` the nesting level of the value
-# being written (0 at the top).
+# As src/json.cyr's writers: each takes the builder's allocator `a` and writes through lib/str.cyr's `_a` forms, or
+# reserves room for all its pieces first, so a refused grow never ends the process. Each returns 0, or -1 when the room
+# was refused, having written nothing; a type's writer ORs the results and returns Err(MSK_ERR_OUT_OF_MEMORY) for a
+# nonzero total. `alt` is 1 for `{:#?}`, and `depth` the nesting level of the value being written (0 at the top).
 #
 # ── the layout ──
 # Rust's derive writes through core::fmt's builders, and these helpers follow them step by step:
@@ -22,71 +21,21 @@
 # helpers do.
 #
 # ── the scalars ──
-# An f64 as Rust's `{:?}` writes it (_msk_fmt_f64_debug); an integer in decimal, unsigned for a usize; `true` /
-# `false`; a String as `{:?}` writes it (_msk_debug_str, src/error.cyr); a unit variant as its name; None as `None`.
+# An f64 as Rust's `{:?}` writes it (lib/float_text.cyr's fmt_float_debug_a); an integer in decimal, unsigned for a
+# usize; `true` / `false`; a String as `{:?}` writes it (_msk_debug_str, src/error.cyr); a unit variant as its name;
+# None as `None`.
 # Under D1 every f32 of 1.3.0 is an f64, written as an f64 (ADR 005).
-
-# The most bytes _msk_fmt_f64_debug writes for one f64 (24: `-2.2250738585072014e-308`; 23 for the longest
-# positional form, `-0.00012345678901234567`), rounded up.
-const _MSK_DBG_F64_MAX = 32;
-
-# Appends x as Rust's `{:?}` (and `{:#?}`) writes an f64: `NaN`, `inf`, `-inf`; else the shortest digits that read
-# back to x (an exact tie rounds up, as Display's), in exponent form `d.ddde<k>` when x is not 0 and |x| < 1e-4, or
-# when |x| ≥ 1e16, and positionally otherwise, with `.0` on an integer (`1.0`, `-0.0`, `0.0001`). Mirrors core's
-# `float_to_general_debug`. Grows the builder through its puts: a caller reserves _MSK_DBG_F64_MAX first.
-fn _msk_fmt_f64_debug(sb, x: f64) {
-    var bits = _msk_bits(x);
-    if (x != x) {
-        str_builder_add_cstr(sb, "NaN");
-        return 0;
-    }
-    if (bits < 0) { str_builder_putc(sb, 45); }
-    var mag = bits & 0x7FFFFFFFFFFFFFFF;
-    if (mag == 0x7FF0000000000000) {
-        str_builder_add_cstr(sb, "inf");
-        return 0;
-    }
-    if (mag == 0) {
-        str_builder_add_cstr(sb, "0.0");
-        return 0;
-    }
-    var digits[24];
-    var n, k = _msk_shortest(mag, &digits, 0);
-    var ax: f64 = mag;
-    if (ax < 0.0001 || ax >= 10000000000000000.0) {
-        str_builder_putc(sb, load8(&digits));
-        if (n > 1) {
-            str_builder_putc(sb, 46);
-            _msk_sb_digits(sb, &digits, 1, n);
-        }
-        str_builder_putc(sb, 101);
-        var ex = k - 1;
-        if (ex < 0) {
-            str_builder_putc(sb, 45);
-            ex = 0 - ex;
-        }
-        str_builder_add_int(sb, ex);
-        return 0;
-    }
-    _msk_sb_positional(sb, &digits, n, k, 1);
-    return 0;
-}
 
 # ── scalars ──
 
 # Appends x as `{:?}` writes an f64. 0, or -1.
 fn _msk_dbg_f64(a, sb, x: f64): i64 {
-    if (_msk_jw_reserve(a, sb, _MSK_DBG_F64_MAX) != 0) { return 0 - 1; }
-    _msk_fmt_f64_debug(sb, x);
-    return 0;
+    return fmt_float_debug_a(a, sb, x);
 }
 
 # Appends the C string `s` as it is (a name, a unit variant, punctuation). 0, or -1.
 fn _msk_dbg_text(a, sb, s): i64 {
-    var n = strlen(s);
-    if (_msk_jw_reserve(a, sb, n) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, s);
-    return 0;
+    return str_builder_add_cstr_a(a, sb, s);
 }
 
 # Appends the `n` bytes at `p` as `{:?}` writes a String (quoted and escaped; _msk_debug_str). At most 6 bytes per
@@ -102,7 +51,7 @@ fn _msk_dbg_indent(a, sb, depth): i64 {
     if (depth < 0 || _msk_jw_reserve(a, sb, 4 * depth) != 0) { return 0 - 1; }
     var k = 0;
     while (k < 4 * depth) {
-        str_builder_putc(sb, 32);
+        str_builder_putc_a(a, sb, 32);
         k = k + 1;
     }
     return 0;

@@ -4,10 +4,10 @@
 # Full-fidelity spiking models at millisecond timescale. They are standalone simulation tools, not part of the whole
 # brain (src/brain.cyr runs at seconds); a consumer (kiran, joshua) gives `dt_ms` from its own clock.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). Each
-# step is transcribed in the source's operation order: the Izhikevich tick's 0.5 ms Euler sub-steps (an integer count
-# from Rust's saturating `as u64`, ADR 002 row 15, then the remainder) with its single-step fast path, and the LIF
-# tick's exact solution with its refractory split. `f32::EPSILON` (the LIF τ floor) is `_MSK_GUARD_EPSILON`, 2⁻²³
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003).
+# Each step is transcribed in the source's operation order: the Izhikevich tick's 0.5 ms Euler sub-steps (an integer
+# count from Rust's saturating `as u64`, ADR 002 row 15, then the remainder) with its single-step fast path, and the
+# LIF tick's exact solution with its refractory split. `f32::EPSILON` (the LIF τ floor) is `_MSK_GUARD_EPSILON`, 2⁻²³
 # (ADR 002 row 6). The data-carrying SpikingNeuron is a tagged struct (ADR 002 row 10). The field and variant names,
 # the four Izhikevich presets and the Defaults come from src/spiking_data.cyr, generated from the source.
 
@@ -203,7 +203,7 @@ fn msk_lif_neuron_tick(p: *MskLifNeuron, input: f64, dt_ms: f64): i64 {
     var vinf: f64 = p.v_rest + ri;
     var nd: f64 = -dt;
     var q: f64 = nd / tau;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var gap: f64 = p.v - vinf;
     var ge: f64 = gap * e;
     var v1: f64 = vinf + ge;
@@ -254,11 +254,11 @@ fn msk_spiking_neuron_name(k): cstring {
 # in place): it is copied before *out is cleared.
 fn msk_spiking_neuron_izhikevich(out: *MskSpikingNeuron, n: *MskIzhikevichNeuron) {
     var t[48];
-    _msk_copy(&t, n, 48);
-    _msk_zero(out, 120);
+    memcpy(&t, n, 48);
+    memset(out, 0, 120);
     out.kind = MSK_SPIKING_NEURON_IZHIKEVICH;
     var w = out;
-    _msk_copy(w + 8, &t, 48);
+    memcpy(w + 8, &t, 48);
     return 0;
 }
 
@@ -266,11 +266,11 @@ fn msk_spiking_neuron_izhikevich(out: *MskSpikingNeuron, n: *MskIzhikevichNeuron
 # in place): it is copied before *out is cleared.
 fn msk_spiking_neuron_lif(out: *MskSpikingNeuron, n: *MskLifNeuron) {
     var t[64];
-    _msk_copy(&t, n, 64);
-    _msk_zero(out, 120);
+    memcpy(&t, n, 64);
+    memset(out, 0, 120);
     out.kind = MSK_SPIKING_NEURON_LIF;
     var w = out;
-    _msk_copy(w + 56, &t, 64);
+    memcpy(w + 56, &t, 64);
     return 0;
 }
 
@@ -343,7 +343,7 @@ fn msk_bcm_rule_update_threshold(p: *MskBcmRule, post_activity: f64, dt: f64) {
     if (p.tau_theta > 0.0) {
         var nd: f64 = -dt;
         var q: f64 = nd / p.tau_theta;
-        var e: f64 = _msk_km_cr_exp(q);
+        var e: f64 = ganita_f64_exp_cr(q);
         var a1: f64 = 1.0 - e;
         alpha = a1;
     }
@@ -432,7 +432,7 @@ const _MSK_NET_SIZE = 248;
 # Fills *out with an empty network whose buffers will come from allocator `owner`: no neurons, no synapses, the clock
 # at 0, no STDP. Mirrors `SpikingNetwork::new`.
 fn msk_spiking_network_new_a(owner, out: *MskSpikingNetwork) {
-    _msk_zero(out, _MSK_NET_SIZE);
+    memset(out, 0, _MSK_NET_SIZE);
     out.owner = owner;
     return 0;
 }
@@ -460,7 +460,7 @@ fn msk_spiking_network_drop(p: *MskSpikingNetwork) {
             off = off + 24;
         }
     }
-    _msk_zero(p, _MSK_NET_SIZE);
+    memset(p, 0, _MSK_NET_SIZE);
     return 0;
 }
 
@@ -472,7 +472,7 @@ fn msk_spiking_network_clone(dst: *MskSpikingNetwork, src: *MskSpikingNetwork): 
     var tmp[248];
     var owner = src.owner;
     if (owner == 0) { owner = msk_freelist_alloc(); }
-    _msk_copy(&tmp, src, _MSK_NET_SIZE);
+    memcpy(&tmp, src, _MSK_NET_SIZE);
     var tw = &tmp;
     var sw = src;
     store64(tw + _MSK_NET_SIZE - 8, owner);
@@ -500,7 +500,7 @@ fn msk_spiking_network_clone(dst: *MskSpikingNetwork, src: *MskSpikingNetwork): 
         }
         k = k + 1;
     }
-    _msk_copy(dst, &tmp, _MSK_NET_SIZE);
+    memcpy(dst, &tmp, _MSK_NET_SIZE);
     return Ok(0);
 }
 
@@ -527,10 +527,10 @@ fn msk_spiking_network_set_stdp(p: *MskSpikingNetwork, rule: *MskStdpRule) {
     var w = p;
     if (rule == 0) {
         p.has_stdp = 0;
-        _msk_zero(w + _MSK_NET_STDP, 32);
+        memset(w + _MSK_NET_STDP, 0, 32);
         return 0;
     }
-    _msk_copy(w + _MSK_NET_STDP, rule, 32);
+    memcpy(w + _MSK_NET_STDP, rule, 32);
     p.has_stdp = 1;
     return 0;
 }
@@ -564,7 +564,7 @@ fn msk_spiking_network_add_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron): 
     if (p.n_external + 1 > need) { need = p.n_external + 1; }
     if (p.n_spike_times + 1 > need) { need = p.n_spike_times + 1; }
     if (_msk_spiking_network_reserve(p, need) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(p.neurons + 120 * idx, _msk_buf_follow(n, old, idx, 120, p.neurons), 120);
+    memcpy(p.neurons + 120 * idx, _msk_buf_follow(n, old, idx, 120, p.neurons), 120);
     p.n_neurons = idx + 1;
     var z: f64 = 0.0;
     store64(p.inputs + 8 * p.n_inputs, z);
@@ -589,20 +589,16 @@ fn msk_spiking_network_push_neuron(p: *MskSpikingNetwork, n: *MskSpikingNeuron):
     return Ok(0);
 }
 
-# Appends InvalidCircuit's reason for a synapse from → to in a network of `n` neurons, on allocator `a`: "spiking
-# synapse {from}->{to} out of bounds (neuron count: {n})", the indices read unsigned. 0, or -1.
-fn _msk_spiking_network_synapse_reason(a, sb, from, to, n): i64 {
-    if (_msk_jw_reserve(a, sb, 16) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, "spiking synapse ");
-    var e = _msk_jw_u64(a, sb, from);
-    if (e != 0 || _msk_jw_reserve(a, sb, 2) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, "->");
-    e = _msk_jw_u64(a, sb, to);
-    if (e != 0 || _msk_jw_reserve(a, sb, 30) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, " out of bounds (neuron count: ");
-    e = _msk_jw_u64(a, sb, n);
-    if (e != 0 || _msk_jw_reserve(a, sb, 1) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, ")");
+# Appends InvalidCircuit's reason for a synapse from → to in a network of `n` neurons (_msk_sb_fit): "spiking synapse
+# {from}->{to} out of bounds (neuron count: {n})", the indices read unsigned.
+fn _msk_spiking_network_synapse_reason(sb, from, to, n) {
+    _msk_sb_cstr(sb, "spiking synapse ");
+    _msk_sb_u64(sb, from);
+    _msk_sb_cstr(sb, "->");
+    _msk_sb_u64(sb, to);
+    _msk_sb_cstr(sb, " out of bounds (neuron count: ");
+    _msk_sb_u64(sb, n);
+    _msk_sb_cstr(sb, ")");
     return 0;
 }
 
@@ -629,7 +625,7 @@ fn _msk_spiking_network_synapse_refused(from, to, n): i64 {
         var hd[24];
         var b[160];
         var sb = _msk_sb_on(&hd, &b, 160);
-        _msk_spiking_network_synapse_reason(default_alloc(), sb, from, to, n);
+        _msk_spiking_network_synapse_reason(sb, from, to, n);
         return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
     }
     return MSK_ERR_INVALID_CIRCUIT;
@@ -646,36 +642,20 @@ fn msk_spiking_network_push_synapse(p: *MskSpikingNetwork, s: *MskSpikingSynapse
     return Ok(0);
 }
 
-# Appends Rust's Display of a non-finite f64 (the only currents the input refusals print): "NaN", "inf" or "-inf".
-fn _msk_spiking_display_nonfinite(sb, x: f64) {
-    if (_msk_is_nan(x) == 1) {
-        str_builder_add_cstr(sb, "NaN");
-        return 0;
-    }
-    if (x > 0.0) {
-        str_builder_add_cstr(sb, "inf");
-        return 0;
-    }
-    str_builder_add_cstr(sb, "-inf");
-    return 0;
-}
-
-# Appends set_input's refusal reason for neuron `k` and current `c` in a network of `n` neurons, on allocator `a`:
-# "input for neuron {k} out of bounds (neuron count: {n})" for an index out of range, else "input for neuron {k} is
-# not finite: {c}". 0, or -1.
-fn _msk_spiking_network_input_reason(a, sb, k, c: f64, n): i64 {
-    if (_msk_jw_reserve(a, sb, 17) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, "input for neuron ");
-    if (_msk_jw_u64(a, sb, k) != 0 || _msk_jw_reserve(a, sb, 30) != 0) { return 0 - 1; }
+# Appends set_input's refusal reason for neuron `k` and current `c` in a network of `n` neurons (_msk_sb_fit): "input
+# for neuron {k} out of bounds (neuron count: {n})" for an index out of range, else "input for neuron {k} is not
+# finite: {c}".
+fn _msk_spiking_network_input_reason(sb, k, c: f64, n) {
+    _msk_sb_cstr(sb, "input for neuron ");
+    _msk_sb_u64(sb, k);
     if (k < 0 || k >= n) {
-        str_builder_add_cstr(sb, " out of bounds (neuron count: ");
-        if (_msk_jw_u64(a, sb, n) != 0 || _msk_jw_reserve(a, sb, 1) != 0) { return 0 - 1; }
-        str_builder_add_cstr(sb, ")");
+        _msk_sb_cstr(sb, " out of bounds (neuron count: ");
+        _msk_sb_u64(sb, n);
+        _msk_sb_cstr(sb, ")");
         return 0;
     }
-    str_builder_add_cstr(sb, " is not finite: ");
-    if (_msk_jw_reserve(a, sb, 4) != 0) { return 0 - 1; }
-    _msk_spiking_display_nonfinite(sb, c);
+    _msk_sb_cstr(sb, " is not finite: ");
+    _msk_sb_f64(sb, c);
     return 0;
 }
 
@@ -688,7 +668,7 @@ fn _msk_spiking_network_input_fail(k, c: f64, n): i64 {
         var hd[24];
         var b[160];
         var sb = _msk_sb_on(&hd, &b, 160);
-        _msk_spiking_network_input_reason(default_alloc(), sb, k, c, n);
+        _msk_spiking_network_input_reason(sb, k, c, n);
         return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
     }
     return MSK_ERR_INVALID_CIRCUIT;
@@ -709,20 +689,20 @@ fn msk_spiking_network_set_input(p: *MskSpikingNetwork, neuron, current: f64): R
         var w = p;
         if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
         if (_msk_buf_reserve(p.owner, w + _MSK_NET_EXTERNAL, n, 8) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-        _msk_zero(p.external + 8 * p.n_external, 8 * (n - p.n_external));
+        memset(p.external + 8 * p.n_external, 0, 8 * (n - p.n_external));
         p.n_external = n;
     }
     store64(p.external + 8 * neuron, current);
     return Ok(0);
 }
 
-# Appends set_inputs' refusal reason for `count` currents among `n` neurons, on allocator `a`: "{count} input
-# currents for {n} neurons". 0, or -1.
-fn _msk_spiking_network_inputs_reason(a, sb, count, n): i64 {
-    if (_msk_jw_u64(a, sb, count) != 0 || _msk_jw_reserve(a, sb, 20) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, " input currents for ");
-    if (_msk_jw_u64(a, sb, n) != 0 || _msk_jw_reserve(a, sb, 8) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, " neurons");
+# Appends set_inputs' refusal reason for `count` currents among `n` neurons (_msk_sb_fit): "{count} input currents for
+# {n} neurons".
+fn _msk_spiking_network_inputs_reason(sb, count, n) {
+    _msk_sb_u64(sb, count);
+    _msk_sb_cstr(sb, " input currents for ");
+    _msk_sb_u64(sb, n);
+    _msk_sb_cstr(sb, " neurons");
     return 0;
 }
 
@@ -733,7 +713,7 @@ fn _msk_spiking_network_inputs_refused(count, n): i64 {
         var hd[24];
         var b[160];
         var sb = _msk_sb_on(&hd, &b, 160);
-        _msk_spiking_network_inputs_reason(default_alloc(), sb, count, n);
+        _msk_spiking_network_inputs_reason(sb, count, n);
         return _msk_fail_text(MSK_ERR_INVALID_CIRCUIT, load64(sb), load64(sb + 8));
     }
     return MSK_ERR_INVALID_CIRCUIT;
@@ -756,7 +736,7 @@ fn msk_spiking_network_set_inputs(p: *MskSpikingNetwork, currents, count): Resul
     var w = p;
     if (p.owner == 0) { p.owner = msk_freelist_alloc(); }
     if (_msk_buf_reserve(p.owner, w + _MSK_NET_EXTERNAL, count, 8) != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    if (count > 0) { _msk_copy(p.external, currents, 8 * count); }
+    if (count > 0) { memcpy(p.external, currents, 8 * count); }
     p.n_external = count;
     return Ok(0);
 }
@@ -795,7 +775,7 @@ fn msk_spiking_network_last_spikes(p: *MskSpikingNetwork, n_out): i64 {
 # elements: Rust's `resize(n, None / 0.0)` on a buffer whose zero bytes are the fill.
 fn _msk_spiking_resize(slot, n, esize) {
     var len = load64(slot + 8);
-    if (len < n) { _msk_zero(load64(slot) + esize * len, esize * (n - len)); }
+    if (len < n) { memset(load64(slot) + esize * len, 0, esize * (n - len)); }
     store64(slot + 8, n);
     return 0;
 }
@@ -866,7 +846,7 @@ fn _msk_spiking_network_stdp(p: *MskSpikingNetwork, now: f64) {
                     if (dt1 >= 0.0 && dt1 < lim1) {
                         var n1: f64 = -dt1;
                         var q1: f64 = n1 / tau_plus;
-                        var e1: f64 = _msk_km_cr_exp(q1);
+                        var e1: f64 = ganita_f64_exp_cr(q1);
                         var d1: f64 = a_plus * e1;
                         dw = d1;
                     }
@@ -877,7 +857,7 @@ fn _msk_spiking_network_stdp(p: *MskSpikingNetwork, now: f64) {
                     if (dt2 >= 0.0 && dt2 < lim2) {
                         var n2: f64 = -dt2;
                         var q2: f64 = n2 / tau_minus;
-                        var e2: f64 = _msk_km_cr_exp(q2);
+                        var e2: f64 = ganita_f64_exp_cr(q2);
                         var am: f64 = -a_minus;
                         var d2: f64 = am * e2;
                         dw = d2;
@@ -939,9 +919,9 @@ fn msk_spiking_network_tick(p: *MskSpikingNetwork, dt_ms: f64): Result {
     var now: f64 = p.time_ms;
     _msk_spiking_resize(w + _MSK_NET_SPIKE_TIMES, n, 16);
     _msk_spiking_resize(w + _MSK_NET_EXTERNAL, n, 8);
-    if (n > 0) { _msk_copy(p.inputs, p.external, 8 * n); }
+    if (n > 0) { memcpy(p.inputs, p.external, 8 * n); }
     p.n_inputs = n;
-    if (n > 0) { _msk_zero(p.spiked, 8 * n); }
+    if (n > 0) { memset(p.spiked, 0, 8 * n); }
     p.n_spiked = n;
     var tol: f64 = 0.000000001;
     var due: f64 = now + tol;
@@ -1040,7 +1020,7 @@ fn msk_izhikevich_neuron_from_json_a(a, buf, n, out: *MskIzhikevichNeuron): Resu
     if (_msk_jr_f64_fields(jv, &w, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "IzhikevichNeuron", 16));
     }
-    _msk_copy(out, &w, 48);
+    memcpy(out, &w, 48);
     return Ok(0);
 }
 
@@ -1087,7 +1067,7 @@ fn msk_lif_neuron_from_json_a(a, buf, n, out: *MskLifNeuron): Result {
     if (_msk_lif_neuron_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "LifNeuron", 9));
     }
-    _msk_copy(out, &w, 64);
+    memcpy(out, &w, 64);
     return Ok(0);
 }
 
@@ -1138,7 +1118,7 @@ fn _msk_spiking_neuron_from_node(v, w): i64 {
     var kp = str_data(key);
     var kn = str_len(key);
     var pv = bayan_json_v_obj_val(v, 0);
-    _msk_zero(w, 120);
+    memset(w, 0, 120);
     if (kn == 10 && memeq(kp, "Izhikevich", 10) == 1) {
         store64(w, MSK_SPIKING_NEURON_IZHIKEVICH);
         return _msk_jr_f64_fields(pv, w + 8, 6, &_MSK_IZHIKEVICH_NEURON_FIELDS);
@@ -1161,7 +1141,7 @@ fn msk_spiking_neuron_from_json_a(a, buf, n, out: *MskSpikingNeuron): Result {
     if (_msk_spiking_neuron_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingNeuron", 13));
     }
-    _msk_copy(out, &w, 120);
+    memcpy(out, &w, 120);
     return Ok(0);
 }
 
@@ -1205,16 +1185,16 @@ fn msk_spiking_synapse_to_json(sb, s: *MskSpikingSynapse): Result {
 }
 
 # The SpikingSynapse at node `v` by serde's derive rules (every field required; by name, or the 4-entry sequence
-# form) into the 32 bytes at `w`: 1, or 0 for a refusal. An index is a JSON integer from 0 (bayan refuses one at or
-# past 2^63, a filed gap; ADR 004).
+# form) into the 32 bytes at `w`: 1, or 0 for a refusal. An index is a JSON integer from 0 to 2^64 − 1 (one past
+# the neurons is skipped, as one the caller pushes is).
 #must_use
 fn _msk_spiking_synapse_from_node(v, w): i64 {
     var form = _msk_jr_form(v, 4);
     if (form == 0) { return 0; }
     var name = &_MSK_SPIKING_SYNAPSE_FIELDS;
-    if (_msk_jr_int(_msk_jr_at(v, form, 0, name), 0, 0x7FFFFFFFFFFFFFFF, w) == 0) { return 0; }
+    if (_msk_jr_u64(_msk_jr_at(v, form, 0, name), w) == 0) { return 0; }
     name = name + strlen(name) + 1;
-    if (_msk_jr_int(_msk_jr_at(v, form, 1, name), 0, 0x7FFFFFFFFFFFFFFF, w + 8) == 0) { return 0; }
+    if (_msk_jr_u64(_msk_jr_at(v, form, 1, name), w + 8) == 0) { return 0; }
     name = name + strlen(name) + 1;
     if (_msk_jr_f64(_msk_jr_at(v, form, 2, name), w + 16) == 0) { return 0; }
     name = name + strlen(name) + 1;
@@ -1232,7 +1212,7 @@ fn msk_spiking_synapse_from_json_a(a, buf, n, out: *MskSpikingSynapse): Result {
     if (_msk_spiking_synapse_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingSynapse", 14));
     }
-    _msk_copy(out, &w, 32);
+    memcpy(out, &w, 32);
     return Ok(0);
 }
 
@@ -1266,7 +1246,7 @@ fn msk_stdp_rule_from_json_a(a, buf, n, out: *MskStdpRule): Result {
     if (_msk_jr_f64_fields(jv, &w, 4, &_MSK_STDP_RULE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "StdpRule", 8));
     }
-    _msk_copy(out, &w, 32);
+    memcpy(out, &w, 32);
     return Ok(0);
 }
 
@@ -1300,7 +1280,7 @@ fn msk_bcm_rule_from_json_a(a, buf, n, out: *MskBcmRule): Result {
     if (_msk_jr_f64_fields(jv, &w, 2, &_MSK_BCM_RULE_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BcmRule", 7));
     }
-    _msk_copy(out, &w, 16);
+    memcpy(out, &w, 16);
     return Ok(0);
 }
 
@@ -1393,14 +1373,14 @@ fn msk_spiking_network_to_json(sb, p: *MskSpikingNetwork): Result {
 }
 
 # The SpikeEvent at node `v` by serde's derive rules (both fields required; by name, or the 2-entry sequence form)
-# into the 16 bytes at `w`: 1, or 0 for a refusal. The synapse is a JSON integer from 0 (below 2^63; ADR 004).
+# into the 16 bytes at `w`: 1, or 0 for a refusal. The synapse is a JSON integer from 0 to 2^64 − 1.
 #must_use
 fn _msk_spike_event_from_node(v, w): i64 {
     var form = _msk_jr_form(v, 2);
     if (form == 0) { return 0; }
     var name = &_MSK_SPIKE_EVENT_FIELDS;
     if (_msk_jr_f64(_msk_jr_at(v, form, 0, name), w) == 0) { return 0; }
-    return _msk_jr_int(_msk_jr_at(v, form, 1, name + strlen(name) + 1), 0, 0x7FFFFFFFFFFFFFFF, w + 8);
+    return _msk_jr_u64(_msk_jr_at(v, form, 1, name + strlen(name) + 1), w + 8);
 }
 
 # The `n` elements of JSON array `v` into one of the network's buffers at `base`, by `kind` as for
@@ -1414,7 +1394,7 @@ fn _msk_spiking_network_jr_list(v, kind, base, n): i64 {
         if (kind == 0) { ok = _msk_spiking_neuron_from_node(e, base + 120 * k); }
         if (kind == 1) { ok = _msk_spiking_synapse_from_node(e, base + 32 * k); }
         if (kind == 2) { ok = _msk_jr_opt_f64(e, base + 16 * k, base + 16 * k + 8); }
-        if (kind == 3) { ok = _msk_jr_int(e, 0, 0x7FFFFFFFFFFFFFFF, base + 8 * k); }
+        if (kind == 3) { ok = _msk_jr_u64(e, base + 8 * k); }
         if (ok == 0) { return 0; }
         k = k + 1;
     }
@@ -1547,7 +1527,7 @@ fn msk_spiking_network_from_json_a(a, buf, n, out: *MskSpikingNetwork): Result {
     var r = _msk_spiking_network_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "SpikingNetwork", 14)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(out, &w, _MSK_NET_SIZE);
+    memcpy(out, &w, _MSK_NET_SIZE);
     return Ok(0);
 }
 

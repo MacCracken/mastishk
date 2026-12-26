@@ -7,10 +7,7 @@
 # round trips, a 1.x save in f32 text, a refused allocation, and the two events' text.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -202,11 +199,12 @@ fn edges() {
 fn refused_growth() {
     test_group("inflammation: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var s: MskInflammationState;
     msk_inflammation_state_default(&s);

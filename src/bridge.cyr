@@ -428,7 +428,7 @@ fn msk_brain_mood_effect_from_json_a(a, buf, n, out: *MskBrainMoodEffect): Resul
     if (_msk_jr_f64_fields(v, &w, 28, &_MSK_BRAIN_MOOD_EFFECT_FIELDS) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BrainMoodEffect", 15));
     }
-    _msk_copy(out, &w, 224);
+    memcpy(out, &w, 224);
     return Ok(0);
 }
 

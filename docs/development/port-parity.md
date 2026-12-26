@@ -4,6 +4,10 @@ The record of what the port's checks measured, milestone by milestone: the math 
 targets, the probes, then each module's parity. The port plan
 ([`mastishk-port-plan.md`](mastishk-port-plan.md)) says what to measure, and this file says what was found.
 
+Each section keeps the names, the versions and the figures of its own date. Sections 0 to 4 are the port's, on cyrius
+6.7.18. Section 5 is 2.1.0's, on 6.7.24, where the stdlib took the place of `src/crmath.cyr`, `src/fmtf.cyr`,
+`_msk_fmod`, `_msk_copy` and `_msk_zero`.
+
 ## 0. Math check: the stdlib against Rust's float semantics (M0 step 4, 2026-12-02)
 
 **Probe:** `scripts/probes/p0_math.cyr` (`cyrius build scripts/probes/p0_math.cyr build/p0_math && ./build/p0_math`,
@@ -57,7 +61,7 @@ The golden `as_u64` rows carry Rust's value below 2⁶³, and the row-15 value a
 remainder of the two bit patterns. The library's one remainder, `rem_euclid(24.0)` in `wrap_24`'s fallback, is
 therefore ported as an exact `_msk_fmod` (from hisab 3.5.0), then Rust's `r + |y|` when `r < 0`. The golden
 `rem_euclid` rows (class B: the `fmod` is exact, the add rounds once) come from Python's exact `math.fmod`. Two cyrius
-documents cover this: the fmod proposal (`cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md`)
+documents cover this: the fmod proposal (`cyrius/docs/development/proposals/archived/2026-12-02-exact-f64-fmod-and-rem-euclid.md`)
 and the issue draft task for the silent `%`.
 
 ### 0.3 The helpers the port needs (`src/mathx.cyr`, written at M0 part 2c and checked against `math.tsv`)
@@ -1331,3 +1335,21 @@ every row).
   the tag once the directory is deleted (state.md, "Next").
 - **Gates:** `scripts/gates.sh` exits 0 in 616 s, warning-free; function coverage 99% (630 of 633); fuzz ok; P5 zero
   growth in both halves; `cyrius audit` clean.
+
+## 5. 2.1.0: cyrius 6.7.24 and the stdlib's functions (2026-12-24)
+
+**What changed underneath.** `exp`, `ln`, `pow` and `cos` are ganita 1.5.1's `ganita_f64_*_cr`, the f64 text is
+`lib/float_text.cyr`'s, the exact remainder is `f64_rem_euclid`, and the JSON tree is bayan 1.11.7's. No golden value
+changed. 62 reader rows are new.
+
+| Check | Result |
+|---|---|
+| the golden corpus | 111,588 ok and 2 accepted, and 1,258 ok in the biochemistry harness: the same summaries on x86_64 ELF, `--bounds`, PE and aarch64. 2.0.2 had 111,512 ok and 16 accepted. 14 of those 16 are plain matches now: bayan reads them as serde_json does |
+| the accepted rows left | two reader rows (ADR 004): a member serde skips that holds a lone surrogate, and one that holds a string that is not UTF-8 |
+| the correctly rounded functions | `cr_verify.py`, the full sweep: 5,161,242 arguments on each of ELF, aarch64 and PE against MPFR, 0 mismatches, the same bits on the three. `tests/rounding.tcyr` keeps 60 of the hardest |
+| the stdlib's own `f64_max`, `f64_min` and `f64_clamp` | 0 differences from Rust on the golden rows, where §0 found a NaN second operand wrong: `f64_max(1, NaN)` is 1 since cyrius 6.7.21 |
+| probe 0 | §0's output, but for those NaN lines: three of 116 |
+| probe 8 | the stdlib's serde_json form and Display form equal the models' text on every double of its sweep, and 1.x's texts read to the same bits, on three targets |
+| probe 10 | 10 diagnostics where §3 has 8: 6.7.20 warns about a truth test of an f64, and 6.7.23 about `%` on one |
+| probe 7 | the plain tick 418 ns; a raw `sakshi_span_enter` filtered out +214, sakshi's own level-gated span +8, the gated helper +9 (the fastest of three runs, on a loaded machine) |
+| execution coverage | 633 of 633 functions, as at 2.0.2 |

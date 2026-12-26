@@ -1,7 +1,7 @@
 # Probe 8 (port plan §5 step 9, D6, ADR 004): JSON text for 2.0, and 1.x documents read. The inputs and expected
 # values come from scripts/probes/p8_json.py (into build/probes/p8/):
-# - floats.tsv: src/fmtf.cyr's serde_json form and Display form against serde_json 1.0.154's and Rust's text, byte for
-#   byte (2.0's writers);
+# - floats.tsv: the stdlib's serde_json form and Display form (lib/float_text.cyr) against serde_json 1.0.154's and
+#   Rust's text, byte for byte (2.x's writers);
 # - f32text.tsv: bayan_f64_parse of each 1.x f32 text (positional and exponent forms) against the nearest f64 of the
 #   text (ADR 002 row 11);
 # - doc.json: one array of those texts through bayan's value tree (bayan_json_v_parse_buf), each element's float
@@ -10,8 +10,6 @@
 #
 #   python3 -I -B scripts/probes/p8_json.py build/probes/p8
 #   cyrius build scripts/probes/p8_json.cyr build/probes/p8_json && ./build/probes/p8_json
-
-include "src/fmtf.cyr"
 
 var P8_BUF = 0;
 var P8_LEN = 0;
@@ -69,7 +67,7 @@ fn p8_say(label, n): i64 {
     return 0;
 }
 
-# fmtf's two forms against floats.tsv; returns the number of differences.
+# The stdlib's two forms against floats.tsv; returns the number of differences.
 fn p8_floats(): i64 {
     if (p8_open("build/probes/p8/floats.tsv") == 0) {
         println("p8: no build/probes/p8/floats.tsv");
@@ -93,11 +91,11 @@ fn p8_floats(): i64 {
         var jn = load64(&jl);
         var dn = load64(&dl);
         store64(sb + 8, 0);
-        _msk_fmt_f64_json(sb, x);
+        fmt_float_serde(sb, x);
         if (load64(sb + 8) != jn || memeq(load64(sb), P8_BUF + jp, jn) == 0) {
             json_ne = json_ne + 1;
             if (json_ne <= 5) {
-                print("  fmtf json ", 12);
+                print("  serde_json ", 13);
                 print(load64(sb), load64(sb + 8));
                 print(" want ", 6);
                 print(P8_BUF + jp, jn);
@@ -105,11 +103,11 @@ fn p8_floats(): i64 {
             }
         }
         store64(sb + 8, 0);
-        _msk_fmt_f64_display(sb, x);
+        fmt_float_display(sb, x);
         if (load64(sb + 8) != dn || memeq(load64(sb), P8_BUF + dp, dn) == 0) {
             disp_ne = disp_ne + 1;
             if (disp_ne <= 5) {
-                print("  fmtf display ", 15);
+                print("  display ", 10);
                 print(load64(sb), load64(sb + 8));
                 print(" want ", 6);
                 print(P8_BUF + dp, dn);
@@ -118,8 +116,8 @@ fn p8_floats(): i64 {
         }
     }
     p8_say("p8: doubles ", n);
-    p8_say("p8: fmtf serde_json form differs ", json_ne);
-    p8_say("p8: fmtf Display form differs ", disp_ne);
+    p8_say("p8: serde_json form differs ", json_ne);
+    p8_say("p8: Display form differs ", disp_ne);
     return json_ne + disp_ne;
 }
 

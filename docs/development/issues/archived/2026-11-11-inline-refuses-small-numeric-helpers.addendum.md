@@ -1,5 +1,14 @@
 <!-- Draft addendum: to be appended to cyrius/docs/development/issues/2026-11-11-inline-refuses-small-numeric-helpers.md -->
 
+**Status:** ✅ **RESOLVED** in cyrius 6.7.23 (closed here with mastishk 2.1.0).
+
+**How it was closed.** `#inline` takes a body with `if`s and a `var`, up to six parameters (it took two), and a `*T`
+parameter. This addendum was not sent: the issue was closed first. In mastishk 2.1.0 `_msk_min`, `_msk_max` and
+`_msk_clamp` (`src/mathx.cyr`) carry the attribute and are expanded at their call sites: a clamp and a min together take
+13 to 14 ns, where the called helpers took 18 to 23 ns and the stdlib's `f64_clamp` and `f64_min` 18 (x86_64). The
+receptor quiescence check, which two loops had written out, is one inlined function. The four twins' figures at 2.1.0
+are in [`benchmarks-rust-v-cyrius.md`](../../../benchmarks-rust-v-cyrius.md).
+
 ## Also measured: mastishk (2026-12-04, cyrius 6.7.18): a whole port's benchmark table, where calls are the cost
 
 mastishk 2.0.0 (Rust 1.3.0 → Cyrius, computational neuroscience) twins each of the Rust crate's 17 criterion

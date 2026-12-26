@@ -1,5 +1,11 @@
 <!-- Draft addendum: to be appended to cyrius/docs/development/issues/2026-11-09-field-store-of-struct-call-copies-a-field-argument.md -->
 
+**Status:** ✅ **RESOLVED** in cyrius 6.7.19 (closed here with mastishk 2.1.0).
+
+**How it was closed.** The reproducer below, run for 2.1.0: `h.y = p2_half(h.x);` stores {8.0, 6.0} when 6.7.18
+compiles it and {4.0, 3.0} when 6.7.24 does. This addendum was not sent: the issue was closed first. mastishk's ticks
+write through pointers and never had the shape, so nothing changed in `src/`; the rule is gone from CLAUDE.md.
+
 ## Seen again: mastishk (2026-12-02, cyrius 6.7.18)
 
 mastishk's M0 probe 2 (`mastishk/scripts/probes/p2_layout.cyr`; `docs/development/port-parity.md` §3) checks the

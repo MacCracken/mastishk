@@ -5,7 +5,7 @@
 # IL-6 and TNF-α simplified to one value). Cytokines drive sickness behaviour (fatigue, anhedonia) and deplete
 # tryptophan through the IDO enzyme, which reduces serotonin synthesis.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). The
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003). The
 # tick is transcribed in the source's operation order. The time constants are src/constants.cyr's; the field names and
 # the Default's literal come from src/inflammation_data.cyr, generated from the source.
 
@@ -58,7 +58,7 @@ fn msk_inflammation_state_tick(p: *MskInflammationState, dt: f64): Result {
     var rest: f64 = MSK_INFLAMMATION_RESTING_ACTIVATION;
     # Microglia drive cytokines.
     var qc: f64 = nd / _MSK_INFLAMMATION_CYTOKINE_TAU;
-    var ec: f64 = _msk_km_cr_exp(qc);
+    var ec: f64 = ganita_f64_exp_cr(qc);
     var c_alpha: f64 = 1.0 - ec;
     var dc: f64 = p.microglial_activation - p.cytokine_level;
     var ic: f64 = dc * c_alpha;
@@ -72,7 +72,7 @@ fn msk_inflammation_state_tick(p: *MskInflammationState, dt: f64): Result {
     var gained: f64 = excess * _MSK_INFLAMMATION_NEURO_GAIN;
     var target: f64 = _msk_min(gained, 1.0);
     var qn: f64 = nd / _MSK_INFLAMMATION_NEURO_TAU;
-    var en: f64 = _msk_km_cr_exp(qn);
+    var en: f64 = ganita_f64_exp_cr(qn);
     var n_alpha: f64 = 1.0 - en;
     var dn: f64 = target - p.neuroinflammation;
     var inn: f64 = dn * n_alpha;
@@ -80,7 +80,7 @@ fn msk_inflammation_state_tick(p: *MskInflammationState, dt: f64): Result {
     p.neuroinflammation = n;
     # Sickness behaviour follows neuroinflammation.
     var qs: f64 = nd / _MSK_INFLAMMATION_SICKNESS_TAU;
-    var es: f64 = _msk_km_cr_exp(qs);
+    var es: f64 = ganita_f64_exp_cr(qs);
     var s_alpha: f64 = 1.0 - es;
     var ds: f64 = n - p.sickness_behavior;
     var isk: f64 = ds * s_alpha;
@@ -88,7 +88,7 @@ fn msk_inflammation_state_tick(p: *MskInflammationState, dt: f64): Result {
     p.sickness_behavior = sk;
     # Microglia return toward their surveillant state.
     var qm: f64 = nd / _MSK_INFLAMMATION_MICROGLIA_TAU;
-    var em: f64 = _msk_km_cr_exp(qm);
+    var em: f64 = ganita_f64_exp_cr(qm);
     var dm: f64 = p.microglial_activation - rest;
     var km: f64 = dm * em;
     var m: f64 = rest + km;

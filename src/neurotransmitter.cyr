@@ -6,7 +6,7 @@
 # (0.0–1.0, relative concentration) and kinetic parameters for synthesis and clearance; dopamine also has a phasic
 # burst (−1.0 to +1.0), the reward prediction error signal.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). Each
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003). Each
 # method is transcribed in the source's operation order. The defaults come from src/neurotransmitter_data.cyr,
 # generated from the source's literals.
 
@@ -126,7 +126,7 @@ fn _msk_transmitter_state_tick_unchecked(p: *MskTransmitterState, dt: f64) {
     var rate: f64 = p.clearance_rate;
     if (diff > 0.0) { rate = p.synthesis_rate; }
     var nr: f64 = -rate;
-    var e: f64 = _msk_km_cr_exp(nr * dt);
+    var e: f64 = ganita_f64_exp_cr(nr * dt);
     var lv: f64 = p.level + diff * (1.0 - e);
     var c: f64 = _msk_clamp(lv, 0.0, 1.0);
     p.level = c;
@@ -224,7 +224,7 @@ fn msk_neurotransmitter_profile_tick_all(p: *MskNeurotransmitterProfile, dt: f64
         k = k + 1;
     }
     var nd: f64 = -dt;
-    var e: f64 = _msk_km_cr_exp(nd / 0.5);
+    var e: f64 = ganita_f64_exp_cr(nd / 0.5);
     var ph: f64 = p.dopamine_phasic * e;
     p.dopamine_phasic = ph;
     return Ok(0);
@@ -473,7 +473,7 @@ fn _msk_ntp_from_node(v, w): i64 {
     if (tag == JTAG_OBJ) {
         if (_msk_jr_form(v, 13) != 1) { return 0; }
         while (k < 13) {
-            var fv = bayan_json_v_obj_get_by_cstr(v, _msk_ntp_field_name(k));
+            var fv = _msk_jr_member(v, _msk_ntp_field_name(k));
             if (fv == 0) {
                 if (k < 10) { return 0; }
             } elif (_msk_ntp_read_field(fv, w, k) == 0) {

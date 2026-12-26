@@ -1,6 +1,6 @@
 # Usage guide
 
-> Patterns, philosophy and code examples for mastishk 2.0 (Cyrius)
+> Patterns, philosophy and code examples for mastishk 2.x (Cyrius)
 
 This is 1.3.0's usage guide with the Rust replaced by Cyrius. Coming from the Rust crate,
 [the migration guide](migration-2.0.md) maps each kind of call.
@@ -51,8 +51,7 @@ var r = main();
 sys_exit_group(r);
 ```
 
-The stdlib's `fmt_float_buf` can print the other digit for a value within an ulp of a rounding midpoint, where Rust's
-`{:.2}` is exact ([the examples' note](../examples/README.md#how-they-are-checked)).
+The stdlib's `fmt_float_buf` prints the digits of Rust's `{:.2}`: the exact value, rounded half to even.
 
 ## Philosophy
 
@@ -324,15 +323,15 @@ msk_brain_state_drop(&restored);
 msk_brain_state_drop(&brain);
 ```
 
-The text is serde_json's, byte for byte, so documents move between 1.3.0 and 2.0:
-- **1.3.0's documents load into 2.0.** Their f32 values are read as the nearest f64 of the text.
-- **Rust reads 2.0's documents.** 2.0 writes 1.3.0's keys in 1.3.0's order, and Rust reads each value as an f32.
+The text is serde_json's, byte for byte, so documents move between 1.3.0 and 2.x:
+- **1.3.0's documents load into 2.x.** Their f32 values are read as the nearest f64 of the text.
+- **Rust reads 2.x's documents.** 2.x writes 1.3.0's keys in 1.3.0's order, and Rust reads each value as an f32.
 - **Older saves load.** A field that a save predates takes its default, as `#[serde(default)]` did.
 
 A reader that is refused returns `Err(MSK_ERR_DESERIALIZE)` and leaves its output untouched.
 
 `msk_brain_state_from_json` builds the document's value tree on the global heap, which never frees. That is fine for
-a one-off restore, but each read keeps its tree: about 39 KB for this 6.6 KB brain document. To read many documents,
+a one-off restore, but each read keeps its tree: about 34 KB for this 6.6 KB brain document. To read many documents,
 use the `_a` form with an arena, reset before each read. A tree too large for the arena is
 `Err(MSK_ERR_OUT_OF_MEMORY)`, not `Err(MSK_ERR_DESERIALIZE)`. A growable arena takes more room instead:
 

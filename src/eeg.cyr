@@ -5,7 +5,7 @@
 # sleep, meditation, memory encoding; alpha (8–12 Hz): relaxed wakefulness, eyes closed; beta (12–30 Hz): active
 # thinking, focused attention; gamma (30–100 Hz): active processing, perceptual binding.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). The
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003). The
 # names and the Default's literal come from src/eeg_data.cyr, generated from the source.
 
 # ── the band ──
@@ -103,7 +103,7 @@ fn msk_eeg_state_tick_toward(p: *MskEegState, target: *MskEegState, dt: f64): Re
     if (is_err_result(t) == 1) { return Err(v); }
     var k: f64 = -0.5;
     var q: f64 = k * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var a: f64 = 1.0 - e;
     var w = p;
     var tw = target;

@@ -3,14 +3,11 @@
 #
 # tests/golden/debug.tsv compares `{:?}` of 9,498 doubles and the derived Debug of each shape with the Python model,
 # which debug_xcheck.py checks against rustc's own output (pravash's recordings). Here: the writers never abort (a
-# refused grow returns -1 and writes nothing), the reserve bounds the longest f64 texts, the forms no row reaches (an
-# empty struct and tuple, three levels of nesting, the scalar helpers), and the texts pinned whole.
+# refused grow returns -1 and writes nothing), the longest f64 texts, the forms no row reaches (an empty struct and
+# tuple, three levels of nesting, the scalar helpers), and the texts pinned whole.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/json.cyr"
@@ -127,15 +124,16 @@ fn layout() {
 fn refused_growth() {
     test_group("debug: a refused grow returns -1, never exits");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     assert_eq(_msk_dbg_text(a, sb, "Some"), 0, "four bytes fit");
-    var x: f64 = 0.5;
-    assert_eq(_msk_dbg_f64(a, sb, x), 0 - 1, "an f64 needs 32: refused");
+    var x: f64 = 0.125;
+    assert_eq(_msk_dbg_f64(a, sb, x), 0 - 1, "an f64's five bytes: refused");
     assert_eq(_msk_dbg_str(a, sb, "PFC", 3), 0 - 1, "a string needs 20: refused");
     assert_eq(_msk_dbg_indent(a, sb, 2), 0 - 1, "8 spaces: refused");
     var w[32];
@@ -145,18 +143,12 @@ fn refused_growth() {
     return 0;
 }
 
-# The reserve covers the longest `{:?}` texts with no grow: the builder's buffer never moves.
-fn reserve_bounds() {
-    test_group("debug: the reserve covers the longest f64 texts");
-    var sb = str_builder_new();
-    var a = default_alloc();
-    assert_eq(_msk_jw_reserve(a, sb, 3 * _MSK_DBG_F64_MAX), 0, "room for three f64s");
-    var before = load64(sb);
-    _msk_dbg_f64(a, sb, f_of(0x8010000000000000));
-    _msk_dbg_f64(a, sb, f_of(0xBF202E85BE180B74));
-    _msk_dbg_f64(a, sb, f_of(0xC3361F49F6EF7C2C));
-    assert(load64(sb + 8) <= 3 * _MSK_DBG_F64_MAX, "within the bound");
-    assert_eq(load64(sb), before, "the buffer never moved");
+# The longest `{:?}` texts: a negative subnormal's exponent form, and 17 digits in both positional ranges.
+fn longest() {
+    test_group("debug: the longest f64 texts");
+    assert_eq(holds(dbg_of(f_of(0x8010000000000001)), "-2.225073858507202e-308"), 1, "past -MIN_POSITIVE");
+    assert_eq(holds(dbg_of(f_of(0xBF202E85BE180B74)), "-0.00012345678901234567"), 1, "-0.00012345678901234567");
+    assert_eq(holds(dbg_of(f_of(0xC3361F49F6EF7C2C)), "-6226852023598124.0"), 1, "a large integer");
     return 0;
 }
 
@@ -166,7 +158,7 @@ fn main() {
     floats();
     layout();
     refused_growth();
-    reserve_bounds();
+    longest();
     return assert_summary();
 }
 

@@ -1,5 +1,5 @@
 """Probe 3's reference: Rust std's BinaryHeap sift algorithm, transcribed (the heap proposal's model,
-cyrius/docs/development/proposals/2026-12-02-stdlib-binary-heap.md), on mastishk 1.3.0's SpikeEvent order, driven by
+cyrius/docs/development/proposals/archived/2026-12-02-stdlib-binary-heap.md), on mastishk 1.3.0's SpikeEvent order, driven by
 the same generator as scripts/probes/p3_spike_heap.cyr. It prints the same trace. Nothing here runs Rust (ADR 001).
 
     python3 -I -B scripts/probes/p3_spike_heap.py <mode> <seed> <K> <M> > build/probes/p3.ref

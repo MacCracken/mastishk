@@ -24,22 +24,25 @@ jobs:
         # the pin and hand it to the canonical upstream installer, which
         # fetches + lays out $HOME/.cyrius/{bin,lib}. Do NOT hand-roll
         # curl+tar+cp — scripts/install.sh is the supported entry point
-        # (matches patra / sigil).
+        # (matches patra / sigil). Fetched to a file first: piped straight
+        # into sh, a failed fetch would run nothing and still pass.
         run: |
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
-        # --features biochemistry: rasayan 2.0.1 (port plan D5) is locked and vendored too.
+        # --features biochemistry: rasayan (port plan D5) is locked and vendored too.
         run: cyrius deps --locked --features biochemistry
 
       - name: Reference corpus
         # The golden corpus is generated, never committed (port plan D2): regenerate it, prove it matches the
-        # committed digests, re-verify its class-C rows against MPFR, and check the vendored primitives.
+        # committed digests, re-verify its class-C rows against MPFR, and check the tests' hardest roundings and the
+        # vendored escape table (which needs ../pravash and says so when it is absent).
         # Python 3 (stdlib) and MPFR (libmpfr.so.6) only; no Rust anywhere (ADR 001).
         run: |
           set -e
@@ -48,7 +51,7 @@ jobs:
           python3 -I -B scripts/oracle/gen.py --check .
           python3 -I -B scripts/oracle/gen.py --write .
           python3 -I -B scripts/oracle/mpfr_ref.py --check .
-          python3 -I -B scripts/vendor_crmath.py . --check
+          python3 -I -B scripts/oracle/rounding_cases.py --check
           python3 -I -B scripts/vendor_str_debug.py . --check
           cyrius distlib --check
 
@@ -77,6 +80,12 @@ jobs:
             build/test.log build/test-bounds.log)
           echo "mastishk warning lines: $w"
           [ "$w" -eq 0 ]
+
+      - name: Test, logging with MASTISHK_LOG set
+        # The logging suite asks the environment what msk_log_init must answer, and the step above leaves the variable
+        # unset. Here it must answer TRACE where the default is INFO, DEBUG or ERROR, so an init that never read the
+        # variable fails.
+        run: MASTISHK_LOG=mastishk=trace cyrius test tests/logging.tcyr
 
       # The rest of scripts/gates.sh that runs on one x86_64 runner. The gates also run the corpus, the example and
       # the probes on PE (wine) and aarch64 (qemu), and the cross-checks against sibling checkouts; those stay local.

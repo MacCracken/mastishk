@@ -12,7 +12,7 @@
 # - AccState — anterior cingulate: conflict monitoring, effort allocation;
 # - InsulaState — interoceptive cortex: body awareness, disgust, pain.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003).
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003).
 # Each tick is transcribed in the source's operation order. The field names and each Default's literal come from
 # src/regions_data.cyr, generated from the source.
 
@@ -23,7 +23,7 @@
 fn _msk_region_relax(x: f64, target: f64, rate: f64, dt: f64): f64 {
     var nr: f64 = -rate;
     var q: f64 = nr * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var a: f64 = 1.0 - e;
     var gap: f64 = target - x;
     var step: f64 = gap * a;
@@ -975,7 +975,7 @@ fn msk_locus_coeruleus_state_tick_toward(p: *MskLocusCoeruleusState, resting_ton
     if (is_err_result(t) == 1) { return Err(v); }
     var nd: f64 = -dt;
     var q: f64 = nd / 0.3;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var ph: f64 = p.phasic_burst * e;
     p.phasic_burst = ph;
     var tn: f64 = _msk_region_relax(p.tonic_rate, resting_tonic, 0.05, dt);
@@ -1105,7 +1105,7 @@ fn msk_raphe_state_tick_with_autoreceptor(p: *MskRapheState, serotonin_level: f6
     if (is_err_result(t) == 1) { return Err(v); }
     var k: f64 = -0.05;
     var q: f64 = k * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var alpha: f64 = 1.0 - e;
     var half: f64 = serotonin_level * 0.5;
     var avail: f64 = _msk_max(ht1a_availability, 0.0);
@@ -1214,7 +1214,7 @@ fn msk_acc_state_tick(p: *MskAccState, dt: f64): Result {
     if (is_err_result(t) == 1) { return Err(v); }
     var k: f64 = -0.15;
     var q: f64 = k * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var alpha: f64 = 1.0 - e;
     var gc: f64 = 0.1 - p.conflict_signal;
     var sc: f64 = gc * alpha;
@@ -1361,7 +1361,7 @@ fn msk_insula_state_tick(p: *MskInsulaState, dt: f64): Result {
 fn msk_insula_state_update_from_body(p: *MskInsulaState, autonomic_sympathetic: f64, sickness: f64, dt: f64) {
     var k: f64 = -0.1;
     var q: f64 = k * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var alpha: f64 = 1.0 - e;
     var s3: f64 = autonomic_sympathetic * 0.3;
     var k2: f64 = sickness * 0.2;

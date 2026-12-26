@@ -6,10 +6,7 @@
 # tests/parity_biochemistry.tcyr is: rasayan's bundle stays out of tests/mastishk.bcyr.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"

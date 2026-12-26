@@ -4,15 +4,15 @@
 
 Declare mastishk in your `cyrius.cyml`, then include the bundle of the profile you need:
 - **`[lib]`:** `dist/mastishk.cyr` holds the science and logging.
-- **`[lib.biochemistry]`:** `dist/mastishk-biochemistry.cyr` adds precursor-driven synthesis. Declare rasayan 2.0.1
+- **`[lib.biochemistry]`:** `dist/mastishk-biochemistry.cyr` adds precursor-driven synthesis. Declare rasayan 2.1.0
   too, and include its bundle first.
 
-`cyrius deps` vendors the bundle into `lib/`, with the stdlib modules it needs:
+It needs cyrius 6.7.23 or later. `cyrius deps` vendors the bundle into `lib/`, with the stdlib modules it needs:
 
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.2"
+tag = "2.1.0"
 modules = ["dist/mastishk.cyr"]
 ```
 

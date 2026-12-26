@@ -8,11 +8,10 @@
 #
 # ── writers ──
 # Each appends to a str_builder `sb` and takes the allocator `a` the builder grows on (lib/alloc.cyr; `default_alloc()`
-# for a builder from str_builder_new), as lib/str.cyr's `_a` forms do. It first reserves room for the most it can
-# write through the non-aborting grow (`_sb_grow_a`), then writes: once the room is there, the puts underneath (the
-# vendored printer's, lib/str.cyr's escaper's) never grow the builder, so they never reach lib/str.cyr's `_sb_die`,
-# which exits the process when a grow is refused. Each returns 0, or -1 when the room was refused, having written
-# nothing; a codec ORs the results and returns Err(MSK_ERR_OUT_OF_MEMORY) for a nonzero total:
+# for a builder from str_builder_new), as lib/str.cyr's `_a` forms do. A write of one piece is the stdlib's `_a` form,
+# which answers -1 when the grow is refused; one of several pieces first reserves room for all of them, so a refusal
+# leaves none of it written. Never the plain forms: they end the process when a grow is refused. Each returns 0, or -1
+# having written nothing; a codec ORs the results and returns Err(MSK_ERR_OUT_OF_MEMORY) for a nonzero total:
 #
 #     var e = _msk_jw_byte(a, sb, 123);
 #     e = e | _msk_jw_key(a, sb, "level", 1);
@@ -20,14 +19,14 @@
 #     e = e | _msk_jw_byte(a, sb, 125);
 #     if (e != 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
 #
-# The forms are serde_json's: an f64 by fmtf's serde_json form (`null` for NaN and ±inf: serde_json writes them so and
-# refuses them on read); a string with serde_json's escapes (`\"` `\\` `\b` `\t` `\n` `\f` `\r`, `\u00xx` in lowercase
-# hex for the other bytes below 0x20, everything else, DEL and UTF-8 included, as is); integers in decimal, a usize as
-# unsigned; `true` / `false`; None as `null`; a fixed array or a Vec as a JSON array; a unit enum variant as its name in
-# quotes. Under D1 every f32 field of 1.3.0 is an f64, written as an f64 (ADR 005).
+# The forms are serde_json's: an f64 by lib/float_text.cyr's serde_json form (`null` for NaN and ±inf: serde_json
+# writes them so and refuses them on read); a string with serde_json's escapes (`\"` `\\` `\b` `\t` `\n` `\f` `\r`,
+# `\u00xx` in lowercase hex for the other bytes below 0x20, everything else, DEL and UTF-8 included, as is); integers
+# in decimal, a usize as unsigned; `true` / `false`; None as `null`; a fixed array or a Vec as a JSON array; a unit enum
+# variant as its name in quotes. Under D1 every f32 field of 1.3.0 is an f64, written as an f64 (ADR 005).
 
-# The most bytes fmtf's serde_json form writes for one f64 (24: `-2.2250738585072014e-308`), rounded up.
-const _MSK_JW_F64_MAX = 32;
+# The most bytes one f64's serde_json text takes (`-2.2250738585072014e-308`).
+const _MSK_JW_F64_MAX = 24;
 
 # Reserves room for `n` more bytes in `sb` on allocator `a`: 0, or -1 when the allocator refused it.
 #must_use
@@ -38,9 +37,7 @@ fn _msk_jw_reserve(a, sb, n): i64 {
 
 # Appends the byte `c` (`{`, `}`, `[`, `]`, `,`). 0, or -1.
 fn _msk_jw_byte(a, sb, c): i64 {
-    if (_msk_jw_reserve(a, sb, 1) != 0) { return 0 - 1; }
-    str_builder_putc(sb, c);
-    return 0;
+    return str_builder_putc_a(a, sb, c);
 }
 
 # Appends `"name":` (C string `name`, a Rust field name: no escapes needed), preceded by a comma unless `first` is 1.
@@ -48,65 +45,44 @@ fn _msk_jw_byte(a, sb, c): i64 {
 fn _msk_jw_key(a, sb, name, first): i64 {
     var n = strlen(name);
     if (_msk_jw_reserve(a, sb, n + 4) != 0) { return 0 - 1; }
-    if (first != 1) { str_builder_putc(sb, 44); }
-    str_builder_putc(sb, 34);
-    str_builder_add_cstr(sb, name);
-    str_builder_putc(sb, 34);
-    str_builder_putc(sb, 58);
+    if (first != 1) { str_builder_putc_a(a, sb, 44); }
+    str_builder_putc_a(a, sb, 34);
+    str_builder_add_cstr_a(a, sb, name);
+    str_builder_add_cstr_a(a, sb, "\":");
     return 0;
 }
 
 # Appends x as serde_json writes an f64 (`null` for NaN and ±inf). 0, or -1.
 fn _msk_jw_f64(a, sb, x: f64): i64 {
-    if (_msk_jw_reserve(a, sb, _MSK_JW_F64_MAX) != 0) { return 0 - 1; }
-    _msk_fmt_f64_json(sb, x);
-    return 0;
+    return fmt_float_serde_a(a, sb, x);
 }
 
-# Appends the `n` bytes at `p` (UTF-8: a Rust String) as a JSON string, escaped as serde_json escapes it. At most 6
-# bytes per byte plus the quotes. 0, or -1.
+# Appends the `n` bytes at `p` (UTF-8: a Rust String) as a JSON string, escaped as serde_json escapes it. 0, or -1.
 fn _msk_jw_str(a, sb, p, n): i64 {
-    if (n < 0 || _msk_jw_reserve(a, sb, 6 * n + 2) != 0) { return 0 - 1; }
+    if (n < 0) { return 0 - 1; }
     var t[16];
     store64(&t, p);
     store64(&t + 8, n);
-    str_builder_add_json_str(sb, &t);
-    return 0;
+    return str_builder_add_json_str_a(a, sb, &t);
 }
 
 # Appends the word `n` as an unsigned decimal (a Rust usize or u32: a usize at or past 2^63 is a negative i64 here).
 # 0, or -1.
 fn _msk_jw_u64(a, sb, n): i64 {
     if (_msk_jw_reserve(a, sb, 20) != 0) { return 0 - 1; }
-    if (n >= 0) {
-        str_builder_add_int(sb, n);
-        return 0;
-    }
-    # n read unsigned is v = 2^64 + n: write v / 10, then its last digit. (v >> 1) / 5 = v / 10, with the shift made
-    # logical by the mask; v - 10 * (v / 10) wraps to the digit.
-    var q = ((n >> 1) & 0x7FFFFFFFFFFFFFFF) / 5;
-    var d = n - q * 10;
-    str_builder_add_int(sb, q);
-    str_builder_putc(sb, 48 + d);
+    _msk_sb_u64(sb, n);
     return 0;
 }
 
 # Appends `true` when `b` is nonzero, else `false` (a Rust bool). 0, or -1.
 fn _msk_jw_bool(a, sb, b): i64 {
-    if (_msk_jw_reserve(a, sb, 5) != 0) { return 0 - 1; }
-    if (b != 0) {
-        str_builder_add_cstr(sb, "true");
-    } else {
-        str_builder_add_cstr(sb, "false");
-    }
-    return 0;
+    if (b != 0) { return str_builder_add_cstr_a(a, sb, "true"); }
+    return str_builder_add_cstr_a(a, sb, "false");
 }
 
 # Appends `null` (Rust's None). 0, or -1.
 fn _msk_jw_null(a, sb): i64 {
-    if (_msk_jw_reserve(a, sb, 4) != 0) { return 0 - 1; }
-    str_builder_add_cstr(sb, "null");
-    return 0;
+    return str_builder_add_cstr_a(a, sb, "null");
 }
 
 # Appends an Option<f64>: `null` when `has` is 0, else x as an f64. 0, or -1.
@@ -118,21 +94,21 @@ fn _msk_jw_opt_f64(a, sb, has, x: f64): i64 {
 # Appends the `n` f64s at `p` as a JSON array (a Rust `[f32; N]` or `Vec<f32>`, D1). 0, or -1.
 fn _msk_jw_f64_array(a, sb, p, n): i64 {
     if (n < 0 || _msk_jw_reserve(a, sb, n * (_MSK_JW_F64_MAX + 1) + 2) != 0) { return 0 - 1; }
-    str_builder_putc(sb, 91);
+    str_builder_putc_a(a, sb, 91);
     var k = 0;
     while (k < n) {
-        if (k > 0) { str_builder_putc(sb, 44); }
+        if (k > 0) { str_builder_putc_a(a, sb, 44); }
         var x: f64 = load64(p + 8 * k);
-        _msk_fmt_f64_json(sb, x);
+        fmt_float_serde_a(a, sb, x);
         k = k + 1;
     }
-    str_builder_putc(sb, 93);
+    str_builder_putc_a(a, sb, 93);
     return 0;
 }
 
 # Appends a struct of `n` f64 fields at `w`, named by the NUL-separated list `names` (Rust's declaration order), as
 # serde_json writes it, one JSON object: 0, or -1 when the builder could not grow. After a refusal the later writes
-# whose reserve still fits go on, so on -1 the builder holds no document to read (the codecs return
+# that still fit go on, so on -1 the builder holds no document to read (the codecs return
 # Err(MSK_ERR_OUT_OF_MEMORY)). The writer counterpart of _msk_jr_f64_fields.
 fn _msk_jw_f64_fields(a, sb, w, n, names): i64 {
     var e = _msk_jw_byte(a, sb, 123);
@@ -155,9 +131,9 @@ fn _msk_jw_f64_fields(a, sb, w, n, names): i64 {
 fn _msk_jw_unit(a, sb, name): i64 {
     var n = strlen(name);
     if (_msk_jw_reserve(a, sb, n + 2) != 0) { return 0 - 1; }
-    str_builder_putc(sb, 34);
-    str_builder_add_cstr(sb, name);
-    str_builder_putc(sb, 34);
+    str_builder_putc_a(a, sb, 34);
+    str_builder_add_cstr_a(a, sb, name);
+    str_builder_putc_a(a, sb, 34);
     return 0;
 }
 
@@ -180,31 +156,29 @@ fn _msk_name_at(names, count, k): cstring {
 # state on the stack, so a read writes none of bayan's globals; an arena reset per document keeps nothing past what the
 # caller resets) and apply serde's derive rules, as serde_json 1.0.154 applies them (tests/golden/json.tsv;
 # scripts/oracle/json_xcheck.py compares the model with serde_json's own decisions):
-# - a struct reads from an object, by field name (any order; unknown fields ignored, however deep) or from an array of
-#   exactly its field count (by position, serde's sequence form); a missing field (unless the codec has a default for
-#   it), a field of the wrong JSON type, a repeated field, or a key that is not valid UTF-8 refuses the document;
-# - an f64 takes a JSON float or integer, never `null`, and never a number that parsed to ±inf (`1e400`; bayan reads
-#   it as ±inf, serde_json refuses it). bayan's parse is correctly rounded, where serde_json's (no `float_roundtrip`)
+# - a struct reads from an object, by field name (any order; unknown fields ignored, whatever they hold) or from an
+#   array of exactly its field count (by position, serde's sequence form); a missing field (unless the codec has a
+#   default for it), a field given twice or a field of the wrong JSON type refuses the document;
+# - an f64 takes a JSON float or integer of any size, never `null`, and never a number past the largest double (`1e400`;
+#   serde_json: "number out of range"). bayan's parse is correctly rounded, where serde_json's (no `float_roundtrip`)
 #   misrounds some, so the value is the correctly rounded one; a 1.x document's f32 text reads as the nearest f64 of
 #   that text (ADR 002 row 11);
-# - an integer field takes a JSON integer in its type's range, never a float (`1.0`, `1e2`);
+# - an integer field takes a JSON integer in its type's range, never a float (`1.0`, `1e2`, `-0`);
 # - a bool takes `true` or `false` only;
-# - a string must be valid UTF-8 once decoded (a lone surrogate escape refuses);
-# - Option<f64>: `null` is None, anything else an f64;
-# - a raw control byte (U+0000–U+001F unescaped) in any string, read or not, refuses the document (serde_json scans
-#   every string; bayan accepts them: its filed issue). An unread string's UTF-8 is not checked, as serde_json skips
-#   it unread.
+# - a string is valid UTF-8 with no raw control byte (U+0000–U+001F unescaped): bayan refuses a document holding any
+#   other, read or not;
+# - Option<f64>: `null` is None, anything else an f64.
 # A refusal is a 0 from each helper; a codec returns Err(MSK_ERR_DESERIALIZE). A tree the allocator refuses is
-# Err(MSK_ERR_OUT_OF_MEMORY) from the parse, before any field is read (audit J1). Where bayan refuses what serde_json
-# reads — a repeated key in an unread member, an integer outside i64 (at or past 2^63, or below −2^63), nesting past
-# 128 levels in an unread member, a lone surrogate escape in an unread string — the document is refused, and an
-# integer `-0` reads as +0 (serde_json: −0.0 for an f64, a refusal for an integer). Each is a filed bayan issue and an
-# ADR 004 mapped row; none appears in a document serde_json writes. So is the stdlib's float parse under bayan, which
-# keeps six digits of an exponent: a token of about 100 KB whose 7-digit exponent its mantissa's offset brings back in
-# range reads as if the exponent were cut (a filed cyrius issue; audit J7).
+# Err(MSK_ERR_OUT_OF_MEMORY) from the parse, before any field is read (audit J1). What serde_json reads and these
+# helpers refuse (ADR 004) is only in a member the type ignores: nesting that takes the document past _MSK_JR_DEPTH
+# levels, a lone surrogate escape, and a string or a nested key that is not UTF-8.
+
+# The deepest nesting a document may have. serde_json has no limit in a member it ignores; no document mastishk writes
+# nests past 7 levels. Each level costs bayan's reader up to about 1 KiB of the calling thread's stack.
+const _MSK_JR_DEPTH = 512;
 
 # 1 when the `n` bytes at `p` are well-formed UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing past
-# U+10FFFF), else 0: no ill-formed subpart (_msk_utf8_next).
+# U+10FFFF), else 0: no ill-formed subpart (_msk_utf8_next). For a text the caller gives; bayan checks a document's.
 #must_use
 fn _msk_utf8_valid(p, n): i64 {
     var cpw[8];
@@ -213,29 +187,6 @@ fn _msk_utf8_valid(p, n): i64 {
         var k = _msk_utf8_next(p, n, i, &cpw);
         if (load64(&cpw) < 0) { return 0; }
         i = i + k;
-    }
-    return 1;
-}
-
-# 1 when no string in the `n`-byte document at `buf` holds a raw control byte (RFC 8259 §7; serde_json refuses one,
-# read or not; bayan does not, and once decoded it can't be told from its escape), else 0.
-#must_use
-fn _msk_jr_raw_ok(buf, n): i64 {
-    var inside = 0;
-    var i = 0;
-    while (i < n) {
-        var c = load8(buf + i);
-        if (inside == 1) {
-            if (c < 32) { return 0; }
-            if (c == 92) {
-                i = i + 1;
-            } elif (c == 34) {
-                inside = 0;
-            }
-        } elif (c == 34) {
-            inside = 1;
-        }
-        i = i + 1;
     }
     return 1;
 }
@@ -249,16 +200,17 @@ fn _msk_jr_oom_text(msg): i64 {
 }
 
 # The value tree of the `n`-byte document at `buf`, built on allocator `a`: Ok(the tree), or
-# Err(MSK_ERR_DESERIALIZE) when it is not one JSON value (or holds a raw control byte in a string), or
-# Err(MSK_ERR_OUT_OF_MEMORY) when `a` refused part of the tree: an arena too small for the document is not a
-# malformed document (audit J1). The parser's state is a stack local (bayan's reentrant form), so a read writes none
-# of bayan's globals: its `bayan_json_last_error()` slots keep what the caller's own parse last left there.
+# Err(MSK_ERR_DESERIALIZE) when it is not one JSON value, or Err(MSK_ERR_OUT_OF_MEMORY) when `a` refused part of the
+# tree: an arena too small for the document is not a malformed document (audit J1). A key given twice and a number past
+# the largest double stay in the tree, since serde_json ignores both in a member it does not read: _msk_jr_member and
+# _msk_jr_f64 refuse them in one it does. The parser's state is a stack local (bayan's reentrant form), so a read writes
+# none of bayan's globals: its `bayan_json_last_error()` slots keep what the caller's own parse last left there.
 #must_use
 fn _msk_jr_doc(a, buf, n): Result {
     if (buf == 0 || n < 0) { return Err(MSK_ERR_DESERIALIZE); }
-    if (_msk_jr_raw_ok(buf, n) == 0) { return Err(MSK_ERR_DESERIALIZE); }
     var ps[_JP_STATE_SIZE];
-    var v = bayan_json_v_parse_ctx_a(a, &ps, buf, n);
+    var opts = JSON_OPT_KEEP_DUPLICATES | JSON_OPT_KEEP_OUT_OF_RANGE;
+    var v = bayan_json_v_parse_opts_a(a, &ps, buf, n, opts, _MSK_JR_DEPTH);
     if (v != 0) { return Ok(v); }
     if (_msk_jr_oom_text(bayan_json_state_error(&ps)) == 1) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     return Err(MSK_ERR_DESERIALIZE);
@@ -272,36 +224,42 @@ fn _msk_jr_parse(a, buf, n): i64 {
     return v;
 }
 
-# The form of struct node `v` with `nfields` fields: 1 an object whose keys are valid UTF-8, 2 an array of exactly
-# `nfields` elements (serde's sequence form), 0 anything else.
+# The form of struct node `v` with `nfields` fields: 1 an object, 2 an array of exactly `nfields` elements (serde's
+# sequence form), 0 anything else.
 #must_use
 fn _msk_jr_form(v, nfields): i64 {
     if (v == 0) { return 0; }
     var t = bayan_json_v_tag(v);
-    if (t == JTAG_OBJ) {
-        var k = 0;
-        var nk = bayan_json_v_obj_len(v);
-        while (k < nk) {
-            var key = bayan_json_v_obj_key(v, k);
-            if (_msk_utf8_valid(str_data(key), str_len(key)) == 0) { return 0; }
-            k = k + 1;
-        }
-        return 1;
-    }
+    if (t == JTAG_OBJ) { return 1; }
     if (t == JTAG_ARR && bayan_json_v_arr_len(v) == nfields) { return 2; }
     return 0;
 }
 
-# Field `i`, named `name` (a C string), of struct node `v` in `form`: its value node, or 0 when absent.
+# The node _msk_jr_member answers for a key given twice: its tag, -1, is no JSON value's, so every reader refuses it,
+# an Option's and a defaulted field's too (serde: "duplicate field").
+var _MSK_JR_TWICE: i64[2] = { 0 - 1, 0 };
+
+# The member of object node `v` named `name` (a C string): its value node, 0 when it is absent (a codec applies its
+# serde default there), or &_MSK_JR_TWICE, which no reader accepts, when it is given twice.
+#must_use
+fn _msk_jr_member(v, name): i64 {
+    var x = bayan_json_v_obj_get_by_cstr(v, name);
+    if (x != 0 && bayan_json_v_obj_count_by_cstr(v, name) != 1) { return &_MSK_JR_TWICE; }
+    return x;
+}
+
+# Field `i`, named `name` (a C string), of struct node `v` in `form`: _msk_jr_member's answer for an object, the
+# element (0 when absent) for an array.
 #must_use
 fn _msk_jr_at(v, form, i, name): i64 {
-    if (form == 1) { return bayan_json_v_obj_get_by_cstr(v, name); }
+    if (form == 1) { return _msk_jr_member(v, name); }
     if (form == 2) { return bayan_json_v_arr_get(v, i); }
     return 0;
 }
 
-# A JSON number as an f64 into *out: 1, or 0 for any other value (`null` included) and for a number that parsed to
-# ±inf (serde_json: "number out of range"). An integer converts to the nearest f64, ties to even, as serde converts.
+# A JSON number as an f64 into *out: 1, or 0 for any other value (`null` included) and for a number past the largest
+# double, which parsed to ±inf (serde_json: "number out of range"). An integer, of any size, converts to the nearest
+# f64, ties to even, as serde converts.
 #must_use
 fn _msk_jr_f64(v, out): i64 {
     if (v == 0) { return 0; }
@@ -312,7 +270,7 @@ fn _msk_jr_f64(v, out): i64 {
         store64(out, w);
         return 1;
     }
-    if (t == JTAG_INT) {
+    if (t == JTAG_INT || t == JTAG_UINT) {
         store64(out, bayan_json_v_float(v));
         return 1;
     }
@@ -334,13 +292,24 @@ fn _msk_jr_opt_f64(v, has, out): i64 {
     return 1;
 }
 
-# A JSON integer in [min, max] into *out (a Rust u32 or usize: serde takes no float, not even `1.0`). 1, or 0.
+# A JSON integer in [min, max] into *out (a Rust u32: serde takes no float, not even `1.0`). 1, or 0.
 #must_use
 fn _msk_jr_int(v, min, max, out): i64 {
     if (v == 0 || bayan_json_v_tag(v) != JTAG_INT) { return 0; }
     var n = bayan_json_v_int(v);
     if (n < min || n > max) { return 0; }
     store64(out, n);
+    return 1;
+}
+
+# A JSON integer from 0 to 2^64 - 1 into *out, as _msk_jw_u64 takes it (a negative i64 at or past 2^63): a Rust usize.
+# 1, or 0.
+#must_use
+fn _msk_jr_u64(v, out): i64 {
+    if (v == 0) { return 0; }
+    var t = bayan_json_v_tag(v);
+    if (t != JTAG_UINT && (t != JTAG_INT || bayan_json_v_int(v) < 0)) { return 0; }
+    store64(out, bayan_json_v_uint(v));
     return 1;
 }
 
@@ -352,17 +321,14 @@ fn _msk_jr_bool(v, out): i64 {
     return 1;
 }
 
-# A JSON string's bytes, UTF-8-checked, without a copy: its pointer into *out_p and its byte length (which may hold a
-# decoded U+0000) into *out_n, both into the tree. 1, or 0 for any other value or invalid UTF-8.
+# A JSON string's bytes (UTF-8), without a copy: its pointer into *out_p and its byte length (which may hold a decoded
+# U+0000) into *out_n, both into the tree. 1, or 0 for any other value.
 #must_use
 fn _msk_jr_str(v, out_p, out_n): i64 {
     if (v == 0 || bayan_json_v_tag(v) != JTAG_STR) { return 0; }
     var s = bayan_json_v_str(v);
-    var p = str_data(s);
-    var n = str_len(s);
-    if (_msk_utf8_valid(p, n) == 0) { return 0; }
-    store64(out_p, p);
-    store64(out_n, n);
+    store64(out_p, str_data(s));
+    store64(out_n, str_len(s));
     return 1;
 }
 
@@ -457,7 +423,7 @@ fn _msk_jr_f64_fields_opt(v, w, n, names, req): i64 {
     if (_msk_jr_form(v, n) != 1) { return 0; }
     var name = names;
     while (k < n) {
-        var fv = bayan_json_v_obj_get_by_cstr(v, name);
+        var fv = _msk_jr_member(v, name);
         if (fv == 0) {
             if (k < req) { return 0; }
         } elif (_msk_jr_f64(fv, w + 8 * k) == 0) {

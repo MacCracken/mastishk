@@ -7,6 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-24
+
+The toolchain moves from cyrius 6.7.18 to 6.7.24 and the optional rasayan from 2.0.1 to 2.1.0. mastishk stops carrying
+what the stdlib lacked: the correctly rounded `exp`, `ln`, `pow` and `cos`, the f64 printer for serde_json's and Rust's
+text, the exact remainder and the word-at-a-time copies are the stdlib's now. No public name, signature or error code
+changes, and every golden row keeps its bits. It is a minor release because some documents that were refused are now
+read, and a few that were read are now refused (below).
+
+A project that builds mastishk 2.1.0 needs cyrius 6.7.23 or later, for the stdlib's `float_text`; `cyrius deps` vendors
+the stdlib leaves the bundle needs. With `[lib.biochemistry]`, declare rasayan 2.1.0.
+
+### Changed
+
+- **json** (ADR 004): the `msk_<type>_from_json` readers read closer to serde_json, on bayan 1.11.7. Read now, and
+  refused by 2.0.2:
+  - an integer past the i64 range in an f64 field, which takes the nearest double, or in a member the type does not have;
+  - an integer from 2⁶³ to 2⁶⁴ − 1 in a `usize` field: a synapse's two ends, the last spikes, a spike in flight;
+  - a repeated key in a member the type does not have, or that member itself given twice. A field given twice is still
+    refused, as serde refuses it;
+  - nesting to 512 levels (128 before). Each level costs up to about 1 KiB of the calling thread's stack.
+- **json**, the other way. Refused now, and read by 2.0.2:
+  - the integer `-0` in an integer field, which was 0. serde_json refuses it too. In an f64 field it is −0.0, as in
+    serde_json; it was +0.0;
+  - **a string or a nested key that is not UTF-8 inside a member the type does not have.** serde_json reads past it, and
+    so did 2.0.2; bayan refuses the document;
+  - a number of about 100 KB or more that is past the largest double and has an exponent of seven or more digits. 2.0.2
+    read some of these as another number (next).
+- **json**: an f64 whose exponent has seven or more digits after its leading zeros is read as the number it is. 2.0.2
+  kept the first six of them, which could change the answer only when the number's text was about 100 KB or longer
+  (cyrius 6.7.20 fixed the parse):
+  - past the largest double it is refused, as serde_json refuses it. 2.0.2 read `0.`, 100,000 zeros and `1e1000000` as
+    0.1;
+  - below the smallest it is 0.0. 2.0.2 read `1`, 100,000 zeros and `e-1000000` as 1.0;
+  - between them, which takes a text of about 1 MB, it is its value. 2.0.2 read `0.`, 1,000,000 zeros and `1e1000001` as
+    0.0, and refused `1`, 1,000,000 zeros and `e-1000000`; both are 1.0.
+- The correctly rounded functions are ganita's (`ganita_f64_exp_cr`, `_ln_cr`, `_pow_cr`, `_cos_cr`; ADR 003), the f64
+  text is `lib/float_text.cyr`'s, the exact remainder is `f64_rem_euclid`, and the copies are `memcpy` / `memset`. The
+  minimum, the maximum and the clamp stay mastishk's, now inlined: a tick clamps nearly every value it writes. The
+  receptors' at-rest check, which two loops had written out, is one inlined function.
+- **rasayan 2.1.0** in `[lib.biochemistry]`: the eight bridges give the same values.
+- **Static data.** mastishk's own share falls from 6,152 B to 5,832 B on x86_64 ELF. The stdlib leaves it needs hold
+  71,728 B, where they held 18,080 B: ganita keeps its tables, 53,152 B, as initialised globals, and 2.0.2 kept
+  kimiya's as string literals. A build with `CYRIUS_DCE=1` drops the globals that no reachable code uses.
+  `scripts/static_data.sh` counts both of the sections cyrius has split a program's globals into since 6.7.21.
+
+### Added
+
+- `tests/rounding.tcyr`: `exp`, `ln`, `pow` and `cos` at 60 arguments that are hard to round or sit at a branch's edge,
+  against MPFR (`scripts/oracle/rounding_cases.py` writes the table and checks it, in the gates and CI).
+  `scripts/oracle/cr_verify.py` sweeps ganita's functions now: 5,161,242 arguments on each of x86_64 ELF, aarch64 and
+  PE, no mismatch.
+- 62 golden rows for the JSON rules above (112,848 in all), and tests for each of them, for a spike index past 2⁶³ and
+  for a second `msk_log_init`. The suites hold 1,906 assertions (1,720 in 2.0.2).
+- Tests of the memory a document's tree takes: six documents that are dear for their size, and one that is refused, stay
+  within the most `SECURITY.md` gives.
+- The gates and CI run the logging suite with `MASTISHK_LOG` set as well. They never had, and without the variable the
+  suite passes even when `msk_log_init` does not read it.
+
+### Performance
+
+None of the 67 benchmarks is slower, and the median one takes 0.70 of the time. Twelve alternating runs of each
+release, medians, on a machine that other builds kept busy (load 12–16, 16 threads), so the times are about one and a
+half times what a quiet machine gives and only the ratios count.
+
+| Benchmark | 2.0.2 on 6.7.18 | 2.1.0 on 6.7.24 | |
+|---|---:|---:|---:|
+| `brain_state_tick_inplace` | 9,320 ns | 7,590 ns | 0.81× |
+| `neurotransmitter_tick_all` | 1,186 ns | 788 ns | 0.66× |
+| `hpa_tick` | 488 ns | 342 ns | 0.70× |
+| `pharmacology_tick_3drugs` | 6,326 ns | 3,764 ns | 0.59× |
+| `brain_mood_modifiers` | 296 ns | 240 ns | 0.81× |
+| a brain document read | 507 µs | 288 µs | 0.57× |
+| a brain document written | 517 µs | 199 µs | 0.39× |
+| an f64's serde_json text | 6,770 ns | 1,540 ns | 0.23× |
+
+Most of it is the toolchain: 2.0.2's own sources built with 6.7.24 are within 3 % of 2.1.0 at the median. This release's
+own part is the text of an f64, which takes 0.4 of the time on the stdlib's printer, and what writes one. All 17 Rust
+twins and the second comparison are in `docs/benchmarks-rust-v-cyrius.md`.
+
+### Fixed
+
+- **logging**: a second `msk_log_init` could read freed memory. The first kept the address of the text `getenv` had
+  copied onto the default allocator, which `alloc_reset`, or the end of an `alloc_push` scope the first call ran in,
+  gives back to the caller. It keeps the level the text names now.
+- **spiking**: two spikes that arrive at the same time are delivered in the order of their synapse indices as the
+  unsigned numbers they are. An index past 2⁶³ sorted first; only a document or an unchecked push can hold one.
+- **CI**: the toolchain installer is fetched to a file and then run. Piped into the shell, a failed fetch ran nothing
+  and the step passed.
+
+### Removed
+
+- `src/crmath.cyr`, `src/crmath_data.cyr` and `src/fmtf.cyr` (2,111 lines), with `scripts/vendor_crmath.py` and
+  `scripts/vendor_fmtf.py`, which wrote them. All were private, among them the count of non-finite values written as
+  `null`, which nothing read.
+
+### Docs
+
+- Every issue mastishk had written up for cyrius and sakshi is fixed there. They are in
+  `docs/development/issues/archived/`, each with what closed it, and the port plan's ledger of stand-ins (§10) has no
+  open row.
+- `SECURITY.md`: what the JSON readers refuse, and that reading `MASTISHK_LOG` opens no file on Linux any more.
+- `SECURITY.md`: how much heap a read in the default form takes, which is what a limit on untrusted documents has to be
+  sized by. It said 6 to 20 times the document. The most is 40 times, for nested empty arrays, which took 2.0.2 up to 88
+  times.
+- README and `docs/architecture/overview.md`: kiran takes the Rust crate 1.3 as an optional dependency. They said it
+  used neither.
+- The roadmap's planned minors move up by one, since this release is 2.1.0: the modelling items are 2.2, pharmacology
+  2.3, and so on.
+
 ## [2.0.2] - 2026-12-08
 
 mastishk 2.0.2 is a patch for bhava's re-pin. Its constant tables leave the static data a consumer's program counts,

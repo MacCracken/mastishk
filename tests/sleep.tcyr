@@ -8,10 +8,7 @@
 # dt with the state untouched, bit-exact round trips, a refused allocation, and the four events' text.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -563,11 +560,12 @@ fn readers() {
 fn refused_growth() {
     test_group("sleep: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var s: MskSleepState;
     msk_sleep_state_default(&s);

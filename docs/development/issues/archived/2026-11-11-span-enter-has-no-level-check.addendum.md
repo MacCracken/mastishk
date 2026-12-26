@@ -1,5 +1,13 @@
 <!-- Draft addendum: to be appended to sakshi/docs/development/issues/2026-11-11-span-enter-has-no-level-check.md -->
 
+**Status:** ✅ **RESOLVED** in sakshi 2.6.0 (closed here with mastishk 2.1.0).
+
+**How it was closed.** sakshi added `sakshi_span_enter_at(level, name, name_len)` and `sakshi_span_exit_at(level)`,
+which test the level; `sakshi_span_enter` stays always on. This addendum was not sent: the issue was closed first.
+Probe 7 measures the new pair beside the others (cyrius 6.7.24, sakshi 2.7.1, the fastest of three runs of 10⁶ ticks,
+a loaded machine): the plain tick 418 ns, a raw span filtered out +214, `sakshi_span_enter_at` filtered out +8, the
+probe's own gated helper +9. mastishk opens no span: its source has none, and its events were level-gated already.
+
 ## Also measured: mastishk (2026-12-02, sakshi as vendored by cyrius 6.7.18)
 
 mastishk's M0 probe 7 (`mastishk/scripts/probes/p7_log_cost.cyr`; `docs/development/port-parity.md` §3) timed the

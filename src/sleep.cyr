@@ -4,7 +4,7 @@
 # and Process C, the circadian alertness from the SCN (src/chronobiology.cyr). Sleep stages cycle in ~90-min ultradian
 # periods: Wake → NREM1 → NREM2 → NREM3 → NREM2 → REM → NREM2 → …
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003).
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003).
 # `cycles_completed` is Rust's u32 in an i64 word: its increment wraps at 2^32 as Rust's release build does (ADR 002
 # row 17), and the reader takes 0 to 2^32 − 1. The adenosine tick and the stage transitions are transcribed in the
 # source's operation order, the transition loop with its 64-transition cap. The thresholds are src/constants.cyr's;
@@ -192,7 +192,7 @@ fn msk_sleep_state_tick_adenosine(p: *MskSleepState, dt_hours: f64): Result {
     if (p.stage == MSK_SLEEP_STAGE_WAKE) {
         var nw: f64 = -dt_hours;
         var qw: f64 = nw / 18.2;
-        var ew: f64 = _msk_km_cr_exp(qw);
+        var ew: f64 = ganita_f64_exp_cr(qw);
         var alpha: f64 = 1.0 - ew;
         var gap: f64 = 1.0 - p.adenosine;
         var rise: f64 = gap * alpha;
@@ -205,7 +205,7 @@ fn msk_sleep_state_tick_adenosine(p: *MskSleepState, dt_hours: f64): Result {
     } else {
         var ns: f64 = -dt_hours;
         var qs: f64 = ns / 4.2;
-        var es: f64 = _msk_km_cr_exp(qs);
+        var es: f64 = ganita_f64_exp_cr(qs);
         var asl: f64 = p.adenosine * es;
         p.adenosine = asl;
         var repaid: f64 = dt_hours * 0.25;

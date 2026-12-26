@@ -1,5 +1,5 @@
 # parity_biochemistry.tcyr — replays the biochemistry module's golden rows (tests/golden/biochemistry.tsv) against
-# src/biochemistry.cyr on rasayan 2.0.1's bundle (M7 part 2).
+# src/biochemistry.cyr on rasayan's bundle (M7 part 2).
 #
 # The second harness on tests/parity_core.cyr: [lib.biochemistry] needs lib/rasayan.cyr, and with it in
 # tests/parity.tcyr that harness's static data passes the compiler's 128 KiB advisory (a consumer's program of rasayan
@@ -13,10 +13,7 @@
 
 include "tests/ulp.cyr"
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"

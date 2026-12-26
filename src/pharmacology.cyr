@@ -11,9 +11,10 @@
 # the private absorption cache. Part 3: the effect ledger and PharmacologyState (administer, remove_effects, tick),
 # then its serde (a 1.1 save's clearance snapshot read) and Debug.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp`, `ln` and `pow` are the correctly rounded `_msk_km_cr_*`
-# (ADR 003). Each function is transcribed in the source's operation order. The name lists and the maps' tables come
-# from src/pharmacology_data.cyr, generated from the source; the constants from src/constants.cyr.
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp`, `ln` and `pow` are the stdlib's correctly rounded
+# `ganita_f64_exp_cr`, `_ln_cr` and `_pow_cr` (ADR 003). Each function is transcribed in the source's operation order.
+# The name lists and the maps' tables come from src/pharmacology_data.cyr, generated from the source; the constants
+# from src/constants.cyr.
 
 # ── the Hill equation ──
 
@@ -26,7 +27,7 @@
 fn msk_hill_equation(concentration: f64, ec50: f64, hill_coeff: f64, emax: f64): f64 {
     if (concentration > 0.0 && ec50 > 0.0) {
         var q: f64 = ec50 / concentration;
-        var p: f64 = _msk_km_cr_pow(q, hill_coeff);
+        var p: f64 = ganita_f64_pow_cr(q, hill_coeff);
         var d: f64 = 1.0 + p;
         var r: f64 = emax / d;
         return r;
@@ -122,13 +123,13 @@ const _MSK_ABSORPTION_KINDS = 4;
 #must_use
 fn _msk_solve_rate_ratio_n(x: f64, kp): f64 {
     var two_x: f64 = 2.0 / x;
-    var l: f64 = _msk_km_cr_ln(two_x);
+    var l: f64 = ganita_f64_ln_cr(two_x);
     var lm: f64 = _msk_max(l, 1.0);
     var r: f64 = two_x * lm;
     var k = 0;
     while (k < 30) {
         k = k + 1;
-        var lr: f64 = _msk_km_cr_ln(r);
+        var lr: f64 = ganita_f64_ln_cr(r);
         var rm1: f64 = r - 1.0;
         var xr: f64 = x * rm1;
         var fv: f64 = lr - xr;
@@ -182,10 +183,10 @@ fn _msk_absorption_new(out: *_MskAbsorption, tmax: f64, half_life: f64) {
             var ka: f64 = r * ke;
             var nke: f64 = -ke;
             var xe: f64 = nke * tmax;
-            var e1: f64 = _msk_km_cr_exp(xe);
+            var e1: f64 = ganita_f64_exp_cr(xe);
             var nka: f64 = -ka;
             var xa: f64 = nka * tmax;
-            var e2: f64 = _msk_km_cr_exp(xa);
+            var e2: f64 = ganita_f64_exp_cr(xa);
             var peak: f64 = e1 - e2;
             if (peak > 0.0 && _msk_is_finite(peak) == 1) {
                 var norm: f64 = 1.0 / peak;
@@ -208,21 +209,21 @@ fn _msk_absorption_relative_concentration(p: *_MskAbsorption, t: f64): f64 {
     if (kind == _MSK_ABSORPTION_BATEMAN) {
         var nke: f64 = -p.b;
         var xe: f64 = nke * t;
-        var e1: f64 = _msk_km_cr_exp(xe);
+        var e1: f64 = ganita_f64_exp_cr(xe);
         var nka: f64 = -p.a;
         var xa: f64 = nka * t;
-        var e2: f64 = _msk_km_cr_exp(xa);
+        var e2: f64 = ganita_f64_exp_cr(xa);
         var d: f64 = e1 - e2;
         c = p.c * d;
     } elif (kind == _MSK_ABSORPTION_COINCIDENT) {
         var x: f64 = t / p.a;
         var one_m: f64 = 1.0 - x;
-        var e: f64 = _msk_km_cr_exp(one_m);
+        var e: f64 = ganita_f64_exp_cr(one_m);
         c = x * e;
     } elif (kind == _MSK_ABSORPTION_INSTANT) {
         var nk: f64 = -p.a;
         var xi: f64 = nk * t;
-        var ei: f64 = _msk_km_cr_exp(xi);
+        var ei: f64 = ganita_f64_exp_cr(xi);
         c = ei;
     } elif (t < p.a) {
         c = t / p.a;
@@ -423,7 +424,7 @@ fn msk_receptor_binding_from_json_a(a, buf, n, out: *MskReceptorBinding): Result
     if (_msk_receptor_binding_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ReceptorBinding", 15));
     }
-    _msk_copy(out, &w, 40);
+    memcpy(out, &w, 40);
     return Ok(0);
 }
 
@@ -493,7 +494,7 @@ fn msk_transporter_binding_from_json_a(a, buf, n, out: *MskTransporterBinding): 
     if (_msk_transporter_binding_from_node(jv, &w) == 0) {
         return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "TransporterBinding", 18));
     }
-    _msk_copy(out, &w, 32);
+    memcpy(out, &w, 32);
     return Ok(0);
 }
 
@@ -607,7 +608,7 @@ fn msk_drug_profile_new_a(owner, out: *MskDrugProfile, name, name_len, half_life
     }
     var copy = _msk_bytes_dup(owner, name, name_len);
     if (copy == 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_zero(out, _MSK_DP_SIZE);
+    memset(out, 0, _MSK_DP_SIZE);
     out.name = copy;
     out.name_len = name_len;
     out.half_life = half_life;
@@ -673,7 +674,7 @@ fn msk_drug_profile_drop(p: *MskDrugProfile) {
         _msk_buf_free(owner, w + _MSK_DP_BINDINGS);
         _msk_buf_free(owner, w + _MSK_DP_TRANSPORTERS);
     }
-    _msk_zero(p, _MSK_DP_SIZE);
+    memset(p, 0, _MSK_DP_SIZE);
     return 0;
 }
 
@@ -687,7 +688,7 @@ fn msk_drug_profile_clone(dst: *MskDrugProfile, src: *MskDrugProfile): Result {
     var sw = src;
     var owner = src.owner;
     if (owner == 0) { owner = msk_freelist_alloc(); }
-    _msk_copy(tw, sw, _MSK_DP_SIZE);
+    memcpy(tw, sw, _MSK_DP_SIZE);
     store64(tw + _MSK_DP_SIZE - 8, owner);
     store64(tw, 0);
     store64(tw + _MSK_DP_BINDINGS, 0);
@@ -702,7 +703,7 @@ fn msk_drug_profile_clone(dst: *MskDrugProfile, src: *MskDrugProfile): Result {
         msk_drug_profile_drop(tw);
         return Err(MSK_ERR_OUT_OF_MEMORY);
     }
-    _msk_copy(dst, tw, _MSK_DP_SIZE);
+    memcpy(dst, tw, _MSK_DP_SIZE);
     return Ok(0);
 }
 
@@ -743,7 +744,7 @@ fn _msk_dp_preset_tb(out: *MskDrugProfile, transporter, ec50: f64, hill_coeff: f
 #must_use
 fn _msk_dp_preset_end(out: *MskDrugProfile, tmp: *MskDrugProfile, e): Result {
     if (e == 0) {
-        _msk_copy(out, tmp, _MSK_DP_SIZE);
+        memcpy(out, tmp, _MSK_DP_SIZE);
         return Ok(0);
     }
     msk_drug_profile_drop(tmp);
@@ -917,9 +918,9 @@ const _MSK_AD_SIZE = 112;
 fn msk_active_drug_new(out: *MskActiveDrug, profile: *MskDrugProfile, dose: f64) {
     var o = out;
     var t[88];
-    _msk_copy(&t, profile, _MSK_DP_SIZE);
-    _msk_zero(profile, _MSK_DP_SIZE);
-    _msk_copy(o, &t, _MSK_DP_SIZE);
+    memcpy(&t, profile, _MSK_DP_SIZE);
+    memset(profile, 0, _MSK_DP_SIZE);
+    memcpy(o, &t, _MSK_DP_SIZE);
     out.plasma_concentration = 0.0;
     out.time_since_admin = 0.0;
     var d: f64 = 0.0;
@@ -983,7 +984,7 @@ fn msk_active_drug_occupancy_at_transporter(p: *MskActiveDrug, b: *MskTransporte
 fn msk_active_drug_drop(p: *MskActiveDrug) {
     var w = p;
     msk_drug_profile_drop(w);
-    _msk_zero(p, _MSK_AD_SIZE);
+    memset(p, 0, _MSK_AD_SIZE);
     return 0;
 }
 
@@ -995,8 +996,8 @@ fn msk_active_drug_clone(dst: *MskActiveDrug, src: *MskActiveDrug): Result {
     var sw = src;
     var t, v = msk_drug_profile_clone(&tmp, sw);
     if (is_err_result(t) == 1) { return Err(v); }
-    _msk_copy(&tmp + _MSK_DP_SIZE, sw + _MSK_DP_SIZE, _MSK_AD_SIZE - _MSK_DP_SIZE);
-    _msk_copy(dst, &tmp, _MSK_AD_SIZE);
+    memcpy(&tmp + _MSK_DP_SIZE, sw + _MSK_DP_SIZE, _MSK_AD_SIZE - _MSK_DP_SIZE);
+    memcpy(dst, &tmp, _MSK_AD_SIZE);
     return Ok(0);
 }
 
@@ -1039,7 +1040,7 @@ fn _msk_absorption_cache_get(c, profile: *MskDrugProfile, out: *_MskAbsorption) 
     while (k < n) {
         var e = c + 8 + _MSK_AC_ENTRY * k;
         if (load64(e) == kt && load64(e + 8) == kh) {
-            _msk_copy(out, e + 16, 32);
+            memcpy(out, e + 16, 32);
             return 0;
         }
         k = k + 1;
@@ -1049,7 +1050,7 @@ fn _msk_absorption_cache_get(c, profile: *MskDrugProfile, out: *_MskAbsorption) 
     var slot = c + 8 + _MSK_AC_ENTRY * n;
     store64(slot, kt);
     store64(slot + 8, kh);
-    _msk_copy(slot + 16, out, 32);
+    memcpy(slot + 16, out, 32);
     store64(c, n + 1);
     return 0;
 }
@@ -1208,7 +1209,7 @@ fn msk_drug_profile_from_json_a(a, buf, n, out: *MskDrugProfile): Result {
     var r = _msk_drug_profile_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "DrugProfile", 11)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(out, &w, _MSK_DP_SIZE);
+    memcpy(out, &w, _MSK_DP_SIZE);
     return Ok(0);
 }
 
@@ -1277,7 +1278,7 @@ fn msk_active_drug_from_json_a(a, buf, n, out: *MskActiveDrug): Result {
     var r = _msk_active_drug_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "ActiveDrug", 10)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(out, &w, _MSK_AD_SIZE);
+    memcpy(out, &w, _MSK_AD_SIZE);
     return Ok(0);
 }
 
@@ -1576,7 +1577,7 @@ fn msk_pharmacology_state_default_a(owner, out: *MskPharmacologyState): Result {
     if (cache == 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
     _msk_absorption_cache_clear(cache);
     var w = out;
-    _msk_zero(w, _MSK_PS_SIZE);
+    memset(w, 0, _MSK_PS_SIZE);
     msk_receptor_map_default(w);
     _msk_drug_effects_default(w + _MSK_PS_APPLIED);
     out.gaba_pam_cache = 1.0;
@@ -1604,7 +1605,7 @@ fn msk_pharmacology_state_drop(p: *MskPharmacologyState) {
         _msk_buf_free(owner, w + _MSK_PS_DRUGS);
         if (p.absorption != 0) { free_via(owner, p.absorption); }
     }
-    _msk_zero(w, _MSK_PS_SIZE);
+    memset(w, 0, _MSK_PS_SIZE);
     return 0;
 }
 
@@ -1621,13 +1622,13 @@ fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacolog
     var t, v = msk_pharmacology_state_default_a(owner, tw);
     if (is_err_result(t) == 1) { return Err(v); }
     var cache = load64(tw + 1248);
-    _msk_copy(tw, sw, _MSK_PS_SIZE);
+    memcpy(tw, sw, _MSK_PS_SIZE);
     store64(tw + _MSK_PS_DRUGS, 0);
     store64(tw + _MSK_PS_DRUGS + 8, 0);
     store64(tw + _MSK_PS_DRUGS + 16, 0);
     store64(tw + 1248, cache);
     store64(tw + _MSK_PS_SIZE - 8, owner);
-    if (src.absorption != 0) { _msk_copy(cache, src.absorption, _MSK_AC_SIZE); }
+    if (src.absorption != 0) { memcpy(cache, src.absorption, _MSK_AC_SIZE); }
     var n = src.n_active_drugs;
     if (_msk_buf_reserve(owner, tw + _MSK_PS_DRUGS, n, _MSK_AD_SIZE) != 0) {
         msk_pharmacology_state_drop(tw);
@@ -1644,7 +1645,7 @@ fn msk_pharmacology_state_clone(dst: *MskPharmacologyState, src: *MskPharmacolog
         store64(tw + _MSK_PS_DRUGS + 8, k + 1);
         k = k + 1;
     }
-    _msk_copy(dst, tw, _MSK_PS_SIZE);
+    memcpy(dst, tw, _MSK_PS_SIZE);
     return Ok(0);
 }
 
@@ -1856,8 +1857,8 @@ fn _msk_ph_drug_effects(p: *MskPharmacologyState, nt, pend, pamw, dt: f64) {
     msk_receptor_occupancies_default(&ant);
     var block[96];
     var indirect[96];
-    _msk_zero(&block, 96);
-    _msk_zero(&indirect, 96);
+    memset(&block, 0, 96);
+    memset(&indirect, 0, 96);
     var k = 0;
     while (k < n) {
         var d = drugs + _MSK_AD_SIZE * k;
@@ -1962,7 +1963,7 @@ fn msk_pharmacology_state_tick(p: *MskPharmacologyState, dt: f64, nt: *MskNeurot
         if (msk_active_drug_is_negligible(d2) == 1) {
             msk_active_drug_drop(d2);
         } else {
-            if (keep != k) { _msk_copy(drugs + _MSK_AD_SIZE * keep, d2, _MSK_AD_SIZE); }
+            if (keep != k) { memcpy(drugs + _MSK_AD_SIZE * keep, d2, _MSK_AD_SIZE); }
             keep = keep + 1;
         }
         k = k + 1;
@@ -2134,14 +2135,14 @@ fn _msk_ps_read_drugs(owner, v, w): i64 {
 fn _msk_pharmacology_state_from_node(owner, v, w): i64 {
     if (v == 0) { return 0; }
     var nodes[40];
-    _msk_zero(&nodes, 40);
+    memset(&nodes, 0, 40);
     var tag = bayan_json_v_tag(v);
     var k = 0;
     if (tag == JTAG_OBJ) {
         if (_msk_jr_form(v, 5) != 1) { return 0; }
         var key = &_MSK_PHARMACOLOGY_STATE_KEYS;
         while (k < 5) {
-            store64(&nodes + 8 * k, bayan_json_v_obj_get_by_cstr(v, key));
+            store64(&nodes + 8 * k, _msk_jr_member(v, key));
             key = key + strlen(key) + 1;
             k = k + 1;
         }
@@ -2186,7 +2187,7 @@ fn msk_pharmacology_state_from_json_a(a, buf, n, out: *MskPharmacologyState): Re
     var r = _msk_pharmacology_state_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "PharmacologyState", 17)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(out, &w, _MSK_PS_SIZE);
+    memcpy(out, &w, _MSK_PS_SIZE);
     return Ok(0);
 }
 

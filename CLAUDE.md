@@ -35,7 +35,7 @@ may carry a deprecation notice but is never yanked. The current list and pins ar
 ## Quick Start
 
 ```sh
-cyrius deps --features biochemistry           # resolve dependencies (vendors lib/), the optional rasayan 2.0.1 too
+cyrius deps --features biochemistry           # resolve dependencies (vendors lib/), the optional rasayan too
 cyrius build src/main.cyr build/mastishk      # compile
 python3 -I -B scripts/oracle/gen.py --write . # write the golden corpus (never committed) before cyrius test
 cyrius test                                   # run tests/*.tcyr (tests/parity.tcyr replays the golden corpus)
@@ -49,12 +49,12 @@ The reference tooling (Python only; MPFR through ctypes; `scripts/oracle/README.
 python3 -I -B scripts/oracle/gen.py --write .     # write tests/golden/ (never committed) and the generated files
 python3 -I -B scripts/oracle/gen.py --check .     # regenerate in memory: digests and generated files agree
 python3 -I -B scripts/oracle/mpfr_ref.py --check .   # every class-C row against MPFR
-python3 -I -B scripts/vendor_crmath.py . --check  # src/crmath*.cyr against kimiya's tag 2.0.2
+python3 -I -B scripts/oracle/rounding_cases.py --check  # tests/rounding_data.cyr is what MPFR gives
+python3 -I -B scripts/oracle/cr_verify.py --quick    # ganita's exp, ln, pow and cos against MPFR on three targets
 python3 -I -B scripts/oracle/logging_xcheck.py .  # MASTISHK_LOG's forms against Rust's filter (rasayan's rows)
 python3 -I -B scripts/oracle/json_xcheck.py .     # the JSON model against serde_json (rasayan's and pravash's rows)
 python3 -I -B scripts/oracle/debug_xcheck.py .    # the Debug models against rustc (pravash's recordings)
 python3 -I -B scripts/vendor_str_debug.py . --check  # src/str_debug_data.cyr against pravash's tag 2.0.1
-python3 -I -B scripts/vendor_fmtf.py --check      # src/fmtf.cyr against impetus (needs ../impetus)
 python3 -I -B scripts/upstream_ledger.py --check  # every UPSTREAM(Ln) stand-in against the port plan's §10 ledger
 bash scripts/hygiene.sh                           # fmt, lint and doc per file; both bundles' lint and vet
 bash scripts/static_data.sh                       # mastishk's own static data (ELF, aarch64, PE) against its budget
@@ -62,8 +62,8 @@ python3 -I -B scripts/doc_examples.py .           # every ```cyrius block in the
 ```
 
 Generated files are never edited by hand: `src/constants.cyr`, `src/<module>_data.cyr`, `tests/parity_const.cyr` and
-`docs/examples/basic.expected` (gen.py), `src/crmath.cyr` and `src/crmath_data.cyr` (vendor_crmath.py),
-`src/str_debug_data.cyr` (vendor_str_debug.py), and `src/fmtf.cyr` (vendor_fmtf.py).
+`docs/examples/basic.expected` (gen.py), `tests/rounding_data.cyr` (rounding_cases.py), and `src/str_debug_data.cyr`
+(vendor_str_debug.py).
 
 ## Development Process
 
@@ -108,6 +108,8 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
 - *f64 arithmetic with a non-f64 right operand*
 - *an integer stored into an f64 slot*
 - *comparison mixes f64 and integer*
+- *a truth test of a float tests its bits*
+- *`%` on an f64 is the integer remainder of its bits*
 
 ### Work Loop / Working Loop (continuous)
 
@@ -168,8 +170,9 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
   - std's `BinaryHeap` algorithm for the spike queue.
 
   Single-step rows and trajectories (class T) check them. An algebraically equal rewrite is not a transcription.
-- **Rust NaN semantics are load-bearing.** Use the port's `_msk_min` / `_msk_max` / `_msk_clamp`, never the stdlib's
-  `f64_min` / `f64_max`, which differ on NaN.
+- **Rust NaN semantics are load-bearing.** `f64::max(NaN, x)` is `x`, and `clamp` lets a NaN through. The port's
+  `_msk_min` / `_msk_max` / `_msk_clamp` and the stdlib's `f64_min` / `f64_max` / `f64_clamp` (since cyrius 6.7.21) both
+  do that; `src/` uses its own because they are inlined. Never write one as a bare comparison.
 - **Stdlib-first.** Use the Cyrius stdlib (math, sakshi, log, bayan, freelist, …) and rasayan for everything they
   provide. Where they fall short, use a local stand-in marked `UPSTREAM(Ln)` with a ledger row, and file the gap
   upstream with the numbers that show it (port plan §10).
@@ -201,8 +204,8 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
 ### Logging, errors and memory
 
 - **Events where Rust emits them.** Each `tracing` event becomes a level-gated helper (`_msk_trace` / `_msk_debug` /
-  `_msk_warn`) that tests `sakshi_get_level()` before formatting any field. Never use a raw `sakshi_span_*`: it has no
-  level check.
+  `_msk_warn`) that tests `sakshi_get_level()` before formatting any field. Never use a raw `sakshi_span_enter`: it has
+  no level check (`sakshi_span_enter_at` has one).
 - **No aborts in library code.** `src/` never uses `+?`, `-?` or `*?` (they exit the process), `assert_fatal`,
   `panic`, `unwrap` or `result_unwrap`. Errors return a value-form `Result` with an `MSK_ERR_*` code.
 - **Results through out-pointers.**
@@ -222,18 +225,20 @@ vet lines are `bash scripts/hygiene.sh`, which CI runs too.
 - Pass f64 literals as `3.0`, never `3`, because an integer keeps its bits in an f64 slot.
 - Never put hex in a `const`: it is an integer. Write f64 bit patterns as `var x: f64 = 0x…`.
 - No exponent notation in literals; it is a compile error at the pin. Generated files write decimals positionally.
-- **Never test an f64 for truth** (`if (x)`, `!x`): it tests the raw bits, so −0.0 is true. Compare explicitly.
-- **Never use `%` on f64 values.** It takes the integer remainder of the bit patterns, silently. Use `_msk_fmod`.
+- **Never test an f64 for truth** (`if (x)`, `!x`): it tests the raw bits, so −0.0 is true, and the compiler warns.
+  Compare explicitly.
+- **Never use `%` on f64 values.** It takes the integer remainder of the bit patterns, and the compiler warns. Use the
+  stdlib's `f64_fmod` or `f64_rem_euclid`.
 - **Never use `f32`** (D1). If a boundary ever needs one, convert explicitly with `f32_from` / `f32_to`.
 
-### Toolchain workarounds (open issues at the pin; port plan §1.2)
+### Language and library rules
 
-- Bind a struct-returning call to a local before storing it into a field (`s.f = g(t.e)` miscompiles).
-- Never put an attribute (`#must_use`, `#inline`) directly before a `var` or `const`; it attaches to the next fn.
-- Never `alloc_reset`.
-- No struct of 8 bytes or less as a `Result` payload. No closures in `src/`, since a captured f64 is untyped.
-- Struct fields cannot be arrays. Use consecutive fields with an index helper, the stand-in for the array-field
-  proposal.
+- Never `alloc_reset` in the library: it frees the caller's blocks too.
+- Never keep a pointer to a heap block in a global: the caller may reset the allocator it came from. Keep the value.
+- Attributes belong to functions. `#must_use` or `#inline` before a `var` or `const` is dropped with a warning.
+- A `Result` carries no struct: write a wide result through an out-pointer.
+- A `str_builder` is laid out by `str_builder_new` or, on the stack, by `_msk_sb_on`, whose three-word header only the
+  `_msk_sb_*` writers may take. Never pass one to a `str_builder_*` function.
 
 ### Generated data, names and build
 
@@ -276,12 +281,12 @@ Root files (required):
   CONTRIBUTING.md    — fork, branch, cleanliness check, PR workflow
   SECURITY.md        — supported versions, scope, reporting
   CODE_OF_CONDUCT.md — Contributor Covenant
-  LICENSE            — GPL-3.0
+  LICENSE            — GPL-3.0-only
 
 docs/:
   development/mastishk-port-plan.md — the port plan of record
   development/state.md              — live state
-  development/roadmap.md            — the port, then the post-port releases
+  development/roadmap.md            — the port, then the releases after it
   development/port-parity.md        — measured parity baselines and probe results (M0 steps 8–9)
   benchmarks-rust-v-cyrius.md       — Rust vs Cyrius benchmark record
   adr/NNN-title.md                  — architectural decision records (template.md)

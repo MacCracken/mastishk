@@ -6,7 +6,7 @@ with its libm, so a ratio says what accuracy costs, not that one side is wrong.
 
 - **Rust:** 1.3.0's own record (its `benchmarks.md` at commit `01d7a03`, 2026-12-01T19:53:58Z, from its
   `bench-history.csv`), copied into this table. It is frozen: no Rust is run or read (ADR 001).
-- **Cyrius:** `cyrius bench` (`tests/mastishk.bcyr`), x86_64, 6.7.18, one batch of 10⁶ iterations (10⁵ for slow
+- **Cyrius:** `cyrius bench` (`tests/mastishk.bcyr`), x86_64, 6.7.18 (the 2.1.0 section: 6.7.24), one batch of 10⁶ iterations (10⁵ for slow
   ones), the clock read subtracted. The bench file names each twin with its Rust number.
 
 | Benchmark | Rust 1.3.0 | Cyrius | Ratio | Twin since | Notes |
@@ -146,6 +146,59 @@ of the 2.0.1 and 2.0.2 code, not a new absolute record.
   same rotation. It measured −1.2% against 2.0.1, which is 0.4% from 2.0.2 and within the noise. Nothing
   measurable here depends on alignment.
 
+## At 2.1.0 (2026-12-24): cyrius 6.7.24
+
+2.1.0 moves the toolchain from 6.7.18 to 6.7.24 and takes `exp`, `ln`, `pow`, `cos` and the f64 text from the stdlib
+(CHANGELOG 2.1.0). This is an A/B of 2.0.2's tree built with 6.7.18 and 2.1.0's built with 6.7.24, not a new absolute
+record.
+- **Method:** three compiled bench programs (`tests/mastishk.bcyr`) in rotation, twelve times, on x86_64: 2.0.2 on
+  6.7.18, 2.0.2's own sources on 6.7.24, and 2.1.0. Each figure is the median of its twelve runs.
+- **Reading the tables:** other projects' builds kept the machine busy (load 12–16, 16 threads), so 2.0.2's times
+  are 1.3 to 1.7 times what the quiet windows above measured. Compare the columns with each other, not with Rust's
+  figures or an earlier section. There is no Rust ratio here for that reason.
+
+| Benchmark | 2.0.2 on 6.7.18 | 2.1.0 on 6.7.24 | 2.1.0's runs | |
+|---|---:|---:|---:|---:|
+| `neurotransmitter_tick_all` | 1,186 ns | 788 ns | 659–993 | 0.66× |
+| `receptor_map_tick_occupied` | 1,090 ns | 701 ns | 605–795 | 0.64× |
+| `hpa_tick` | 488 ns | 342 ns | 317–403 | 0.70× |
+| `circuit_tick_4pop_5syn` | 1,762 ns | 1,230 ns | 1,006–2,111 | 0.70× |
+| `circuit_tick_32pop_64syn_inplace` | 4,456 ns | 2,950 ns | 2,836–3,822 | 0.66× |
+| `pharmacology_tick_3drugs` | 6,326 ns | 3,764 ns | 3,124–4,801 | 0.59× |
+| `pharmacology_tick_idle` | 324 ns | 214 ns | 163–313 | 0.66× |
+| `spiking_network_100n_300syn_tick_0_5ms` | 7,622 ns | 5,735 ns | 4,912–7,566 | 0.75× |
+| `spiking_network_100n_active_tick_0_5ms` | 13,097 ns | 9,750 ns | 7,857–12,192 | 0.74× |
+| `brain_state_tick` | 14,298 ns | 10,816 ns | 8,817–13,842 | 0.76× |
+| `brain_state_tick_with_drugs` | 17,974 ns | 14,272 ns | 10,921–17,861 | 0.79× |
+| `brain_state_tick_inplace` | 9,320 ns | 7,590 ns | 5,897–9,816 | 0.81× |
+| `brain_state_tick_with_drugs_inplace` | 12,322 ns | 9,376 ns | 7,655–22,493 | 0.76× |
+| `brain_state_tick_60s_substepped` | 571,624 ns | 413,206 ns | 348,245–569,192 | 0.72× |
+| `brain_mood_modifiers` | 296 ns | 240 ns | 168–636 | 0.81× |
+| `composite_arousal` | 74 ns | 40 ns | 38–61 | 0.54× |
+| `composite_stress` | 28 ns | 12 ns | 12–23 | 0.43× |
+| an f64's serde_json text | 6,770 ns | 1,540 ns | 1,260–2,457 | 0.23× |
+| a brain with two drugs and a circuit, written as JSON | 516,916 ns | 199,217 ns | 159,721–314,649 | 0.39× |
+| the same document read | 506,815 ns | 287,663 ns | 220,479–556,160 | 0.57× |
+| the active 100-neuron network, written | 3,007,500 ns | 1,106,500 ns | 862,829–1,649,000 | 0.37× |
+| an error's Display text | 2,256 ns | 866 ns | 680–1,302 | 0.38× |
+| `msk_hill_equation` | 214 ns | 149 ns | 134–164 | 0.70× |
+
+- **No bench is slower.** Across all 67 the median ratio is 0.70, and the largest is 0.91.
+- **The ticks' gain is the compiler's.** Against 2.0.2's own sources on 6.7.24, 2.1.0's median ratio is 0.97. The
+  single-module ticks, mostly `exp` calls, are at 0.79 to 1.12, less than the runs of one program differ by here, so
+  ganita's `exp` costs about what the vendored copy did. The furthest above 1 is the Izhikevich neuron's half
+  millisecond at 1.29×, 42 ns against 33 with runs from 29 to 53; its sixteen milliseconds are at 1.02×.
+- **What 2.1.0's own changes give** is the text of an f64, on the stdlib's printer, and what writes one:
+
+| Benchmark, both on 6.7.24 | 2.0.2's sources | 2.1.0 | |
+|---|---:|---:|---:|
+| an f64's serde_json text | 3,896 ns | 1,540 ns | 0.40× |
+| an f64's `{:?}` text | 3,634 ns | 1,643 ns | 0.45× |
+| the active 100-neuron network, written | 2,141,000 ns | 1,106,500 ns | 0.52× |
+| a brain with two drugs and a circuit, written as JSON | 354,904 ns | 199,217 ns | 0.56× |
+| an error's Display text | 1,132 ns | 866 ns | 0.77× |
+| a TransmitterState written | 2,236 ns | 1,656 ns | 0.74× |
+
 ## The remedies the plan names (§3.4, P11)
 
 - **A bit-identical `exp` cache.** A tick's `exp` arguments repeat from tick to tick at a fixed `dt`, because each
@@ -155,8 +208,10 @@ of the 2.0.1 and 2.0.2 code, not a new absolute record.
   receptor's regime argument recurs once its EMA has settled.
 - **Hand-inlined helpers** where a benchmark shows the call overhead (`_msk_clamp` and friends). First applied at
   M2b part 3a: `#inline` on the ledger's two address helpers, and the receptor quiescence check written out where
-  `msk_receptor_map_is_quiescent` and `msk_receptor_map_tick_all` ask it (`#inline` refuses a `*T` parameter at
+  `msk_receptor_map_is_quiescent` and `msk_receptor_map_tick_all` ask it (`#inline` refused a `*T` parameter at
   6.7.18). Medians of three runs, before → after: `pharmacology_tick_idle` 318 → 219 ns, `pharmacology_tick_3drugs`
-  4,911 → 4,419 ns, `receptor_map_tick_occupied` 774 → 688 ns; every golden row unchanged.
+  4,911 → 4,419 ns, `receptor_map_tick_occupied` 774 → 688 ns; every golden row unchanged. 6.7.23's `#inline` takes
+  the `*T`, so 2.1.0 has the check once more as one function, inlined at both sites. It costs what the written-out
+  check did (medians of fifteen alternating runs, both on 6.7.24): 200 → 194 ns, 3,709 → 3,568 ns, 714 → 694 ns.
 
 Each is a measured change with its before and after, recorded here, and leaves every golden row bit-identical.

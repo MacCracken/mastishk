@@ -1,12 +1,11 @@
-# Probe 0 (port plan §5 step 4): how the Cyrius 6.7.18 stdlib and builtins behave on the cases where mastishk's
-# Rust spec relies on Rust 1.100's float semantics: min / max / clamp on NaN and signed zeros, NaN comparisons,
+# Probe 0 (port plan §5 step 4): how the Cyrius stdlib and builtins behave on the cases where mastishk's Rust spec
+# relies on Rust 1.100's float semantics: min / max / clamp on NaN and signed zeros, NaN comparisons,
 # is_finite / is_nan as bit tests, powi's order, round ties, f64 -> integer conversion (`as u64` here), ceil, signed
 # zeros through + - * /, and `%` on f64 values. The reference side is the golden `math` rows (tests/golden/math.tsv,
 # written by scripts/oracle/gen.py from Rust's recorded semantics); docs/development/port-parity.md §0 puts the two
-# side by side.
+# side by side. The `%` row is a trap on purpose: the build warns for it, once (since cyrius 6.7.23).
 #
-# Copied from rasayan 2.0.1's scripts/probes/p0_math.cyr (same toolchain); the `as u64` and `%` sections are
-# mastishk's.
+# Copied from rasayan 2.0.1's scripts/probes/p0_math.cyr; the `as u64` and `%` sections are mastishk's.
 #
 #   cyrius build scripts/probes/p0_math.cyr build/p0_math && ./build/p0_math
 

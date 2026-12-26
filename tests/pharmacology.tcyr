@@ -11,10 +11,7 @@
 # iteration bound, the owned types' move, clone and drop, the events, and a tick that allocates nothing.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -61,8 +58,8 @@ fn hill_high_concentration() {
 
 # The classic form c^n / (ec50^n + c^n), as the Rust test computes it.
 fn classic(c: f64, ec50: f64, n: f64): f64 {
-    var cn: f64 = _msk_km_cr_pow(c, n);
-    var en: f64 = _msk_km_cr_pow(ec50, n);
+    var cn: f64 = ganita_f64_pow_cr(c, n);
+    var en: f64 = ganita_f64_pow_cr(ec50, n);
     var d: f64 = en + cn;
     var r: f64 = cn / d;
     return r;
@@ -165,7 +162,7 @@ fn solve_rate_ratio() {
         var x: f64 = load64(&xs + 8 * k);
         var r: f64 = _msk_solve_rate_ratio(x);
         if (r > 1.0) {} else { ok = 0; }
-        var l: f64 = _msk_km_cr_ln(r);
+        var l: f64 = ganita_f64_ln_cr(r);
         var rm1: f64 = r - 1.0;
         var q: f64 = l / rm1;
         var m: f64 = _msk_max(x, 0.01);
@@ -288,11 +285,12 @@ fn round_trips() {
 fn refused_growth() {
     test_group("pharmacology: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var rb: MskReceptorBinding;
     rb.receptor = MSK_RECEPTOR_SUBTYPE_GABA_A;

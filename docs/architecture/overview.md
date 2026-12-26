@@ -2,7 +2,7 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क, brain): computational neuroscience engine
 
-mastishk 2.0's layout and data flow. This is 1.3.0's architecture overview, for the Cyrius port.
+mastishk 2.x's layout and data flow. This is 1.3.0's architecture overview, for the Cyrius port.
 
 ## Module map
 
@@ -16,10 +16,8 @@ mastishk/
 ├── src/                        — in [lib] order
 │   │  ── Foundations ──
 │   ├── constants.cyr           — every 1.3.0 const, generated from scripts/oracle/spec_values.py
-│   ├── crmath_data.cyr, crmath.cyr — correctly rounded exp, ln, pow and cos (vendored from kimiya 2.0.2)
-│   ├── mathx.cyr               — Rust's NaN semantics (min, max, clamp, fmod, rem_euclid, `as u64`),
+│   ├── mathx.cyr               — Rust's min, max, clamp and `as u64`, inlined where a tick calls them;
 │   │                             f64 π and ln 2, the f32::EPSILON guard
-│   ├── fmtf.cyr                — shortest f64 text (serde_json's and Debug's digits; from rasayan 2.0.1)
 │   ├── str_debug_data.cyr      — the characters rustc's {:?} escapes (vendored from pravash 2.0.1; a const literal)
 │   ├── error.cyr               — MSK_ERR_* codes, their names and messages, Rust's Display writers
 │   ├── logging.cyr             — MASTISHK_LOG and the level-gated event helpers (sakshi)
@@ -171,8 +169,8 @@ mastishk (this) → src/bridge.cyr → f64 outputs
 
 bhava's Cyrius port consumes this one under its `neuroscience` feature: its bridge reads `MskBrainMoodEffect`'s 28
 fields, and its tests, benches and examples call `msk_brain_state_default` and `msk_brain_mood_modifiers`. bhava 2.x
-on crates.io stays on the Rust crate 1.x. The other four consume neither yet
-([`state.md`](../development/state.md) keeps the current list).
+on crates.io stays on the Rust crate 1.x, and kiran takes that crate as an optional dependency. The other three consume
+neither yet ([`state.md`](../development/state.md) keeps the current list).
 
 ## Design principles
 
@@ -191,7 +189,10 @@ on crates.io stays on the Rust crate 1.x. The other four consume neither yet
 - **No aborts**: library code never exits the process. Errors are values, and a refused allocation is
   `Err(MSK_ERR_OUT_OF_MEMORY)` with the state unchanged.
 - **Two timescales**: BrainState at seconds, SpikingNetwork at milliseconds (standalone).
-- **Small static data**: every `var` in the bundle is static data in each consumer's program, whatever it calls (the
-  compiler keeps every global, and warns past 131,072 B in a program). Constant tables are therefore `const` string
-  literals, which count as no static data and are stored once however many identical copies link: kimiya's
-  correctly rounded tables and the Debug escape set. `scripts/static_data.sh` holds the rest to a budget (2.0.2).
+- **Stdlib first**: the correctly rounded functions are ganita's, the f64 text is `lib/float_text.cyr`'s, and the exact
+  remainder is `lib/math.cyr`'s. mastishk keeps its own spike heap, because std's layout is part of the JSON and the
+  stdlib's heap costs more a pop.
+- **Small static data**: every `var` in the bundle is static data in each consumer's program, whatever it calls (a
+  default build keeps every global and warns past 131,072 B in a program; `CYRIUS_DCE=1` drops the ones no reachable
+  code uses). A large constant table is therefore a `const` string literal, which counts as no static data: the Debug
+  escape set. `scripts/static_data.sh` holds the rest to a budget (2.0.2).

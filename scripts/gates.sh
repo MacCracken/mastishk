@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mastishk — the full gate run (port plan §7): the reference side, the build and bundle, the parity corpus on three
 # targets, benchmarks, hygiene, the lock and the audit, and the probes. Adapted from rasayan 2.0.1's scripts/gates.sh
-# (ushma's and kimiya's before it). A step that needs a sibling checkout (rasayan, pravash, impetus) is reported as
+# (ushma's and kimiya's before it). A step that needs a sibling checkout (rasayan, pravash) is reported as
 # SKIP when the sibling is absent; a tool of this repo's own that is missing fails (2.0.1 audit T5).
 #
 #   bash scripts/gates.sh                                   # logs in build/gates/ (gitignored)
@@ -55,14 +55,10 @@ PAT='self-checks|Error|assert' run python3 -I -B scripts/oracle/mpfr_ref.py
 PAT='differ|not current|gen --check|Traceback' run python3 -I -B scripts/oracle/gen.py --check .
 PAT='wrote|Traceback' run python3 -I -B scripts/oracle/gen.py --write .
 PAT='FAILED|mpfr_ref --check|Traceback' run python3 -I -B scripts/oracle/mpfr_ref.py --check .
-PAT='ok|stale|unverified' run python3 -I -B scripts/vendor_crmath.py . --check
 PAT='ok|stale|unverified' run python3 -I -B scripts/vendor_str_debug.py . --check
-# src/fmtf.cyr against impetus (2.0.1 audit T4): the script reads ../impetus, as the cross-checks below read theirs.
-if [ -d ../impetus ]; then
-    PAT='current|stale|differ|vendor_fmtf|Traceback' run python3 -I -B scripts/vendor_fmtf.py --check
-else
-    skip "scripts/vendor_fmtf.py --check (needs an impetus checkout beside this one: ../impetus)"
-fi
+# ganita's four correctly rounded functions, as the pinned toolchain ships them, against MPFR (ADR 003): the hardest
+# arguments' table for tests/rounding.tcyr, and a tenth of the verifier's five million on every target.
+PAT='current|STALE|Traceback' run python3 -I -B scripts/oracle/rounding_cases.py --check
 PAT='MISMATCH|DIFFER|cr_verify:|special values|args' TAILN=10 run python3 -I -B scripts/oracle/cr_verify.py --quick --targets elf,aarch64,pe
 # MASTISHK_LOG's forms against Rust's own filter, and the JSON model against serde_json itself, through rasayan 2.0.1's
 # frozen measurements (port-parity §4.2, §4.3).
@@ -88,8 +84,9 @@ bw=$(grep -i warning "$OUT/step.out" | grep -viE "$KNOWN" | wc -l)
 echo "mastishk warning lines (build): $bw"
 [ "$bw" -eq 0 ] || FAILED+=("cyrius build ($bw warning lines)")
 PAT='current|stale|differ|error|checked' TAILN=6 run cyrius distlib --check
-# mastishk's own static data (the .bss a consumer gains by including dist/mastishk.cyr) against its recorded budget
-# (2.0.2): cycc's `large static data` advisory counts every global a program links, so growth here reaches consumers.
+# mastishk's own static data (what a consumer gains by including dist/mastishk.cyr; on ELF, .data and .bss together)
+# against its recorded budget (2.0.2): cycc's `large static data` advisory counts every global a program links, so
+# growth here reaches consumers.
 PAT='static data|static_data|FAIL' TAILN=8 run bash scripts/static_data.sh
 
 # ── 3. The parity corpus on every target, one at a time: ELF, ELF --bounds, PE (wine), aarch64 (qemu) ─────────────
@@ -129,6 +126,16 @@ for t in --bounds --win --aarch64; do
         head -10 "$OUT/diff$t.out"
         FAILED+=("cyrius test $t output differs from ELF")
     fi
+done
+
+# ── 3a. The logging suite with MASTISHK_LOG set ───────────────────────────────────────────────────────────────────
+# The suite asks the environment what msk_log_init must answer, and the runs above leave the variable unset. Here it must
+# answer TRACE where the default is INFO, DEBUG or ERROR, so an init that never read the variable fails.
+for t in '' --win --aarch64; do
+    PAT='^[0-9]+ passed, [0-9]+ failed|FAIL' TAILN=8 run env MASTISHK_LOG=mastishk=trace \
+        cyrius test $t tests/logging.tcyr
+    grep -qE '^[1-9][0-9]* passed, 0 failed' "$OUT/step.out" ||
+        FAILED+=("cyrius test $t tests/logging.tcyr with MASTISHK_LOG set (no clean summary)")
 done
 
 # ── 3b. The example (M8): docs/examples/basic.cyr on each target, its output the model's text ─────────────────────
@@ -176,7 +183,7 @@ PAT='passed|failed|FAIL|fuzz:' run cyrius fuzz --poison=ab --bounds
 PAT='Functions executed|failed|below' run cyrius coverage --exec --min 80
 # fmt, lint and doc per file, and both bundles' lint and vet: scripts/hygiene.sh, which CI runs too (2.0.1 audit T1–T3).
 PAT='FAIL|hygiene:|bundle|not parsed alone' TAILN=30 run bash scripts/hygiene.sh
-# --features biochemistry: rasayan 2.0.1 (D5) is locked and vendored too, for probe 9 and [lib.biochemistry].
+# --features biochemistry: rasayan (D5) is locked and vendored too, for probe 9 and [lib.biochemistry].
 PAT='.' TAILN=2 run cyrius deps --locked --features biochemistry
 # Read by its own exit status: never piped (a pipe would report the last command's status). Its fmt, lint and docs
 # results come first and its benchmarks last, so they are printed apart (2.0.1 audit T9: a `tail` of the whole

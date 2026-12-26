@@ -1,6 +1,6 @@
 # 003 — Correct rounding is the accuracy target
 
-**Status**: Accepted
+**Status**: Accepted; amended for 2.1.0 (where the functions live, at the end)
 **Date**: 2026-12-02
 
 ## Context
@@ -46,7 +46,7 @@ ADR 001 the golden values are correctly rounded, so the port's primitives must b
    - `_msk_is_finite` (`(x − x) == 0`) and `_msk_is_nan` (`x != x`) give the bit tests' answers on every pattern;
    - `powi(2)` is `x * x`;
    - `_msk_fmod` is exact, transcribed from hisab 3.5.0's `f64_fmod`. It is a stand-in (`UPSTREAM(L1)`) until the
-     stdlib's `f64_fmod` ships (`cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md`).
+     stdlib's `f64_fmod` ships (`cyrius/docs/development/proposals/archived/2026-12-02-exact-f64-fmod-and-rem-euclid.md`).
 3. **Class C compares at 0 ulp against the MPFR-evaluated reference.** There is no "accepted where glibc misrounds"
    category. A port value that matches glibc's misrounding on a row is a failure.
 4. **Functional parity is unchanged.** Results, error codes, check order and branches follow the spec. If a correctly
@@ -68,3 +68,22 @@ ADR 001 the golden values are correctly rounded, so the port's primitives must b
 - **The stdlib builtins (≤ 1 ulp).** Rejected: not correctly rounded, and not the same bits on every target.
 - **ganita's f64 functions.** Rejected: also ≤ 1 ulp, not correctly rounded.
 - **Matching glibc's bits.** Rejected: it defines correct as one implementation's output, which ADR 001 rules out.
+
+## Amendment — 2.1.0 (2026-12-24): the functions are the stdlib's
+
+The decision stands, and every golden row keeps its bits. The shared copy that the *Negative* consequence waits for
+exists:
+
+- **exp, ln, pow and cos are ganita's** `ganita_f64_exp_cr`, `ganita_f64_ln_cr`, `ganita_f64_pow_cr` and
+  `ganita_f64_cos_cr` (ganita 1.5.1 in cyrius 6.7.24's stdlib). `src/crmath.cyr`, `src/crmath_data.cyr` and
+  `scripts/vendor_crmath.py` are gone. ganita keeps its tables in initialised globals where kimiya's were string
+  literals, so they count as static data; `CYRIUS_DCE=1` drops them from a program that does not call them.
+- **The exact remainder is the stdlib's** `f64_rem_euclid` (cyrius 6.7.21), and `_msk_fmod` is gone.
+- **`_msk_min`, `_msk_max` and `_msk_clamp` stay**, as three inlined functions. The stdlib's `f64_min`, `f64_max` and
+  `f64_clamp` follow Rust in both operands since 6.7.21, so `tests/parity.tcyr` finds no difference between them and
+  Rust on the golden rows (it counted three kinds before); but they are calls, and a tick clamps nearly every value it
+  writes.
+- **What checks the functions here.** The class-C golden rows compare exactly, as before. `tests/rounding.tcyr` holds 60
+  results from MPFR at arguments chosen to be hard to round or at a branch's edge
+  (`scripts/oracle/rounding_cases.py`), and `scripts/oracle/cr_verify.py` compares ganita's four functions with MPFR
+  over a sweep on three targets. A ganita that stopped rounding correctly fails mastishk's gates and not only its own.

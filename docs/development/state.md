@@ -5,10 +5,11 @@
 
 ## Version
 
-**2.0.2** in `VERSION`, ready to tag: the static-data patch for bhava's re-pin (kimiya 2.0.2's tables and the Debug
-escape table as `const` string literals, the static-data budget, the docs; "2.0.2 progress" below). Its release
-attaches the two bundles (`mastishk-2.0.2.cyr`, `mastishk-biochemistry-2.0.2.cyr`) beside the tarball, in
-`SHA256SUMS`. `cyrius.cyml` reads the version through `${file:VERSION}`, and both bundles carry it.
+**2.1.0** in `VERSION`: the move to cyrius 6.7.24 and rasayan 2.1.0, with the stdlib's functions in place of the
+copies mastishk carried, and JSON read closer to serde_json ("2.1.0 progress" below). No public name or signature
+changed. The release attaches the two bundles (`mastishk-2.1.0.cyr`, `mastishk-biochemistry-2.1.0.cyr`) beside the
+tarball, in `SHA256SUMS`. `cyrius.cyml` reads the version through `${file:VERSION}`, and both bundles carry it.
+**2.0.2**, the static-data patch for bhava's re-pin ("2.0.2 progress" below), is tag `2.0.2` at `a64482f`.
 **2.0.1**, the P(-1) audit's release ([`audit-2.0.1.md`](audit-2.0.1.md)), is tag `2.0.1` at `2f7aea2`.
 **2.0.0** was released 2026-12-05 UTC: tag `2.0.0` at `5ec6041`. The Rust crate 1.3.0 (tag `1.3.0`, `989d71b`) is
 the last Rust release, and was the functional spec for the port.
@@ -17,6 +18,9 @@ the last Rust release, and was the functional spec for the port.
 
 The plan of record is [`mastishk-port-plan.md`](mastishk-port-plan.md), with decisions D1–D14 accepted 2026-12-02
 (ADR 001).
+
+This section and the progress sections after it are dated records: each keeps the files, the versions and the counts of
+its time. The current ones start at [Static data](#static-data).
 
 | Milestone | Status |
 |---|---|
@@ -843,26 +847,43 @@ A patch for bhava's re-pin (2026-12-08). Siblings repair at the source, and bhav
   twins from −2.9% to +1.1% (`docs/benchmarks-rust-v-cyrius.md`, "At 2.0.2"). Table reads compile to the same
   instructions. The literal tables are not 8-byte aligned, and padding them measured within noise.
 
+## 2.1.0 progress
+
+The move from cyrius 6.7.18 to 6.7.24, and from rasayan 2.0.1 to 2.1.0 (2026-12-24). Details are in the CHANGELOG, and
+the checks in [`port-parity.md`](port-parity.md) §5.
+
+- **The stdlib in place of mastishk's copies:** ganita's correctly rounded `exp`, `ln`, `pow` and `cos`,
+  `lib/float_text.cyr`'s f64 text, `lib/math.cyr`'s `f64_rem_euclid`, and `memcpy` / `memset`. `src/crmath.cyr`,
+  `src/crmath_data.cyr`, `src/fmtf.cyr` and the two scripts that vendored them are gone. The minimum, the maximum and
+  the clamp stay mastishk's, inlined, and so is the receptor quiescence check, which two loops had written out.
+- **JSON** on bayan 1.11.7: 14 of the 16 reader rows accepted under ADR 004 are plain matches now.
+- **Upstream:** the plan's ledger (§10) has no open row, and every issue in [`issues/`](issues/) is closed.
+- **Tests:** `tests/rounding.tcyr` is new, and the suites hold 1,906 assertions (1,720 at 2.0.2). The corpus gained
+  62 reader rows. No golden value changed. The gates and CI run `tests/logging.tcyr` with `MASTISHK_LOG` set as well.
+
 ## Static data
 
 mastishk's own static data (`scripts/static_data.sh`): the static data a program gains by including
-`dist/mastishk.cyr`, over the empty program with the same stdlib leaves (ELF's `.bss`; PE's `.rdata` less the string
-pool `CYRIUS_STATS=1` reports). cycc prints `warning: large static data` past 131,072 B in a whole
-program, and dead-code elimination keeps every global, so this is what each consumer pays whatever it calls.
+`dist/mastishk.cyr`, over the empty program with the same stdlib leaves (ELF's `.data` and `.bss`; PE's `.rdata` less
+the string pool `CYRIUS_STATS=1` reports). cycc prints `warning: large static data` past 131,072 B in a whole program.
+A default build keeps every global, so this is what each consumer pays whatever it calls; `CYRIUS_DCE=1` drops the
+globals that no reachable code uses.
 
-| Target | 2.0.1 | 2.0.2 | Budget |
-|---|---|---|---|
-| x86_64 ELF | 67,528 B | 6,152 B | 6,400 B |
-| aarch64 | 67,264 B | 5,912 B | 6,144 B |
-| x86_64 PE | 67,528 B | 6,152 B | 6,400 B |
+| Target | 2.0.1 | 2.0.2 | 2.1.0 | Budget |
+|---|---|---|---|---|
+| x86_64 ELF | 67,528 B | 6,152 B | 5,832 B | 6,400 B |
+| aarch64 | 67,264 B | 5,912 B | 5,600 B | 6,144 B |
+| x86_64 PE | 67,528 B | 6,152 B | 5,818 B | 6,400 B |
 
-The stdlib leaves alone hold 18,080 B on ELF. The `const` string literals (kimiya's six tables and the Debug escape
-set, 61,352 B) are stored once per program, however many identical copies link, and are not counted. A raise of the
+The stdlib leaves alone hold 71,728 B on ELF (18,080 B at 2.0.2): 53,152 B of it is ganita's tables, which a program
+that uses ganita already has. The Debug escape set is a `const` string literal (14,560 B), stored once per program
+however many identical copies link, and is not counted. kimiya's tables, 46,792 B of such literals, left with
+`src/crmath_data.cyr`. A raise of the
 budget needs a CHANGELOG line saying why, and what it costs a consumer.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`)
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`). A consumer needs 6.7.23 or later: the bundles use `lib/float_text.cyr`.
 - **Reference tooling**: Python 3 (stdlib) plus MPFR 4.2.2 (`libmpfr.so.6`) through ctypes. No Rust.
 
 ## Source
@@ -871,15 +892,14 @@ budget needs a CHANGELOG line saying why, and what it costs a consumer.
   Nothing reads it: its values are in `scripts/oracle/spec_values.py` (2.0.1).
 - **Cyrius port:** every module of 1.3.0, on the foundation files.
   - `src/constants.cyr` is generated;
-  - `src/crmath*.cyr` is vendored from kimiya 2.0.2, `src/fmtf.cyr` from impetus, and `src/str_debug_data.cyr` from
-    pravash 2.0.1 (its tables as `const` string literals since 2.0.2);
+  - `src/str_debug_data.cyr` is vendored from pravash 2.0.1 (its table as a `const` string literal since 2.0.2);
   - `src/mathx.cyr` holds the helpers;
   - the ported spec modules are `src/error.cyr`, `src/logging.cyr`, `src/neurotransmitter.cyr`,
     `src/receptor.cyr`, `src/pharmacology.cyr`, `src/hpa.cyr`, `src/chronobiology.cyr`, `src/sleep.cyr`,
     `src/inflammation.cyr`, `src/gut_brain.cyr`, `src/autonomic.cyr`, `src/regions.cyr`, `src/dmn.cyr`,
     `src/eeg.cyr`, `src/circuit.cyr`, `src/spiking.cyr`, `src/coupling.cyr`, `src/brain.cyr` and `src/bridge.cyr`
     in `[lib]`, and `src/biochemistry.cyr` in `[lib.biochemistry]` (their data generated),
-    with `src/spike_heap.cyr` (std's BinaryHeap, ledger L5);
+    with `src/spike_heap.cyr` (std's BinaryHeap);
     `src/owned.cyr` holds the owned types' memory; `src/json.cyr` and `src/debug.cyr` hold the codecs' and Debug writers'
     helpers.
   - the example is `docs/examples/basic.cyr`, its output `docs/examples/basic.expected` (generated).
@@ -888,17 +908,17 @@ budget needs a CHANGELOG line saying why, and what it costs a consumer.
 
 ## Tests
 
-- **Parity corpus:** 112,786 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,429, debug
-  9,544, neurotransmitter 2,094, receptor 7,633, pharmacology 4,987, hpa 1,878, chronobiology 6,281, sleep 2,271,
-  inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,811, spiking
-  5,210, coupling 15,555, brain 4,150, bridge 792, biochemistry 1,258): 112,770 ok and 16 accepted (ADR 004) on
+- **Parity corpus:** 112,848 golden rows (constants 53, math 5,823, error 660, logging 196, json 20,436, debug
+  9,544, neurotransmitter 2,098, receptor 7,637, pharmacology 4,995, hpa 1,881, chronobiology 6,281, sleep 2,274,
+  inflammation 868, gut_brain 720, autonomic 734, regions 16,233, dmn 2,000, eeg 606, circuit 2,820, spiking
+  5,226, coupling 15,558, brain 4,155, bridge 792, biochemistry 1,258): 112,846 ok and 2 accepted (ADR 004) on
   three targets, biochemistry's in `tests/parity_biochemistry.tcyr`.
-- **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 117, `tests/json.tcyr` 92, `tests/debug.tcyr`
+- **Suites:** `tests/error.tcyr` 80 assertions, `tests/logging.tcyr` 133, `tests/json.tcyr` 167, `tests/debug.tcyr`
   32, `tests/neurotransmitter.tcyr` 36, `tests/receptor.tcyr` 110, `tests/pharmacology.tcyr` 177, `tests/hpa.tcyr`
   96, `tests/chronobiology.tcyr` 67, `tests/sleep.tcyr` 111, `tests/inflammation.tcyr` 44, `tests/gut_brain.tcyr`
   25, `tests/autonomic.tcyr` 24, `tests/regions.tcyr` 130, `tests/dmn.tcyr` 32, `tests/eeg.tcyr` 19,
-  `tests/circuit.tcyr` 80, `tests/spiking.tcyr` 151, `tests/coupling.tcyr` 59, `tests/brain.tcyr` 187,
-  `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20; the smoke suite 2.
+  `tests/circuit.tcyr` 80, `tests/spiking.tcyr` 154, `tests/coupling.tcyr` 59, `tests/brain.tcyr` 187,
+  `tests/bridge.tcyr` 29, `tests/biochemistry.tcyr` 20, `tests/rounding.tcyr` 92; the smoke suite 2.
 - **Rust test ledger:** 325 of 325 (289 unit, 36 integration). None is due unported.
 - **Fuzz:** 50,000 inputs (`MASTISHK_LOG`, the text writers, the JSON readers, the profile's, receptor's, the
   bindings', the drugs', PharmacologyState's, the HPA types', CircadianState's, the sleep types' and the three M3
@@ -910,40 +930,43 @@ budget needs a CHANGELOG line saying why, and what it costs a consumer.
 
 ## Dependencies
 
-- **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math, result, sakshi, log, bayan.
-  The bundle's sidecar lists the leaves it needs: str, sakshi, log, result, io and bayan.
+- **stdlib** (`[deps]`): string, fmt, alloc, vec, str, syscalls, io, args, math, ganita, result, sakshi, log, bayan,
+  float_text, freelist. The bundles' sidecars (`dist/*.deps`) list the thirteen they need, which a consumer's
+  `cyrius deps` vendors.
 - **test stdlib**: assert, bench, overflow.
-- **optional**: rasayan 2.0.1 (`biochemistry`), commit-pinned at `f04fea2`; resolve with
+- **optional**: rasayan 2.1.0 (`biochemistry`), commit-pinned at `231a1e0`; resolve with
   `cyrius deps --features biochemistry`.
 
 ## Consumers
 
-- **bhava's Cyrius port** (3.0, in progress; `~/Repos/bhava`): pins mastishk 2.0.1 (`cyrius.lock`, commit `2f7aea2`)
-  under its optional `neuroscience` feature, `modules = ["dist/mastishk.cyr"]`, and re-pins 2.0.2. Its bridge reads
-  MskBrainMoodEffect's 28 fields; its tests, benches and doc examples call `msk_brain_state_default` and
-  `msk_brain_mood_modifiers`.
+- **bhava's Cyrius port** (3.1.3): pins mastishk 2.0.2 (`cyrius.lock`, commit `a64482f`) and cyrius 6.7.18, under its
+  optional `neuroscience` feature, `modules = ["dist/mastishk.cyr"]`. To re-pin 2.1.0 it needs cyrius 6.7.23 or later.
+  Its bridge reads MskBrainMoodEffect's 28 fields; its tests, benches and doc examples call `msk_brain_state_default`
+  and `msk_brain_mood_modifiers`.
 - **bhava 2.x on crates.io** (Rust) uses crates.io mastishk 1.3.0 (`mastishk = "1"`) through `neuroscience`, and
   secureyeoman resolves it through bhava 2.0.0. So 1.3.x may carry a deprecation notice but is never yanked.
-- bodh, kiran, joshua and agnosai consume neither port yet.
+- **kiran 1.1.0** (Rust) has the Rust crate as an optional dependency (`mastishk = "1.3"`, its `behavior` feature).
+- bodh, joshua and agnosai consume neither yet.
 
 ## Next
 
-**Tag 2.0.2.** The release workflow checks `VERSION` and `cyrius.cyml` against the tag, runs CI, and attaches the
-tarball and both bundles. bhava re-pins it with the other sibling repairs. After it, the roadmap's next lines:
-- **2.0.3:** you delete `rust-old/` (nothing reads it), and the crates.io deprecation notice for 1.3.x (never a yank);
-- **2.0.x performance:** the `exp` cache (audit D5) and call overhead, then the upstream stand-ins as they land.
+The release workflow checks `VERSION` and `cyrius.cyml` against the tag, runs CI, and attaches the tarball and both
+bundles. After 2.1.0, the roadmap's next lines:
+- **retiring the port's scaffolding:** you delete `rust-old/` (nothing reads it), and the crates.io deprecation notice
+  for 1.3.x (never a yank);
+- **2.1.x performance:** the `exp` cache (audit D5) and call overhead;
+- **2.2.x:** the modelling items, one minor later than 2.0.2's roadmap had them.
 
 **For the maintainer:**
 - **Decisions:** all of 2.0.1's are taken (D1–D4, D6; D3 as revised: nothing reads Rust). D5, the `exp` cache, stays on
-  the 2.0.x performance line, as a per-step memo, never a static global table (2.0.2).
-- **The class F model** (`gen.py --f32`, roadmap 2.0.x): ADR 005 planned it and it was never built. Build it, or
+  the performance line (2.1.x), as a per-step memo, never a static global table (2.0.2).
+- **The class F model** (`gen.py --f32`, roadmap 2.1.x): ADR 005 planned it and it was never built. Build it, or
   leave class F to bhava's own model (its ADR 009 row 24): yours to decide.
-- **File the upstream drafts** in [`issues/`](issues/): five addenda to open cyrius issues (the field store of a
-  call, the byte-loop copies, `fmt_float_buf`'s midpoints, `#inline`'s refusals, and part 3's on the float parse's
-  exponent digits, J7) and one to sakshi's (the span level check).
-- **`rust-old/` can go.** Nothing reads it since 2.0.1 part 6: the gates pass without it. Deleting it is yours (2.0.3
-  on the roadmap, or any time).
-- **2.0.x:** the crates.io deprecation notice for 1.3.x. A notice only: bhava 2.x on crates.io needs 1.x installable.
+- **`rust-old/` can go.** Nothing reads it since 2.0.1 part 6: the gates pass without it. Deleting it is yours, any
+  time.
+- **`mastishk-biochemistry-2.0.1.cyr`** in the repository root is 2.0.1's release bundle, committed with 2.0.1. Nothing
+  reads it; deleting it is yours.
+- **crates.io:** the deprecation notice for 1.3.x. A notice only: bhava 2.x on crates.io needs 1.x installable.
 
 Also open:
 - The `exp` cache (audit D5). A 16 ms BrainState step makes 79 correctly rounded `exp` calls with 31 distinct arguments

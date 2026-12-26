@@ -1,4 +1,4 @@
-# Probe 9 (port plan §5 step 9, D5): rasayan 2.0.1 as mastishk's optional `[deps.rasayan]`. `cyrius deps --features
+# Probe 9 (port plan §5 step 9, D5): rasayan 2.1.0 as mastishk's optional `[deps.rasayan]`. `cyrius deps --features
 # biochemistry` resolves it at its tag (commit-pinned in cyrius.lock) and vendors dist/rasayan.cyr as lib/rasayan.cyr.
 # This probe compiles mastishk's [lib] modules and rasayan's bundle into one program, as [lib.biochemistry] does
 # (M7 part 2), and calls the eight bridges src/biochemistry.cyr calls, on fixed inputs. run.sh requires the build to be
@@ -9,8 +9,6 @@
 #   cyrius build scripts/probes/p9_rasayan.cyr build/probes/p9 && ./build/probes/p9
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
 include "lib/rasayan.cyr"
 include "scripts/probes/p_common.cyr"
@@ -50,7 +48,7 @@ fn main(): i64 {
         k = k + 1;
     }
     var e: f64 = -0.016;
-    p9_line("mastishk exp(-0.016)", _msk_km_cr_exp(e));
+    p9_line("mastishk exp(-0.016)", ganita_f64_exp_cr(e));
     pc_flush();
     return 0;
 }

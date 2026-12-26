@@ -19,15 +19,14 @@ cyrius build docs/examples/basic.cyr build/basic
 
 Each example has its expected output beside it (`basic.expected`).
 
-- **Generated, never hand-edited.** `scripts/oracle/gen.py` writes `basic.expected` from the f64 model. It reads
-  `basic.rs`'s statements from the Rust text and evaluates them on the model, the same way it produces the golden
-  rows (ADR 001).
+- **Generated, never hand-edited.** `scripts/oracle/gen.py` writes `basic.expected` from the f64 model. It
+  evaluates `basic.rs`'s statements, frozen in `spec_values.py`, on the model, the same way it produces the golden rows
+  (ADR 001).
 - **Kept current.** `gen.py --check` fails if the file on disk differs from what the generator writes.
 - **Run on three targets.** `scripts/gates.sh` builds the example for ELF, PE (wine) and aarch64 (qemu), runs it, and
   requires its output to match `basic.expected` byte for byte.
 
-The example prints with the stdlib's `fmt_float_buf`. That function rounds a binary64 product, so values within an
-ulp of a midpoint (such as 0.1235 at three decimals) can print the other digit. The issue draft
-[`2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.addendum.md`](../development/issues/2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.addendum.md)
-has the measurements. To keep the example safe from this, the generator stops on any printed value whose exact
-thousandths lie within 10⁻⁹ of a midpoint, which guarantees that `fmt_float_buf` prints the correctly rounded text.
+The example prints with the stdlib's `fmt_float_buf`, which rounds the exact value half to even, as Rust's `{:.3}` does
+(since cyrius 6.7.23; before, a value within an ulp of a midpoint could print the other digit). The generator still
+stops on any printed value whose exact thousandths lie within 10⁻⁹ of a midpoint, so no printed digit hangs on the last
+bit of a value.

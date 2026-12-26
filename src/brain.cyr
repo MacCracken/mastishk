@@ -10,7 +10,7 @@
 # - TdLearner: temporal-difference learning from phasic dopamine (Schultz 1997).
 # - OpponentProcess: hedonic adaptation's a- and b-processes (Solomon & Corbit 1974).
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003).
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003).
 # Each method is transcribed in the source's operation order. The field names, the Defaults' literals and
 # lc_resting_tonic's sleep-stage arms come from src/brain_data.cyr, generated from the source.
 
@@ -180,7 +180,7 @@ fn msk_interoceptive_state_update_from_autonomic(p: *MskInteroceptiveState, auto
     var raw: f64 = ad * p.interoceptive_accuracy;
     var k: f64 = -0.2;
     var q: f64 = k * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var alpha: f64 = 1.0 - e;
     var de: f64 = raw - p.prediction_error;
     var ie: f64 = de * alpha;
@@ -190,7 +190,7 @@ fn msk_interoceptive_state_update_from_autonomic(p: *MskInteroceptiveState, auto
     # Slowly update the prediction toward the actual state (learning).
     var kl: f64 = -0.05;
     var ql: f64 = kl * dt;
-    var el: f64 = _msk_km_cr_exp(ql);
+    var el: f64 = ganita_f64_exp_cr(ql);
     var la: f64 = 1.0 - el;
     var db: f64 = actual - p.body_prediction;
     var ib: f64 = db * la;
@@ -221,7 +221,7 @@ fn msk_age_profile_pfc_maturation(p: *MskAgeProfile): f64 {
     var a18: f64 = a - 18.0;
     var k: f64 = -0.3;
     var q: f64 = k * a18;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var den: f64 = 1.0 + e;
     var rising: f64 = 1.0 / den;
     var decline: f64 = 1.0;
@@ -295,11 +295,11 @@ fn msk_td_learner_td_error(p: *MskTdLearner, reward: f64, next_value: f64): f64 
 fn msk_opponent_process_tick(p: *MskOpponentProcess, dt: f64) {
     var nd: f64 = -dt;
     var qa: f64 = nd / 0.5;
-    var ea: f64 = _msk_km_cr_exp(qa);
+    var ea: f64 = ganita_f64_exp_cr(qa);
     var a: f64 = p.a_process * ea;
     p.a_process = a;
     var qb: f64 = nd / 5.0;
-    var eb: f64 = _msk_km_cr_exp(qb);
+    var eb: f64 = ganita_f64_exp_cr(qb);
     var b: f64 = p.b_process * eb;
     p.b_process = b;
     return 0;
@@ -984,9 +984,9 @@ fn msk_brain_state_clone(dst: *MskBrainState, src: *MskBrainState): Result {
         return Err(v2);
     }
     var dw = dst;
-    _msk_copy(dw, sw, _MSK_BS_SIZE);
-    _msk_copy(dw + _MSK_BS_CIRCUIT, &c, _MSK_CI_SIZE);
-    _msk_copy(dw + _MSK_BS_PHARMACOLOGY, &ps, _MSK_PS_SIZE);
+    memcpy(dw, sw, _MSK_BS_SIZE);
+    memcpy(dw + _MSK_BS_CIRCUIT, &c, _MSK_CI_SIZE);
+    memcpy(dw + _MSK_BS_PHARMACOLOGY, &ps, _MSK_PS_SIZE);
     return Ok(0);
 }
 
@@ -1105,7 +1105,7 @@ fn _msk_brain_apply_modulation(p: *MskBrainState, dt: f64) {
     var rate: f64 = _MSK_BRAIN_SEROTONIN_MODULATION_RATE;
     var k: f64 = -rate;
     var q: f64 = k * dt;
-    var e: f64 = _msk_km_cr_exp(q);
+    var e: f64 = ganita_f64_exp_cr(q);
     var alpha: f64 = 1.0 - e;
     var tm: f64 = _msk_max(target, 0.0);
     var mult: f64 = p.modulation.serotonin_synthesis_multiplier;
@@ -1254,7 +1254,7 @@ fn _msk_brain_state_step(p: *MskBrainState, dt: f64): Result {
     # 7.5. Testosterone → amygdala activation (risk-taking, reactivity).
     var kt: f64 = -0.01;
     var qt: f64 = kt * dt;
-    var et: f64 = _msk_km_cr_exp(qt);
+    var et: f64 = ganita_f64_exp_cr(qt);
     var at: f64 = 1.0 - et;
     var tes: f64 = p.hormones.testosterone;
     var t50: f64 = tes - 0.5;
@@ -1294,7 +1294,7 @@ fn _msk_brain_state_step(p: *MskBrainState, dt: f64): Result {
     var mrate: f64 = dvm / _MSK_BRAIN_GUT_DAMPENING_TAU;
     var nmr: f64 = -mrate;
     var qm: f64 = nmr * dt;
-    var em: f64 = _msk_km_cr_exp(qm);
+    var em: f64 = ganita_f64_exp_cr(qm);
     var resting: f64 = MSK_INFLAMMATION_RESTING_ACTIVATION;
     var mg: f64 = p.inflammation.microglial_activation;
     var dmg: f64 = mg - resting;
@@ -1339,7 +1339,7 @@ fn _msk_brain_state_step(p: *MskBrainState, dt: f64): Result {
     # 19–20. The autonomic coupling (NE, cortisol and threat → sympathetic; vagal tone → parasympathetic), its tick.
     var ka: f64 = -0.1;
     var qa: f64 = ka * dt;
-    var ea: f64 = _msk_km_cr_exp(qa);
+    var ea: f64 = ganita_f64_exp_cr(qa);
     var alpha: f64 = 1.0 - ea;
     var nel: f64 = p.neurotransmitter.norepinephrine.level;
     var s1: f64 = nel * 0.3;
@@ -1662,14 +1662,14 @@ fn _msk_bs_read_field(owner, k, node, w): i64 {
 fn _msk_brain_state_from_node(owner, v, w): i64 {
     if (v == 0) { return 0; }
     var nodes[224];
-    _msk_zero(&nodes, 224);
+    memset(&nodes, 0, 224);
     var tag = bayan_json_v_tag(v);
     var k = 0;
     if (tag == JTAG_OBJ) {
         if (_msk_jr_form(v, 28) != 1) { return 0; }
         while (k < 28) {
             var key = _msk_name_at(&_MSK_BRAIN_STATE_FIELDS, 28, k);
-            store64(&nodes + 8 * k, bayan_json_v_obj_get_by_cstr(v, key));
+            store64(&nodes + 8 * k, _msk_jr_member(v, key));
             k = k + 1;
         }
     } elif (tag == JTAG_ARR) {
@@ -1712,7 +1712,7 @@ fn msk_brain_state_from_json_a(a, buf, n, out: *MskBrainState): Result {
     var r = _msk_brain_state_from_node(msk_freelist_alloc(), jv, &w);
     if (r == 0) { return Err(_msk_fail_text(MSK_ERR_DESERIALIZE, "BrainState", 10)); }
     if (r < 0) { return Err(MSK_ERR_OUT_OF_MEMORY); }
-    _msk_copy(out, &w, _MSK_BS_SIZE);
+    memcpy(out, &w, _MSK_BS_SIZE);
     return Ok(0);
 }
 

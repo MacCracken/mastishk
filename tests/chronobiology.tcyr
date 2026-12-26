@@ -8,10 +8,7 @@
 # refused dt with the state untouched, bit-exact round trips, a refused allocation, and the four events' text.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -182,7 +179,7 @@ fn wrap_24_matches_rem_euclid() {
         var x: f64 = fi * 0.137;
         var w: f64 = _msk_wrap_24(x);
         if (w < 0.0 || w >= 24.0) { out_of_range = out_of_range + 1; }
-        var r: f64 = _msk_rem_euclid(x, 24.0);
+        var r: f64 = f64_rem_euclid(x, 24.0);
         if (r >= 24.0) {
             var r2: f64 = r - 24.0;
             r = r2;
@@ -387,11 +384,12 @@ fn setters_and_round_trips() {
 fn refused_growth() {
     test_group("chronobiology: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var c: MskCircadianState;
     msk_circadian_state_default(&c);

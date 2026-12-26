@@ -7,7 +7,7 @@
 # never moves. The two allostatic `*_days` values are durations behind a rate instead: a non-positive or non-finite
 # one disables that process.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003), Rust's
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003), Rust's
 # `core::f32::consts::LN_2` the f64 `_MSK_LN_2` and the half-saturation floor's `f32::EPSILON` the guard value
 # `_MSK_GUARD_EPSILON` (D12, ADR 002 row 6). Each method is transcribed in the source's operation order. The defaults
 # and field names come from src/hpa_data.cyr, generated from the source.
@@ -132,7 +132,7 @@ fn _msk_hpa_decay(dt: f64, tau: f64): f64 {
     if (dt <= 0.0) { return 1.0; }
     if (tau > 0.0) {
         var nd: f64 = -dt;
-        var e: f64 = _msk_km_cr_exp(nd / tau);
+        var e: f64 = ganita_f64_exp_cr(nd / tau);
         return e;
     }
     return 0.0;
@@ -222,7 +222,7 @@ fn msk_hpa_state_tick(p: *MskHpaState, dt: f64): Result {
     var cr: f64 = _msk_hpa_rate(p.kinetics.crh_clearance_tau_s);
     var crh_rate: f64 = cr + feedback_rate;
     var ncr: f64 = -crh_rate;
-    var ce: f64 = _msk_km_cr_exp(ncr * dt);
+    var ce: f64 = ganita_f64_exp_cr(ncr * dt);
     var crh0: f64 = p.crh * ce;
     var crh: f64 = _msk_clamp(crh0, 0.0, 1.0);
     p.crh = crh;
@@ -412,7 +412,7 @@ fn _msk_hpa_state_from_node(v, w): i64 {
         return 1;
     }
     if (_msk_jr_f64_fields_opt(v, w, 7, &_MSK_HPA_STATE_FIELDS, 6) == 0) { return 0; }
-    var kv = bayan_json_v_obj_get_by_cstr(v, "kinetics");
+    var kv = _msk_jr_member(v, "kinetics");
     if (kv != 0) {
         if (_msk_hpa_kinetics_from_node(kv, w + _MSK_HS_KINETICS) == 0) { return 0; }
     }

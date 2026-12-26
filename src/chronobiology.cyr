@@ -5,11 +5,11 @@
 # synthesis (dark phase, suppressed by light), the cortisol awakening response (CAR) anchored to the last wake, and the
 # core body temperature oscillation. Each rhythm is a closed-form waveform of the phase, recomputed on every tick.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` and `cos` are the correctly rounded `_msk_km_cr_exp` and
-# `_msk_km_cr_cos` (ADR 003), Rust's `core::f32::consts::PI` the f64 `_MSK_PI` (D12, ADR 002 row 6), and
-# `rem_euclid` the exact `_msk_rem_euclid` (src/mathx.cyr). Each function is transcribed in the source's operation
-# order. The waveforms' constants are src/constants.cyr's; the field names and the Default's literal come from
-# src/chronobiology_data.cyr, generated from the source.
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005); `exp` and `cos` are the correctly rounded `ganita_f64_exp_cr` and
+# `ganita_f64_cos_cr` (ADR 003), Rust's `core::f32::consts::PI` the f64 `_MSK_PI` (D12, ADR 002 row 6), and
+# `rem_euclid` the stdlib's exact `f64_rem_euclid` (lib/math.cyr). Each function is transcribed in the source's
+# operation order. The waveforms' constants are src/constants.cyr's; the field names and the Default's literal come
+# from src/chronobiology_data.cyr, generated from the source.
 
 # ── the type ──
 
@@ -47,7 +47,7 @@ fn _msk_wrap_24(x: f64): f64 {
         var down: f64 = x - 24.0;
         w = down;
     } else {
-        var re: f64 = _msk_rem_euclid(x, 24.0);
+        var re: f64 = f64_rem_euclid(x, 24.0);
         w = re;
     }
     if (w >= 24.0) {
@@ -76,7 +76,7 @@ fn _msk_smooth_ramp(x: f64): f64 {
     if (x <= 0.0) { return 0.0; }
     if (x >= 1.0) { return 1.0; }
     var a: f64 = x * _MSK_PI;
-    var c: f64 = _msk_km_cr_cos(a);
+    var c: f64 = ganita_f64_cos_cr(a);
     var d: f64 = 1.0 - c;
     var r: f64 = 0.5 * d;
     return r;
@@ -151,7 +151,7 @@ fn _msk_cortisol_curve(hour: f64, wake_phase: f64): f64 {
         var amp: f64 = _MSK_CHRONOBIOLOGY_CORTISOL_CURVE_CAR_AMPLITUDE;
         var ax: f64 = amp * xc;
         var om: f64 = 1.0 - xc;
-        var e: f64 = _msk_km_cr_exp(om);
+        var e: f64 = ganita_f64_exp_cr(om);
         var pulse: f64 = ax * e;
         car = pulse;
     }

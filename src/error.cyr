@@ -78,9 +78,11 @@ fn msk_error_message(code): cstring {
 
 # ── text into caller buffers ──
 
-# A str_builder over a caller's buffer: header `hdr` (24 bytes: buf, len, cap) on `buf` of `cap` bytes. Every text
-# mastishk writes goes through _msk_sb_fit and _msk_sb_byte, which never grow it (rasayan's idiom): a writer never
-# allocates and never aborts, and returns its whole text's length so the caller can tell when it was cut.
+# A text under construction in a caller's buffer: header `hdr` (24 bytes: buffer, length, capacity, a str_builder's
+# first three words) on `buf` of `cap` bytes. Every error and event text goes through _msk_sb_fit and _msk_sb_byte,
+# which read and write those three words only and never grow the buffer (rasayan's idiom): a writer never allocates and
+# never aborts, and returns its whole text's length so the caller can tell when it was cut. The header is no
+# str_builder (lib/str.cyr's is longer), so no str_builder_* function may take it.
 fn _msk_sb_on(hdr, buf, cap): i64 {
     store64(hdr, buf);
     store64(hdr + 8, 0);
@@ -97,13 +99,10 @@ fn _msk_sb_fit(sb, p, n): i64 {
     var len = load64(sb + 8);
     var m = load64(sb + 16) - len;
     if (n < m) { m = n; }
-    var buf = load64(sb) + len;
-    var i = 0;
-    while (i < m) {
-        store8(buf + i, load8(p + i));
-        i = i + 1;
+    if (m > 0) {
+        memcpy(load64(sb) + len, p, m);
+        store64(sb + 8, len + m);
     }
-    if (m > 0) { store64(sb + 8, len + m); }
     return n;
 }
 
@@ -122,16 +121,30 @@ fn _msk_sb_cstr(sb, s): i64 {
     return _msk_sb_fit(sb, s, strlen(s));
 }
 
-# Zeroes the `words` 8-byte words at `w`: all-zero bits are +0.0 and 0. The stdlib's memset stores a byte at a time
-# (cyrius issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies), so a record is cleared as
-# `_msk_zero_words(out, sizeof(T) / 8)`.
-fn _msk_zero_words(w, words) {
-    var k = 0;
-    while (k < words) {
-        store64(w + 8 * k, 0);
-        k = k + 1;
-    }
-    return 0;
+# Appends x as Rust's `{}` writes an f64, as far as it fits, from a frame buffer of the longest Display form (327 bytes,
+# −5e-324's). Returns the text's length.
+fn _msk_sb_f64(sb, x: f64): i64 {
+    var t[328];
+    var n = fmt_float_display_buf(x, &t);
+    return _msk_sb_fit(sb, &t, n);
+}
+
+# Appends the integer n in decimal as far as it fits. Returns the text's length.
+fn _msk_sb_int(sb, n): i64 {
+    var t[24];
+    var k = fmt_int_buf(n, &t);
+    return _msk_sb_fit(sb, &t, k);
+}
+
+# Appends the word n as an unsigned decimal (a Rust usize: one at or past 2^63 is a negative i64 here) as far as it
+# fits. Returns the text's length, 20 bytes at most.
+fn _msk_sb_u64(sb, n): i64 {
+    if (n >= 0) { return _msk_sb_int(sb, n); }
+    # n read unsigned is v = 2^64 + n: v / 10 = (v >> 1) / 5 (`>>` is logical), then its last digit, to which
+    # v - 10 * (v / 10) wraps.
+    var q = (n >> 1) / 5;
+    var w = _msk_sb_int(sb, q);
+    return w + _msk_sb_byte(sb, 48 + (n - q * 10));
 }
 
 # ── Rust's text of a String: Display (`{}`) and Debug (`{:?}`) ──
@@ -300,13 +313,9 @@ fn _msk_debug_str(sb, p, n): i64 {
 # Rust's Display of NegativeTimeDelta(value) (`negative time delta: -1`) or NonFiniteTimeDelta(value) (`non-finite
 # time delta: NaN`); for another code, its message, `: ` and the value. Returns the text's length.
 fn msk_error_display_f(sb, code, value: f64): i64 {
-    var tmp[24];
-    var tbuf[400];
-    var t = _msk_sb_on(&tmp, &tbuf, 400);
-    _msk_fmt_f64_display(t, value);
     var w = _msk_sb_cstr(sb, msk_error_message(code));
     w = w + _msk_sb_fit(sb, ": ", 2);
-    return w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    return w + _msk_sb_f64(sb, value);
 }
 
 # Rust's Display of InvalidCircuit(text) (`invalid circuit: <text>`) or InvalidDrugParameter(text) (`invalid drug
@@ -321,23 +330,15 @@ fn msk_error_display_text(sb, code, p, n): i64 {
 # Rust's Display of LevelOutOfRange { name, value, min, max }: `neurotransmitter level out of range: <name> = <value>
 # (expected <min>..=<max>)`, the name being the name_len bytes at name. Returns the text's length.
 fn msk_error_display_level(sb, name, name_len, value: f64, min: f64, max: f64): i64 {
-    var tmp[24];
-    var tbuf[400];
     var w = _msk_sb_cstr(sb, msk_error_message(MSK_ERR_LEVEL_OUT_OF_RANGE));
     w = w + _msk_sb_fit(sb, ": ", 2);
     w = w + _msk_text_display(sb, name, name_len);
     w = w + _msk_sb_fit(sb, " = ", 3);
-    var t = _msk_sb_on(&tmp, &tbuf, 400);
-    _msk_fmt_f64_display(t, value);
-    w = w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    w = w + _msk_sb_f64(sb, value);
     w = w + _msk_sb_fit(sb, " (expected ", 11);
-    t = _msk_sb_on(&tmp, &tbuf, 400);
-    _msk_fmt_f64_display(t, min);
-    w = w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    w = w + _msk_sb_f64(sb, min);
     w = w + _msk_sb_fit(sb, "..=", 3);
-    t = _msk_sb_on(&tmp, &tbuf, 400);
-    _msk_fmt_f64_display(t, max);
-    w = w + _msk_sb_fit(sb, load64(t), load64(t + 8));
+    w = w + _msk_sb_f64(sb, max);
     return w + _msk_sb_byte(sb, 41);
 }
 

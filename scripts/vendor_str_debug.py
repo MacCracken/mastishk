@@ -10,8 +10,8 @@ is. This copies that file from pravash's git tag VERSION (not its working tree),
 Since 2.0.2 the ranges are written as a `const` string literal in kimiya 2.0.2's table form (kimiya's
 docs/architecture/001-vendored-mathx.md, "The tables"): pravash's 1,820 words, little-endian, every byte a `\\xHH`
 escape with upper-case hex, on one line ending in `#skip-lint`. A const has no storage, so the 14,560 bytes leave the
-program's static data (cycc's `large static data` advisory counts every global, and dead-code elimination keeps them
-all), and the compiler stores identical literals once: sharira 2.1.2 vendors the same words in the same form, so a
+program's static data (cycc's `large static data` advisory counts every global, and a default build keeps them all),
+and the compiler stores identical literals once: sharira 2.1.2 vendors the same words in the same form, so a
 program that links both holds one copy. The words are pravash's; only their spelling changes.
 
     python3 -I -B scripts/vendor_str_debug.py .            # write src/str_debug_data.cyr from ../pravash

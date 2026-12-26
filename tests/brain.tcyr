@@ -10,10 +10,7 @@
 # serotonin_baseline_offset, refused writers, the TD event's text, and BrainState's layout, copies and refusals.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -1253,7 +1250,7 @@ fn tick_refusals_and_events() {
     brain_with_circuit(&b);
     var tg, vg = msk_brain_state_tick(&b, 1.0);
     var before[2760];
-    _msk_copy(&before, &b, 2760);
+    memcpy(&before, &b, 2760);
     var z: f64 = 0.0;
     var nan: f64 = z / z;
     var inf: f64 = 1.0 / z;
@@ -1325,11 +1322,12 @@ fn brain_serde() {
     var t9, v9 = msk_brain_state_from_json("[1,2,3]", 7, &keep);
     assert_eq(v9 == MSK_ERR_DESERIALIZE && load64(&keep) == 77, 1, "a refused document leaves *out");
     var fa = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var ta, va = msk_brain_state_to_json_a(fa, &hdr, &c);
     var tb, vb = msk_brain_state_debug(fa, &hdr, 1, &c);
     assert_eq(va == MSK_ERR_OUT_OF_MEMORY && vb == MSK_ERR_OUT_OF_MEMORY && load64(&hdr + 8) <= 8, 1,
@@ -1344,11 +1342,12 @@ fn brain_serde() {
 fn refused_writers() {
     test_group("brain: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var m: MskAppliedModulation;
     msk_applied_modulation_default(&m);
@@ -1466,7 +1465,7 @@ fn refused_tick_and_emptied() {
     var keep = c.owner;
     c.owner = fail_after_n_allocs(0);
     var before[2760];
-    _msk_copy(&before, &b, 2760);
+    memcpy(&before, &b, 2760);
     var t3, v3 = msk_brain_state_tick(&b, 0.5);
     assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "40 populations and no room for the scratch: OutOfMemory");
     assert_eq(memeq(&before, &b, 2760), 1, "with the brain unchanged, byte for byte");

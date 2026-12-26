@@ -1,5 +1,12 @@
 <!-- Draft addendum: to be appended to cyrius/docs/development/issues/2026-12-03-fmt-float-buf-is-not-rusts-fixed-precision.md -->
 
+**Status:** ✅ **RESOLVED** in cyrius 6.7.23 (closed here with mastishk 2.1.0).
+
+**How it was closed.** `fmt_float_buf` prints the exact value rounded half to even. The six rows below, printed for
+2.1.0: 6.7.24 gives `0.1`, `0.1`, `0.03`, `0.005`, `0.123` and `2.67`, Rust's text for each; 6.7.18 gives the third
+column. This addendum was not sent: the issue was closed first. Rust's layout (no forced point, every integer digit)
+is `lib/float_text.cyr`'s `fmt_float_fixed_buf`; the example needs neither difference and is unchanged.
+
 ## Also measured: mastishk (2026-12-04, cyrius 6.7.18): in-range values next to a midpoint
 
 The issue's summary says `fmt_float_buf` gives Rust's digits inside its range, from 2 × 10⁵ random values at 1 and 2

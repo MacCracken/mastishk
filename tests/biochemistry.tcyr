@@ -2,15 +2,12 @@
 # Stdlib auto-included via cyrius.cyml
 #
 # biochemistry.rs's 7 tests as they are written (D1: on f64; Rust's `f32::EPSILON` tolerance kept as 2^-23), on
-# rasayan 2.0.1's bundle ([lib.biochemistry]). tests/golden/biochemistry.tsv holds every function's exact values over
+# rasayan's bundle ([lib.biochemistry]). tests/golden/biochemistry.tsv holds every function's exact values over
 # its inputs' edges and both structs' codecs; here also what no row reaches: apply_biochem_flux's branches and floors
 # by name, the blend's clamp, round trips, refused writers, and the TRACE event's text.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -187,11 +184,12 @@ fn serde() {
     var head = "PrecursorState { tryptophan: 0.8, tyrosine: 0.8, choline: 0.30000000000000004, ";
     assert_eq(memeq(load64(d), head, strlen(head)), 1, "Debug");
     var fa = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var ta, va = msk_precursor_state_to_json_a(fa, &hdr, &p);
     var tb, vb = msk_biochem_flux_debug(fa, &hdr, 1, &f);
     assert_eq(va == MSK_ERR_OUT_OF_MEMORY && vb == MSK_ERR_OUT_OF_MEMORY && load64(&hdr + 8) <= 8, 1,

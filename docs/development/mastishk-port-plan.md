@@ -13,6 +13,11 @@
 >   are frozen in `scripts/oracle/spec_values.py` ([ADR 001](../adr/001-cyrius-port-rust-spec-accuracy-reference.md),
 >   as built at 2.0.1). This plan's references to `rust-old/` describe the port as it ran.
 >
+> **The port is done** (2.0.0, 2026-12-04). The plan keeps the versions and the stand-ins the port was made with. Since
+> 2.1.0 mastishk is pinned to cyrius 6.7.24 and uses the stdlib where the plan vendors or transcribes a copy
+> (`src/crmath.cyr`, `src/fmtf.cyr`, `_msk_fmod`, `_msk_copy`): §10's ledger, now closed, says what took each one's
+> place, and [state.md](state.md) has the current pins.
+>
 > **No Rust anywhere in the tooling, from day one.** Nothing compiles, runs or links the Rust crate. Every generator,
 > model, ledger and probe reference is Python (stdlib plus MPFR through ctypes). rasayan
 > ([ADR 0005](../../../rasayan/docs/adr/0005-accuracy-is-the-reference.md)) and pramana
@@ -87,7 +92,7 @@
 
 ### 1.1 Porting models (method only; the Rust → Cyrius mapping comes from the Cyrius docs, §8)
 
-- **rasayan 2.0.1** (`/home/macro/Repos/rasayan`) is the structural template and mastishk's upstream. Like mastishk it
+- **rasayan 2.0.1** (its repository, beside this one) is the structural template and mastishk's upstream. Like mastishk it
   is a set of stateful `tick()` modules with public state. Copy and adapt:
   - `scripts/oracle/`: `golden.py` (TSV format 1), `gen.py`'s `stateful()` generator, `mpfr_ref.py` (MPFR over ctypes)
     and `cr_verify.py`;
@@ -107,9 +112,9 @@
   also introduced class E, measuring Rust's f32 against an f64 reference.
 - **pravash, selah**: bit-faithful f32 ports, kept as the alternative to D1, and `fmtf.cyr`'s f32 printer if D1 is
   not taken.
-- **Cyrius 6.7.18** (`/home/macro/Repos/cyrius`): `docs/guides/cyrius-guide.md`, `docs/stdlib-reference.md`,
+- **Cyrius 6.7.18** (the `cyrius` repository): `docs/guides/cyrius-guide.md`, `docs/stdlib-reference.md`,
   `docs/stdlib-modules.md`, `docs/development/ecosystem-migration.md`, `docs/development/issues/`.
-- **vidya** (`/home/macro/Repos/vidya/content/cyrius/`): `language/core.cyml`, `features.cyml`, `tooling.cyml`,
+- **vidya** (the `vidya` repository's `content/cyrius/`): `language/core.cyml`, `features.cyml`, `tooling.cyml`,
   `stdlib_modules.cyml`, `types.cyml`, and `field_notes/compiler/gotchas.cyml` (the trap catalogue).
 
 ### 1.2 Language review: Cyrius 6.7.18 against mastishk's Rust surface
@@ -529,7 +534,7 @@ them all, and its trajectory harness becomes every later scenario's.
 | `powf` | 1: the Hill equation's `(ec50 / c)^n` | `_msk_km_cr_pow` | C |
 | `powi(2)` | 2: melatonin light `L²`, the dopamine inverted-U `(level − 0.5)²` | `x * x` | B |
 | `ceil` then `as u64`, `clamp(1, MAX_SUBSTEPS)` | 1: brain sub-steps | builtin `f64_ceil`, then `_msk_f64_to_u64`, which transcribes Rust's saturating cast (`f64_to` keeps negatives negative) | A |
-| `rem_euclid(24.0)` | 1: `wrap_24`'s fallback | Rust computes `r = x % 24` (an exact `fmod`), then adds 24 when `r < 0`. Cyrius has no `fmod`, so `_msk_fmod` transcribes hisab 3.5.0's exact `f64_fmod` (`hisab/src/f64_util.cyr:76`, fdlibm's shift-subtract; pravash's `_pv_fmod` did the same). It is `UPSTREAM(L1)` until `lib/math.cyr`'s `f64_fmod` ships ([proposal](../../../cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md)), and Python's `math.fmod` is its reference. Never `%` on f64 values: it takes the integer remainder of the bits, silently | A for the `fmod`, B for the add |
+| `rem_euclid(24.0)` | 1: `wrap_24`'s fallback | Rust computes `r = x % 24` (an exact `fmod`), then adds 24 when `r < 0`. Cyrius has no `fmod`, so `_msk_fmod` transcribes hisab 3.5.0's exact `f64_fmod` (`hisab/src/f64_util.cyr:76`, fdlibm's shift-subtract; pravash's `_pv_fmod` did the same). It is `UPSTREAM(L1)` until `lib/math.cyr`'s `f64_fmod` ships ([proposal](../../../cyrius/docs/development/proposals/archived/2026-12-02-exact-f64-fmod-and-rem-euclid.md)), and Python's `math.fmod` is its reference. Never `%` on f64 values: it takes the integer remainder of the bits, silently | A for the `fmod`, B for the add |
 | `min` / `max` / `clamp` | 215 | `_msk_min` / `_msk_max` / `_msk_clamp` with Rust's NaN semantics | A |
 | `is_finite`, `is_nan` | 17, 1 | `_msk_is_finite`, `_msk_is_nan` (bit tests) | A |
 | `abs` | 3 | builtin `f64_abs` | A |
@@ -582,28 +587,29 @@ them all, and its trajectory harness becomes every later scenario's.
 
 ## 10. Upstream requests and the conversion ledger
 
-Confirm each at 6.7.18 before drafting, and link the existing issue where one is open:
+All of it is closed since 2.1.0 (cyrius 6.7.24): the proposals shipped, the issues are fixed, and every ledger row
+below is `closed`. The list is as it was planned at 6.7.18.
 
 - **A shared correctly rounded math tier** (ganita's open issue). mastishk would otherwise carry another private copy,
   after impetus, kimiya, ushma, rasayan, pramana and soorat.
 - **The Rust-shaped f64 surface** (rasayan's addendum to I/2026-11-11-f64-min-max-drop-nan-only-as-first-operand):
   NaN-correct `min` / `max`, `is_nan`, `is_finite`, public `expm1`, and a saturating unsigned conversion.
 - **Language and stdlib expansions, proposed 2026-12-02** in `cyrius/docs/development/proposals/`. Each backs its
-  case with a scan of `~/Repos` for hand-rolled workarounds and with probes on 6.7.18:
+  case with a scan of the sibling repositories for hand-rolled workarounds and with probes on 6.7.18:
 
-  | Proposal | Evidence | mastishk's stand-in until it ships |
-  |---|---|---|
-  | [Inline fixed-size array struct fields](../../../cyrius/docs/development/proposals/2026-12-02-inline-fixed-array-struct-fields.md) (`offset: f64[12];`, `s.f[i]`) | 52 workaround definitions in 9 repos; the archived 2026-07-06 design covers `Vec<T>` handle fields only | 12 consecutive fields per ledger (§1.2) |
-  | [Data-carrying enum variants stored inline](../../../cyrius/docs/development/proposals/2026-12-02-data-carrying-enum-variants.md) (`enum E: union`) | 29 hand-rolled sites in 14 repos; `MskSpikingNeuron` 120 → 72 bytes; stage 2 is the open derive issue's tagged form | a tagged struct holding both payloads (§8.3) |
-  | [A binary heap in the stdlib](../../../cyrius/docs/development/proposals/2026-12-02-stdlib-binary-heap.md) (`lib/heap.cyr`, Rust's algorithm) | 11 sites in 9 repos; the reference implementation matches the Python model on 168 traces | `src/spike_heap.cyr` (D9) |
-  | [Exact `f64_fmod` and `f64_rem_euclid`](../../../cyrius/docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md) | 11 inexact remainders in 7 repos; the concrete design for ganita's open `2026-11-11-no-fmod.md`; 0 mismatches on 7.0M pairs over three targets | `_msk_fmod` from hisab 3.5.0 (§8.1, L1) |
+  | Proposal | Evidence | mastishk's stand-in | Shipped, and what 2.1.0 does |
+  |---|---|---|---|
+  | [Inline fixed-size array struct fields](../../../cyrius/docs/development/proposals/archived/2026-12-02-inline-fixed-array-struct-fields.md) (`offset: f64[12];`, `s.f[i]`) | 52 workaround definitions in 9 repos; the archived 2026-07-06 design covers `Vec<T>` handle fields only | 12 consecutive fields per ledger (§1.2) | 6.7.22. The ledgers keep their fields: the layout is the same, and the index helper is written |
+  | [Data-carrying enum variants stored inline](../../../cyrius/docs/development/proposals/archived/2026-12-02-data-carrying-enum-variants.md) (`enum E: union`) | 29 hand-rolled sites in 14 repos; `MskSpikingNeuron` 120 → 72 bytes; stage 2 is the open derive issue's tagged form | a tagged struct holding both payloads (§8.3) | 6.7.23. `MskSpikingNeuron` keeps its form: its fields are public |
+  | [A binary heap in the stdlib](../../../cyrius/docs/development/proposals/archived/2026-12-02-stdlib-binary-heap.md) (`lib/heap.cyr`, Rust's algorithm) | 11 sites in 9 repos; the reference implementation matches the Python model on 168 traces | `src/spike_heap.cyr` (D9) | 6.7.21. The heap stays mastishk's (L5) |
+  | [Exact `f64_fmod` and `f64_rem_euclid`](../../../cyrius/docs/development/proposals/archived/2026-12-02-exact-f64-fmod-and-rem-euclid.md) | 11 inexact remainders in 7 repos; the concrete design for ganita's open `2026-11-11-no-fmod.md`; 0 mismatches on 7.0M pairs over three targets | `_msk_fmod` from hisab 3.5.0 (§8.1, L1) | 6.7.21. `f64_rem_euclid` (L1) |
 
   Each stand-in has an `UPSTREAM(Ln)` ledger row.
 - **Found by the proposals' scans, outside mastishk's scope** (2026-12-02), each for its own repo's issue:
   - **cyrius, `match`:** a payload pattern compiles as a constructor call. `Rect(w, h) =>` on a boxed enum never
-    matches, and `Pt(x) =>` on a `: stack` enum matches without binding `x`.
+    matches, and `Pt(x) =>` on a `: stack` enum matches without binding `x`. (A compile error at 6.7.24.)
   - **cyrius:** `%` on two f64 operands silently takes the integer remainder of the bits (`7.5 % 2.0` is
-    `0x001E000000000000`).
+    `0x001E000000000000`). (It warns since 6.7.23.)
   - **cyrius:** the field-store-of-call issue reproduces through a nested-struct array stand-in.
   - **Inexact float remainders** in ghurni (2π wraps: 95.7% of angles differ, some come out negative), prani (a
     whole-period error once per chirp) and szal (its calculator's `%`).
@@ -620,14 +626,18 @@ backticked `<repo>:<path>`:
 
 | Ledger | Status | Stand-in | Waits for | Parity |
 |---|---|---|---|---|
-| L1 | open | `_msk_fmod` (`src/mathx.cyr`), hisab 3.5.0's exact `f64_fmod` | `lib/math.cyr`'s `f64_fmod`: `cyrius:docs/development/proposals/2026-12-02-exact-f64-fmod-and-rem-euclid.md` | `f64::rem_euclid` and `fmod` rows, class A |
-| L2 | open | `src/crmath.cyr` and `src/crmath_data.cyr`, kimiya 2.0.2's correctly rounded `exp` / `ln` / `pow` / `cos` (ADR 003) | ganita's correctly rounded tier: `ganita:docs/development/issues/archived/2026-11-09-correctly-rounded-exp-sin-cos-hypot.md`, resolved in ganita 1.3.0 as an opt-in tier (`ganita_f64_<f>_cr`), in the stdlib of a toolchain pin (6.7.18 carries ganita 1.2.15, without it) | every class C row at 0 ulp; `cr_verify.py` |
+| L1 | closed | `_msk_fmod` (`src/mathx.cyr`), hisab 3.5.0's exact `f64_fmod` | shipped in cyrius 6.7.21 (`lib/math.cyr`), the proposal archived as `cyrius:docs/development/proposals/archived/2026-12-02-exact-f64-fmod-and-rem-euclid.md`. 2.1.0 calls `f64_rem_euclid` | `f64::rem_euclid` rows unchanged, class A |
+| L2 | closed | `src/crmath.cyr` and `src/crmath_data.cyr`, kimiya 2.0.2's correctly rounded `exp` / `ln` / `pow` / `cos` (ADR 003) | shipped in ganita 1.3.0 (`ganita_f64_<f>_cr`), `ganita:docs/development/issues/archived/2026-11-09-correctly-rounded-exp-sin-cos-hypot.md`; the 6.7.24 stdlib carries ganita 1.5.1. 2.1.0 calls it, and both files are gone | every class C row at 0 ulp; `cr_verify.py`; `tests/rounding.tcyr` |
 | L3 | closed | `src/ucd.cyr`, Grapheme_Extend for Rust's `{:?}` of a str (M1 part 1) | retired: see below | — |
-| L4 | open | `_msk_copy` and `_msk_zero` (`src/owned.cyr`), word-at-a-time copies (M4 part 4: an 80-byte `memcpy` 134 ns against 25 ns; a circuit's clone and drop 2.4 → 0.7 µs) | lib/string.cyr's `memcpy` / `memset` copying a word at a time: `cyrius:docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md`, with mastishk's addendum | every owned type's rows unchanged |
-| L5 | open | `src/spike_heap.cyr` (M5b part 1): std's `BinaryHeap` push and pop (`sift_up`, `sift_down_to_bottom`) on SpikeEvent's order, on an owned buffer that grows by doubling (D9) | a `lib/heap.cyr` with Rust's algorithm: `cyrius:docs/development/proposals/2026-12-02-stdlib-binary-heap.md` | every `spiking::SpikingNetwork` row unchanged: the same backing array, so the same in-flight JSON; probe P3 |
+| L4 | closed | `_msk_copy` and `_msk_zero` (`src/owned.cyr`), word-at-a-time copies (M4 part 4: an 80-byte `memcpy` 134 ns against 25 ns; a circuit's clone and drop 2.4 → 0.7 µs) | shipped in cyrius 6.7.19 (`lib/string.cyr`), `cyrius:docs/development/issues/archived/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md`. 2.1.0 calls the stdlib's | every owned type's rows unchanged |
+| L5 | closed | `src/spike_heap.cyr` (M5b part 1): std's `BinaryHeap` push and pop (`sift_up`, `sift_down_to_bottom`) on SpikeEvent's order, on an owned buffer that grows by doubling (D9) | shipped in cyrius 6.7.21 (`lib/heap.cyr`, Rust's algorithm), `cyrius:docs/development/proposals/archived/2026-12-02-stdlib-binary-heap.md`. **Kept**, no longer as a stand-in: see below | every `spiking::SpikingNetwork` row unchanged: the same backing array, so the same in-flight JSON; probe P3 |
 
 L3 was `src/ucd.cyr`, Grapheme_Extend for Rust's `{:?}` of a str (M1 part 1). M1 part 3b replaced it with rustc's own
 escape set, vendored from pravash (`src/str_debug_data.cyr`, no stand-in), and L3 is retired.
+
+L5's heap is mastishk's own code now. The stdlib's is a block of its own, reached through a handle and compared through
+a function pointer: with 10 to 300 spikes in flight a pop and a push cost 1.6 to 1.8 times what they do here (x86_64,
+6.7.24), and the network's struct holds this heap's three words in place.
 
 `scripts/upstream_ledger.py --check` (pramana's, in the gates and CI since 2.0.1) lists every `UPSTREAM(Ln)` stand-in
 and fails when a ledger row and the code disagree.
@@ -662,8 +672,8 @@ and fails when a ledger row and the code disagree.
 - **2.2.x onward**: the 1.x roadmap's "Road to v2.0 — World-Class Completeness" list (pharmacology, neuromodulators,
   regions, computational models). Its version label predates the port, so it moves behind 2.0.0, the port release.
 
-`roadmap.md` carries this section forward from 2.0.1, release line by release line, with the completeness list as its
-2.2.x–2.6.x lines.
+`roadmap.md` carries this section forward from 2.0.1, release line by release line. 2.1.0 took the number planned here
+for the modelling items, so they are its 2.2.x line and the completeness list its 2.3.x–2.7.x lines.
 - A deprecation notice for crates.io 1.3.x after 2.0.0.
 
 ---

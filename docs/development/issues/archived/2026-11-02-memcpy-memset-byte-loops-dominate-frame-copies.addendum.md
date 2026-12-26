@@ -1,5 +1,13 @@
 <!-- Draft addendum: to be appended to cyrius/docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md -->
 
+**Status:** ✅ **RESOLVED** in cyrius 6.7.19 (closed here with mastishk 2.1.0).
+
+**How it was closed.** `memcpy` and `memset` work a word at a time. This addendum was not sent: the issue was closed
+first. Measured for 2.1.0 with one program built by each toolchain (best of 15 batches of 20,000, x86_64, a loaded
+machine): a `memcpy` of 80 bytes takes 283 ns on 6.7.18 and 38 ns on 6.7.24, one of 2,736 bytes 9.3 µs and 1.03 µs. A
+word loop written in Cyrius takes 31 ns and 1.05 µs beside them. mastishk 2.1.0 deletes `_msk_copy` and `_msk_zero`
+(ledger row L4) and calls the stdlib's.
+
 ## Also measured: mastishk (2026-12-02, cyrius 6.7.18)
 
 mastishk's M0 probe 2 (`mastishk/scripts/probes/p2_layout.cyr`; `docs/development/port-parity.md` §3) copies its

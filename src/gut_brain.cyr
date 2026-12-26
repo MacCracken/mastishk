@@ -4,7 +4,7 @@
 # About 95% of the body's serotonin is made in the gut. The vagus nerve carries gut-brain signals both ways, and
 # microbiome diversity shapes inflammation and serotonin production.
 #
-# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `_msk_km_cr_exp` (ADR 003). The
+# D1: every f32 of 1.3.0 is an f64 here (ADR 005), and `exp` is the correctly rounded `ganita_f64_exp_cr` (ADR 003). The
 # tick is transcribed in the source's operation order. The field names and the Default's literal come from
 # src/gut_brain_data.cyr, generated from the source.
 
@@ -41,7 +41,7 @@ fn msk_gut_brain_state_tick(p: *MskGutBrainState, dt: f64): Result {
     if (is_err_result(t) == 1) { return Err(v); }
     var k2: f64 = -0.02;
     var q2: f64 = k2 * dt;
-    var e2: f64 = _msk_km_cr_exp(q2);
+    var e2: f64 = ganita_f64_exp_cr(q2);
     var alpha: f64 = 1.0 - e2;
     # Gut serotonin follows microbiome diversity.
     var md: f64 = p.microbiome_diversity * 0.4;
@@ -54,7 +54,7 @@ fn msk_gut_brain_state_tick(p: *MskGutBrainState, dt: f64): Result {
     var dv: f64 = 0.5 - p.vagal_tone;
     var k1: f64 = -0.01;
     var q1: f64 = k1 * dt;
-    var e1: f64 = _msk_km_cr_exp(q1);
+    var e1: f64 = ganita_f64_exp_cr(q1);
     var a1: f64 = 1.0 - e1;
     var iv: f64 = dv * a1;
     var vt: f64 = p.vagal_tone + iv;

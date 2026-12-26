@@ -2,7 +2,7 @@
 
 > **Mastishk** (Sanskrit: मस्तिष्क — brain) — computational neuroscience engine for AGNOS
 
-> **Cyrius 2.0.1.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, its functional spec. The
+> **Cyrius 2.1.0.** The Cyrius library in `src/` is the port of the Rust crate **1.3.0**, its functional spec. The
 > port is done, and nothing in this repository reads Rust. The Rust crate stays on
 > [crates.io](https://crates.io/crates/mastishk) as 1.x for Rust consumers. Every Rust module, test, benchmark and
 > example has a Cyrius counterpart. The
@@ -11,7 +11,7 @@
 
 World-class behavioral-timescale brain simulation: 12 neurotransmitters, 19 receptor subtypes, 10 brain regions, pharmacology with 6 drug presets, spiking neural networks, and a tick-rate-independent integrated brain state tick. Parameters are drawn from the neuroscience literature (see the roadmap for known accuracy gaps).
 
-Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration). bhava's Cyrius port consumes this one through its `neuroscience` feature: it reads `MskBrainMoodEffect` and calls `msk_brain_state_default` and `msk_brain_mood_modifiers`. bhava 2.x on crates.io stays on the Rust crate 1.x, which stays installable there (a deprecation notice, never a yank). The other four consume neither yet.
+Used by [bhava](https://github.com/MacCracken/bhava) (emotion/personality), [bodh](https://github.com/MacCracken/bodh) (psychology/cognition), [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua) (agent characters), and [agnosai](https://github.com/MacCracken/agnosai) (agent orchestration). bhava's Cyrius port consumes this one through its `neuroscience` feature: it reads `MskBrainMoodEffect` and calls `msk_brain_state_default` and `msk_brain_mood_modifiers`. bhava 2.x on crates.io stays on the Rust crate 1.x, which stays installable there (a deprecation notice, never a yank). kiran takes the Rust crate 1.3 as an optional dependency, and the other three consume neither yet.
 
 ## Modules
 
@@ -49,17 +49,17 @@ Each module is `src/<module>.cyr`. Names carry the `msk_` prefix: `BrainState` �
 | Profile | Bundle | Holds | Rust 1.3.0 feature |
 |---------|--------|-------|--------------------|
 | `[lib]` | `dist/mastishk.cyr` | every module above but `biochemistry`, and structured logging through `MASTISHK_LOG` (sakshi) | `std` (default), `logging` |
-| `[lib.biochemistry]` | `dist/mastishk-biochemistry.cyr` | `[lib]` and `biochemistry`, on rasayan 2.0.1 (declare it too) | `biochemistry`, `full` |
+| `[lib.biochemistry]` | `dist/mastishk-biochemistry.cyr` | `[lib]` and `biochemistry`, on rasayan 2.1.0 (declare it too) | `biochemistry`, `full` |
 
 ## Quick start
 
-Declare mastishk in your `cyrius.cyml`. `cyrius deps` vendors the bundle into `lib/`, with the stdlib modules it
-needs:
+Declare mastishk in your `cyrius.cyml`. It needs cyrius 6.7.23 or later. `cyrius deps` vendors the bundle into `lib/`,
+with the stdlib modules it needs:
 
 ```toml
 [deps.mastishk]
 git = "https://github.com/MacCracken/mastishk.git"
-tag = "2.0.2"
+tag = "2.1.0"
 modules = ["dist/mastishk.cyr"]
 ```
 
@@ -112,10 +112,10 @@ sys_exit_group(r);
 ## Verification
 
 The port is checked against accuracy, not against Rust's output: no Rust runs anywhere (ADR 001).
-- **The golden corpus** holds 112,786 rows. Each is the spec's formula evaluated in binary64 with correctly rounded
-  primitives (MPFR) by the Python models in `scripts/oracle/`. On x86_64 ELF, Windows PE and aarch64, all but 16
-  match within their tolerance class. The 16 are JSON reader rows that differ on purpose: inputs serde_json reads
-  that bayan, the JSON reader underneath, refuses or reads otherwise (ADR 004). serde_json never writes them.
+- **The golden corpus** holds 112,848 rows. Each is the spec's formula evaluated in binary64 with correctly rounded
+  primitives (MPFR) by the Python models in `scripts/oracle/`. On x86_64 ELF, Windows PE and aarch64, all but 2
+  match within their tolerance class. The 2 are JSON reader rows that differ on purpose: text that serde_json skips
+  and bayan, the JSON reader underneath, refuses (ADR 004). serde_json never writes either.
 - **The Rust tests:** all 325 are ported ([the ledger](docs/development/rust-test-ledger.md)).
 - **The public surface:** all 593 of 1.3.0's public items have their Cyrius names, checked through 2.0.0
   ([ADR 002](docs/adr/002-port-api-divergences.md) records every difference).

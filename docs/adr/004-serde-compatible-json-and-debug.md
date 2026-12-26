@@ -1,6 +1,6 @@
 # 004 — JSON byte-identical to serde_json, and Rust's Debug text
 
-**Status**: Accepted
+**Status**: Accepted; amended for 2.1.0 (the stdlib's printer and reader, at the end)
 **Date**: 2026-12-02
 
 ## Context
@@ -56,8 +56,8 @@ length.
 - **Readers** apply serde's derive rules on bayan's tree:
   - a struct reads by name (unknown members ignored, however deep; a repeated known field refused) or as a sequence
     of exactly its field count;
-  - an f64 takes any finite JSON number, correctly rounded (but for a 7-digit exponent: 2.0.1 part 3, below), never
-    `null` and never one bayan reads as ±inf;
+  - an f64 takes any finite JSON number, correctly rounded (until 2.1.0, but for a 7-digit exponent in a number of
+    about 100 KB or more: 2.0.1 part 3, below), never `null` and never one bayan reads as ±inf;
   - an integer takes integers in range only;
   - a bool takes `true` / `false`;
   - a string read, or a key, must be UTF-8;
@@ -185,7 +185,7 @@ The P(-1) audit's text-layer findings (`docs/development/audit-2.0.1.md`, J1, J3
 
   | serde_json | the port (bayan, as locked) | issue |
   |---|---|---|
-  | a number whose exponent has 7 or more significant digits, which its mantissa's decimal offset brings back in range (a token of about 100 KB or more): `0.` + 10⁶ zeros + `1e1000001` is 1.0 | read as if the exponent were cut to its first 6 digits: that token reads as 0.0, and `1` + 10⁶ zeros + `e-1000000` (also 1.0) as ∞, so refused | cyrius f64-parse-drops-exponent-digits-past-six (open; mastishk's addendum drafted) |
+  | a number of about 100 KB or more whose exponent has 7 or more significant digits. One in range takes about 1 MB: `0.` + 10⁶ zeros + `1e1000001` is 1.0. One past the largest double is refused: `0.` + 10⁵ zeros + `1e1000000` | read as if the exponent were cut to its first 6 digits: the first reads as 0.0, `1` + 10⁶ zeros + `e-1000000` (also 1.0) as ∞, so refused, and the last as 0.1 | cyrius f64-parse-drops-exponent-digits-past-six (open; mastishk's addendum drafted) |
 
   No document serde_json writes has one: it writes an exponent of at most three digits, after one leading digit. No
   golden row has one either. pramana and bodh carry a pre-pass that rewrites such a token. mastishk keeps it
@@ -212,3 +212,38 @@ The P(-1) audit's text-layer findings (`docs/development/audit-2.0.1.md`, J1, J3
 - **JSON compared by parsed value, not text.** Rejected: pramana's probe found serde_json's text and Grisu2's differ on
   about 3% of doubles, and consumers diff saved states as text.
 - **Drop `Debug`.** Rejected: it is part of the 1.3.0 surface, and pramana and pravash carried it.
+
+## Amendment — 2.1.0 (2026-12-24): the stdlib's printer and reader, and what is still read differently
+
+The decision stands. Most of what it had to work around is fixed upstream, so this replaces the *As built* notes above
+where the two differ:
+
+- **The printer is the stdlib's**, `lib/float_text.cyr` (cyrius 6.7.23): its serde_json form for JSON, its Debug form
+  for `{:?}` and its Display form for the error texts and events. `src/fmtf.cyr` and `scripts/vendor_fmtf.py` are gone,
+  and with them the count of values written as `null`, which nothing read. Probe 8 finds no difference on its 22,241
+  doubles, as before.
+- **A write asks for the room it needs.** The helpers call the stdlib's `_a` forms, which refuse instead of ending the
+  process: an f64 needs at most 24 bytes where 2.0 reserved 32, and a string its own length and escapes where 2.0
+  reserved six bytes for each byte.
+- **The reader** parses with bayan 1.11.7 (`bayan_json_v_parse_opts_a`), keeping a repeated key and a number past the
+  largest double in the tree, and allowing 512 levels of nesting. The field readers then refuse the first two where
+  serde_json does: in a member the type reads. bayan checks every string for UTF-8 and for raw control bytes, so
+  mastishk's own scan for the latter is gone.
+- **Every mapped row above but the lone surrogate is closed.** Read as serde_json reads them now:
+  - an integer of any size, by an f64 field, and one to 2⁶⁴ − 1 by a `usize` field (a synapse's two ends, the last
+    spikes, a spike in flight);
+  - the integer `-0`: −0.0 for an f64 field, a refusal for an integer one;
+  - a repeated key in a member serde ignores;
+  - nesting in a member serde ignores, to 512 levels in all;
+  - an exponent of seven or more digits (fixed in cyrius 6.7.20).
+
+What serde_json reads and mastishk refuses, all of it in a member the type does not know:
+
+| serde_json | the port (bayan 1.11.7) |
+|---|---|
+| a lone surrogate escape in a string or a nested key it skips | refused |
+| a string or a nested key it skips that is not UTF-8 | refused (2.0 read it) |
+| nesting past 512 levels in all | refused: each level costs up to about 1 KiB of the calling thread's stack |
+
+2 of the 1,245 reader rows hit the first two (16 of 1,238 were refused or read otherwise at 2.0). No document
+serde_json writes holds any of them.

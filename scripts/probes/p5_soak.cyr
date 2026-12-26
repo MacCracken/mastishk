@@ -11,10 +11,7 @@
 #   cyrius build scripts/probes/p5_soak.cyr build/probes/p5_soak && ./build/probes/p5_soak
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"

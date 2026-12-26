@@ -714,6 +714,12 @@ def serde_int(v, lo, hi):
     return v
 
 
+def serde_usize(v):
+    """A usize as the port holds it: the 64-bit word, a negative i64 at or past 2^63."""
+    n = serde_int(v, 0, 2**64 - 1)
+    return n - 2**64 if n >= 2**63 else n
+
+
 def serde_str(v):
     if not isinstance(v, str) or not utf8_ok(v):
         raise ValueError("not a valid string")
@@ -736,6 +742,14 @@ def serde_struct(v, names):
     raise ValueError("not a struct")
 
 
+def twice(js, *keys):
+    """The object text `js` with each of `keys` given a second time, after its last member, with the value it already
+    has (null where it has none): one document per key. serde refuses each, a field it would default included."""
+    got = json.loads(js)
+    return [f"{js[:-1]},{json.dumps(k)}:{json.dumps(got.get(k), separators=(',', ':'), ensure_ascii=False)}}}".encode()
+            for k in keys]
+
+
 TRANSMITTER_STATE = ["level", "baseline", "synthesis_rate", "clearance_rate"]
 
 
@@ -752,8 +766,7 @@ def json_read(fn, doc):
         if fn == "serde_json::from_slice<u32>":
             return [i(serde_int(v, 0, 2**32 - 1))]
         if fn == "serde_json::from_slice<usize>":
-            n = serde_int(v, 0, 2**64 - 1)
-            return [i(n - 2**64 if n >= 2**63 else n)]
+            return [i(serde_usize(v))]
         if fn == "serde_json::from_slice<bool>":
             if not isinstance(v, bool):
                 raise ValueError("not a bool")
@@ -881,7 +894,8 @@ def rng_choice(rng, seq):
 
 def json_docs(rng, xs):
     """(reader, [document bytes]) for every reader: each kind's valid forms, the lexical edges of JSON, serde's
-    refusals, bayan's filed gaps (ADR 004's mapped rows), 1.x's f32 texts and seeded documents."""
+    refusals, the two documents bayan refuses and serde_json does not (ADR 004), 1.x's f32 texts and seeded
+    documents."""
     nums = [b"0", b"-0", b"1", b"-1", b"123", b"1e2", b"1E2", b"1e+2", b"1e-2", b"0.1", b"-0.0", b"1.5e-7", b"0.0",
             b"1.7976931348623157e308", b"1.7976931348623158e308", b"1.7976931348623159e308", b"1.8e308", b"1e400",
             b"-1e400", b"4.9e-324", b"5e-324", b"2.4703282292062327e-324", b"2.4703282292062328e-324", b"1e-400",
@@ -942,6 +956,14 @@ def json_docs(rng, xs):
           b"[0.5,0.5,0.01,0.1]", b"[0.5,0.5,0.01]", b"[0.5,0.5,0.01,0.1,0.2]", b"{}", b"null", b"[]",
           b'{"level":0.1,"baseline":0.2,"synthesis_rate":0.3,"clearance_rate":0.016666668}',
           b'{"level":1e400,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"big":1e400}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"big":[-1e400,{"y":1e999}]}',
+          b'{"level":18446744073709551616,"baseline":-9223372036854775809,"synthesis_rate":-0,"clearance_rate":0.1}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"d":' + b'{"a":' * 130 + b"0"
+          + b"}" * 130 + b"}",
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"x":{"y":1,"y":2}}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"level":null}',
+          b'{"level":0.5,"baseline":0.5,"synthesis_rate":0.01,"clearance_rate":0.1,"\\u006cevel":0.5}',
           b' { "level" : 0.5 , "baseline" : 0.5 , "synthesis_rate" : 0.01 , "clearance_rate" : 0.1 } ']
     return [("serde_json::from_slice<f64>", f64docs), ("serde_json::from_slice<Option<f64>>", opt),
             ("serde_json::from_slice<String>", strs), ("serde_json::from_slice<u32>", u32s),
@@ -1334,6 +1356,7 @@ def nt_docs(profiles):
     bad2["gaba"] = {"level": 0.5, "baseline": 0.5, "synthesis_rate": 0.03}
     docs.append(json.dumps(bad2, separators=(",", ":")).encode())
     docs.append(full.replace('"dopamine_phasic":0.0', '"dopamine_phasic":0.0,"dopamine_phasic":0.1').encode())
+    docs += twice(full, "histamine", "endocannabinoid", "orexin", "gaba")
     docs.append(full.replace('"dopamine_phasic":0.0', '"dopamine_phasic":0.0,"brain":{"x":[1,2]}').encode())
     docs.append(full.replace('"level":0.5', '"level":"0.5"', 1).encode())
     docs += [b"{}", b"[]", b"null", b'"x"']
@@ -1945,6 +1968,7 @@ def rc_map_docs(maps):
     docs.append(dump(bad3))
     full = docs[0].decode()
     docs.append(full.replace('"d1":', '"d1":{"availability":1.0},"d1":', 1).encode())
+    docs += twice(full, "d2", "h1", "cb1", "ht1a")
     docs.append(full.replace('"ht1a":', '"brain":{"ht1a":[1,2]},"ht1a":', 1).encode())
     docs += [b"{}", b"[]", b"null", b'"ReceptorMap"']
     return docs
@@ -2634,6 +2658,7 @@ def dp_docs(profiles):
     docs.append(b'{"name":"\\ud800","bindings":[],"half_life":1.0,"onset_delay":1.0}')
     docs.append(b'{"name":"caf\\u00e9 \\ud83d\\ude00","bindings":[],"half_life":1.0,"onset_delay":1.0}')
     docs.append(b'{"name":"a","name":"b","bindings":[],"half_life":1.0,"onset_delay":1.0}')
+    docs += twice(docs[4].decode(), "bindings", "transporter_bindings", "half_life")
     docs += [b"{}", b"[]", b"null", b'"fluoxetine"']
     return docs
 
@@ -3074,6 +3099,9 @@ def pharmacology_state_serde_rows(m):
            good["gaba_pam_cache"]]
     for n in range(1, 7):
         docs.append(dump((seq + [0.5])[:n]))
+    docs += twice(dump(one_one).decode(), "receptors", "applied", "clearance_snapshot", "gaba_pam_cache")
+    docs.append(dump({**good, "applied": 0}).replace(b'"applied":0', b'"applied":' + twice(
+        dump(good["applied"]).decode(), "clearance_multiplier")[0]))
     docs += [b"{}", b"[]", b"null"]
     for doc in docs:
         out = rc_try(serde_ps, doc)
@@ -3578,6 +3606,7 @@ def hs_docs(states):
         docs.append(json.dumps(d, separators=(",", ":")).encode())
     full = hs_json(states[0])
     docs.append(full.replace('"crh":0.1', '"crh":0.1,"crh":0.2', 1).encode())
+    docs += twice(full, "feedback_gain", "sensitization", "kinetics")
     docs.append(full.replace('"crh":0.1', '"crh":0.1,"brain":{"x":[1,2]}', 1).encode())
     docs += [b"{}", b"[]", b"null", b'"x"']
     return docs
@@ -4378,8 +4407,8 @@ def sleep_rows():
 
 def sl_docs(shown):
     """SleepState documents: 2.0's own (non-finite values excepted: serde_json writes them as null), 1.x saves without
-    post_nrem3 (in f32 text), sequences of 5 to 8, the stage's two forms, serde's refusals. No integer `-0`: bayan's
-    reading of it is a filed gap that the json module's reader rows map (ADR 004), and serde_json never writes one."""
+    post_nrem3 (in f32 text), sequences of 5 to 8, the stage's two forms, the integer `-0` (−0.0 for an f64, refused for
+    the cycle count), serde's refusals."""
     docs = [sl_json(s).encode() for s in shown[:6]]
     obj = json.loads(sl_json(shown[4]))
     docs.append(json.dumps({k: v for k, v in obj.items() if k != "post_nrem3"}, separators=(",", ":")).encode())
@@ -4404,6 +4433,8 @@ def sl_docs(shown):
                      ('"adenosine":0.3', '"adenosine":null'),
                      ('"stage":"Nrem2",', ''), ('"cycles_completed":3,', ''),
                      ('"stage":"Nrem2"', '"stage":"Nrem2","stage":"Rem"'),
+                     ('"post_nrem3":true', '"post_nrem3":true,"post_nrem3":true'),
+                     ('"cycles_completed":3', '"cycles_completed":-0'), ('"sleep_debt":', '"sleep_debt":-0,"debt":'),
                      ('"stage":"Nrem2"', '"stage":"Nrem2","dream":{"x":[1,2]}')]:
         if old not in full:
             raise SystemExit(f"gen: sl_docs: {old} not in {full}")
@@ -5647,9 +5678,6 @@ def ci_value(pops, syns):
                                   ("synapses", ("list", [ci_syn_value(s) for s in syns]))])
 
 
-USIZE_MAX_I64 = 2 ** 63 - 1
-
-
 def serde_pop(v):
     out = serde_mixed(v, [("name", lambda x: serde_str(_req(x))), ("rate", lambda x: serde_f64(_req(x))),
                           ("resting_rate", lambda x: serde_f64(_req(x))), ("tau", lambda x: serde_f64(_req(x))),
@@ -5658,8 +5686,8 @@ def serde_pop(v):
 
 
 def serde_syn(v):
-    return serde_mixed(v, [("from", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
-                           ("to", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
+    return serde_mixed(v, [("from", lambda x: serde_usize(_req(x))),
+                           ("to", lambda x: serde_usize(_req(x))),
                            ("weight", lambda x: serde_f64(_req(x)))])
 
 
@@ -5819,7 +5847,13 @@ def ci_syn_docs():
     return [b'{"from":0,"to":1,"weight":0.5}', b'{"from":3,"to":2,"weight":-0.30000001}', b"[0,1,0.5]", b"[0,1]",
             b'{"from":-1,"to":1,"weight":0.5}', b'{"from":1.0,"to":1,"weight":0.5}', b'{"from":0,"weight":0.5}',
             b'{"from":9223372036854775807,"to":0,"weight":0.5}', b'{"from":0,"to":"1","weight":0.5}',
-            b'{"from":0,"to":1,"weight":null}', b'{"to":1,"from":0,"weight":1e-7,"x":null}', b"{}", b"[]"]
+            b'{"from":0,"to":1,"weight":null}', b'{"to":1,"from":0,"weight":1e-7,"x":null}', b"{}", b"[]",
+            # A usize to its last value, and past it; an integer past i64 for the weight; `-0`; a field given twice.
+            b'{"from":9223372036854775808,"to":18446744073709551615,"weight":0.5}',
+            b'{"from":18446744073709551616,"to":0,"weight":0.5}', b'{"from":0,"to":18446744073709551616,"weight":0.5}',
+            b'{"from":0,"to":1,"weight":123456789012345678901234567890}', b'{"from":-0,"to":1,"weight":0.5}',
+            b'{"from":0,"to":1,"weight":-0}', b'{"from":0,"to":1,"to":1,"weight":0.5}',
+            b'{"from":0,"to":1,"weight":0.5,"x":1,"x":[1e400,-0,18446744073709551616]}']
 
 
 def ci_docs(circuits):
@@ -5828,7 +5862,8 @@ def ci_docs(circuits):
              b'{"populations":null,"synapses":[]}', b'{"populations":[{}],"synapses":[]}',
              b'{"populations":[["A",0.5,0.5,0.1,true]],"synapses":[[0,0,0.25]]}',
              b'{"populations":[],"synapses":[{"from":5,"to":6,"weight":1.0}]}',
-             b'{"synapses":[],"populations":[],"populations":[]}', b"null", b"{}"]
+             b'{"synapses":[],"populations":[],"populations":[]}', b"null", b"{}",
+             b'{"populations":[["A",0.5,0.5,0.1,true]],"synapses":[[18446744073709551615,0,0.25],[0,9223372036854775808,1]]}']
     return docs
 
 
@@ -5998,11 +6033,13 @@ def sh_key(x):
 
 
 def sh_cmp(a, b):
-    """SpikeEvent's Ord read min-first: -1 when (arrival, synapse) a pops before b, 0 on a tie, 1 after."""
+    """SpikeEvent's Ord read min-first: -1 when (arrival, synapse) a pops before b, 0 on a tie, 1 after. The synapse is
+    a usize, held as its 64-bit word."""
     ka, kb = sh_key(a[0]), sh_key(b[0])
     if ka != kb:
         return -1 if ka < kb else 1
-    return (a[1] > b[1]) - (a[1] < b[1])
+    sa, sb = a[1] % U64, b[1] % U64
+    return (sa > sb) - (sa < sb)
 
 
 def sh_sift_up(d, pos):
@@ -6387,8 +6424,8 @@ def serde_sn(v):
 
 
 def serde_syn5(v):
-    return serde_mixed(v, [("from", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
-                           ("to", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64)),
+    return serde_mixed(v, [("from", lambda x: serde_usize(_req(x))),
+                           ("to", lambda x: serde_usize(_req(x))),
                            ("weight", lambda x: serde_f64(_req(x))), ("delay_ms", lambda x: serde_f64(_req(x)))])
 
 
@@ -6420,7 +6457,7 @@ def net_json(net):
 
 def serde_event(v):
     return serde_mixed(v, [("arrival_ms", lambda x: serde_f64(_req(x))),
-                           ("synapse", lambda x: serde_int(_req(x), 0, USIZE_MAX_I64))])
+                           ("synapse", lambda x: serde_usize(_req(x)))])
 
 
 def serde_net(v):
@@ -6446,7 +6483,7 @@ def serde_net(v):
         return tuple(serde_defaulted(x, [(k, serde_f64, MISSING) for k in STDP_FIELDS], "StdpRule"))
     got = serde_mixed(v, [("neurons", vec(serde_sn)), ("synapses", vec(serde_syn5)),
                           ("spike_times", vec(lambda e: None if e is None else serde_f64(e))),
-                          ("last_spiked", vec(lambda e: serde_int(e, 0, USIZE_MAX_I64))),
+                          ("last_spiked", vec(lambda e: serde_usize(e))),
                           ("inputs", vec(serde_f64)), ("external", dflt(vec(serde_f64), [])),
                           ("in_flight", dflt(vec(serde_event), [])), ("clock_ms", dflt(serde_f64, 0.0)),
                           ("time_ms", lambda x: serde_f64(_req(x))), ("stdp", opt_rule)])
@@ -6872,6 +6909,19 @@ def net_docs(driven, ab, kick, RS, LD, SD):
         doc(in_flight='[{"arrival_ms":1.0,"synapse":1.0}]'), doc(in_flight='[{"arrival_ms":1.0,"synapse":-1}]'),
         doc(in_flight='[[1.0]]'), doc(neurons="{}"),
         doc()[:-1] + b',"time_ms":1.0}', b"null", b"[]", b"{}", b"0",
+        # Indices past i64 (2.1.0): read as the usize they are, skipped by the tick, and ordered last among the events
+        # of one arrival; 2^64 is refused. A synapse with such an end is skipped too.
+        doc(last_spiked="[18446744073709551615,9223372036854775808,0]"), doc(last_spiked="[18446744073709551616]"),
+        doc(in_flight='[{"arrival_ms":9.0,"synapse":18446744073709551615},{"arrival_ms":9.0,"synapse":0},'
+                      '{"arrival_ms":9.0,"synapse":9223372036854775808},{"arrival_ms":9.0,"synapse":3},'
+                      '{"arrival_ms":0.25,"synapse":18446744073709551615},{"arrival_ms":0.25,"synapse":0}]'),
+        doc(in_flight='[{"arrival_ms":1.0,"synapse":18446744073709551616}]'),
+        doc(synapses='[{"from":18446744073709551615,"to":0,"weight":1.0,"delay_ms":0.0},'
+                     '{"from":0,"to":18446744073709551615,"weight":1.0,"delay_ms":0.0}]'),
+        # A field serde defaults, given twice: refused, whatever it holds; one serde ignores: not.
+        doc()[:-1] + b',"external":[0.0,0.0]}', doc()[:-1] + b',"in_flight":[]}', doc()[:-1] + b',"clock_ms":0.5}',
+        doc()[:-1] + b',"stdp":null}', doc(external=None)[:-1] + b',"external":[],"external":[]}',
+        doc(spiked="[true]")[:-1] + b',"spiked":[1e400,-0,18446744073709551616]}',
     ]
     return docs
 
@@ -6919,7 +6969,11 @@ def spk_syn_docs():
     return [b'{"from":0,"to":1,"weight":5.0,"delay_ms":1.0}', b"[0,1,5.0,1.0]", b"[0,1,5.0]",
             b'{"from":0,"to":1,"weight":5.0}', b'{"from":-1,"to":1,"weight":5.0,"delay_ms":1.0}',
             b'{"from":0.0,"to":1,"weight":5.0,"delay_ms":1.0}', b'{"to":1,"from":0,"delay_ms":0.5,"weight":-2.0}',
-            b"{}"]
+            b"{}", b'{"from":18446744073709551615,"to":9223372036854775808,"weight":-0,"delay_ms":18446744073709551616}',
+            b'{"from":18446744073709551616,"to":1,"weight":5.0,"delay_ms":1.0}',
+            b'{"from":0,"to":18446744073709551616,"weight":5.0,"delay_ms":1.0}',
+            b'{"from":0,"to":-0,"weight":5.0,"delay_ms":1.0}',
+            b'{"from":0,"to":1,"weight":5.0,"delay_ms":1.0,"delay_ms":1.0}']
 
 
 def spiking_data():
@@ -7246,6 +7300,7 @@ def cp_docs(params):
         docs.append(full.replace(first, new, 1).encode())
     docs.append(full.replace('"circuit_gain":{', '"circuit_gain":{"k_ne":1.0,', 1).encode())
     docs.append(full.replace('"region":{', '"region":[0.1],"x":{', 1).encode())
+    docs += twice(full, "max_step_seconds", "circuit_gain", "region")
     docs += [b"{}", b"[]", b"null"]
     return docs
 
@@ -8360,6 +8415,7 @@ def bs_docs(states):
     docs.append(full.replace('"circuit":{"populations":[]', '"circuit":{"populations":{}', 1).encode())
     docs.append(full.replace('"sleep":{"stage":"Wake"', '"sleep":{"stage":"Dreaming"', 1).encode())
     docs.append(full.replace('"age":{"age_years":30.0}', '"age":{"age_years":null}', 1).encode())
+    docs += twice(full, "sleep", "pharmacology", "coupling", "modulation", BS_FIELDS[-1])
     docs.append(full.replace('"pharmacology":{"receptors":', '"pharmacology":{"active_drugs":[],"receptors":', 1)
                 .encode())
     docs += [b"{}", b"[]", b"null", b'"x"', b"[[0.5]]"]
@@ -8660,7 +8716,7 @@ def bridge_data():
 # biochemistry.rs (`[lib.biochemistry]`): PrecursorState (7 f32 fields, a Default), BiochemFlux (6 f32 fields, no
 # Default), compute_biochem_flux over six of rasayan's bridges, apply_biochem_flux, and two wrappers over its hormonal
 # bridges. Under D1 the `f64::from` widenings and `as f32` narrowings vanish: the flux is rasayan's f64 values. The
-# rasayan bridges are modelled from rasayan 2.0.1's own Cyrius (lib/rasayan.cyr, tag-pinned and tracked), read as
+# rasayan bridges are modelled from rasayan's own Cyrius (lib/rasayan.cyr, tag-pinned and tracked), read as
 # text: RY_TEXTS pins every function the model transcribes, comments stripped and whitespace folded.
 
 PR_FIELDS = ["tryptophan", "tyrosine", "choline", "acetyl_coa", "glutamine", "pomc_activity", "enzyme_activity"]
@@ -8917,10 +8973,9 @@ EXAMPLE_READINGS = {"arousal": lambda p: nt_arousal(p["norepinephrine"][0], p["g
 
 def fixed3(x):
     """Rust's `{:.3}` of x: its exact value rounded to three decimals, as '%.3f' rounds it. A value whose exact
-    thousandths lie within 10^-9 of a midpoint stops the generator: there the tie rule decides the digit, and the
-    stdlib's fmt_float_buf, which rounds the product (x - floor(x)) * 1000 once (x - floor(x) is exact below 2^52,
-    and the product's error under 2^-44) before rounding it to an integer, could print the other one. Away from a midpoint every formatter whose error is
-    that small prints this text."""
+    thousandths lie within 10^-9 of a midpoint stops the generator: a printed digit must not hang on the last bit of
+    a value. (Before cyrius 6.7.23 the stdlib's fmt_float_buf rounded a binary64 product, and could print the other
+    digit there.)"""
     if not math.isfinite(x) or abs(x) >= 2.0 ** 52:
         raise SystemExit(f"gen: the example prints {x!r}, outside the range fixed3 checks")
     q = fractions.Fraction(x) * 1000

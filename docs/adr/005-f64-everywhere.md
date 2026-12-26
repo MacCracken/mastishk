@@ -47,7 +47,7 @@ inputs f64.
   - **What exists:** probe P6's per-statement measurement below (M0 part 3b), whose tables are kept but which no
     longer runs (it read the Rust text; 2.0.1 retired it). `scripts/oracle/mpfr_ref.py` also keeps the binary32
     primitives a model would need: `expf`, `logf`, `cosf` and `powf`, MPFR at 24 bits.
-  - **Building the model** is the maintainer's call (roadmap, 2.0.x). It would stand on `spec_values.py`, which
+  - **Building the model** is the maintainer's call (roadmap). It would stand on `spec_values.py`, which
     freezes 1.3.0's constants, defaults and f32 types, so it would need no Rust text (ADR 001).
   - Meanwhile bhava's ADR 009 row 24 plans its own f32 model of mastishk 1.3.0 for its class F boundary.
 - **The f32 constants** keep 1.3.0's behaviour. The four `f32::EPSILON` guards keep the value 2⁻²³, and π becomes
@@ -73,7 +73,7 @@ inputs f64.
 - **Neutral**
   - bhava 2.x on crates.io (Rust) depends on `mastishk = "1"` and keeps the stall. secureyeoman resolves mastishk
     through bhava 2.0.0's `neuroscience` feature, so 1.3.x stays installable: a deprecation notice, never a yank.
-  - bhava's Cyrius port (3.0, in progress) consumes this port: it pins 2.0.x under its `neuroscience` feature and reads
+  - bhava's Cyrius port consumes this port: it pins 2.0.2 under its `neuroscience` feature and reads
     MskBrainMoodEffect's f64 fields, narrowing where bhava 2.1.0 does (bhava ADR 009 row 24).
   - No Rust 1.3.1 ships: the Rust code is frozen and never re-released (CLAUDE.md), which closes D14's question.
     Probe P6 below gives the stall's scope: the 17 statements that stall or bias at 60 fps, the PK clock and the

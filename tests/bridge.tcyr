@@ -7,10 +7,7 @@
 # composite's fields against the functions they come from, its round trip and refused writers.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -335,11 +332,12 @@ fn composite() {
     var tr, vr = msk_brain_mood_effect_from_json("{\"mood_offset\":0.5}", 19, &keep);
     assert_eq(vr == MSK_ERR_DESERIALIZE && load64(&keep) == 77, 1, "a document missing 27 fields is refused");
     var fa = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var ta, va = msk_brain_mood_effect_to_json_a(fa, &hdr, &e);
     var tb, vb = msk_brain_mood_effect_debug(fa, &hdr, 1, &e);
     assert_eq(va == MSK_ERR_OUT_OF_MEMORY && vb == MSK_ERR_OUT_OF_MEMORY && load64(&hdr + 8) <= 8, 1,

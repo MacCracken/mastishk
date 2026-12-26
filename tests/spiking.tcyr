@@ -9,13 +9,10 @@
 # networks built and run (every Rust test's, both Rust benches' for 10^4 ticks) as class T rows; here also what no row
 # reaches: the 10^7 ms Izhikevich step (2·10^7 sub-steps), the tagged SpikingNeuron and a kind that is no variant,
 # bit-exact round trips, the network's deep clone and drop, no allocation in a steady network tick, refused
-# allocations, and the events' text.
+# allocations, the spike heap's pop order against a search, and the events' text.
 
 include "src/constants.cyr"
-include "src/crmath_data.cyr"
-include "src/crmath.cyr"
 include "src/mathx.cyr"
-include "src/fmtf.cyr"
 include "src/str_debug_data.cyr"
 include "src/error.cyr"
 include "src/logging.cyr"
@@ -343,11 +340,12 @@ fn round_trips() {
 fn refused_growth() {
     test_group("spiking: a refused grow is Err(OutOfMemory), never an exit");
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var iz: MskIzhikevichNeuron;
     msk_izhikevich_neuron_regular_spiking(&iz);
@@ -362,7 +360,7 @@ fn refused_growth() {
     var t3, v3 = msk_lif_neuron_debug(a, sb, 0, &lf);
     assert_eq(v3, MSK_ERR_OUT_OF_MEMORY, "LifNeuron debug");
     var syn: MskSpikingSynapse;
-    _msk_zero(&syn, 32);
+    memset(&syn, 0, 32);
     var t4, v4 = msk_spiking_synapse_debug(a, sb, 0, &syn);
     assert_eq(v4, MSK_ERR_OUT_OF_MEMORY, "SpikingSynapse debug");
     assert_eq(load64(sb + 8) <= 8, 1, "never past the buffer");
@@ -1075,11 +1073,12 @@ fn network_serde_refused() {
         j = j + 1;
     }
     var a = fail_after_n_allocs(0);
-    var hdr[24];
+    var hdr[96];
     var buf[8];
     store64(&hdr, &buf);
     store64(&hdr + 8, 0);
     store64(&hdr + 16, 8);
+    store64(&hdr + 88, 0);
     var sb = &hdr;
     var t, v = msk_spiking_network_to_json_a(a, sb, &net);
     assert_eq(v, MSK_ERR_OUT_OF_MEMORY, "to_json");
@@ -1220,7 +1219,7 @@ fn network_refused_growth() {
     var t10, v10 = msk_spiking_network_set_input(&g, 4, 1.0);
     assert_eq(v10 == MSK_ERR_OUT_OF_MEMORY && g.n_external == 1, 1, "set_input's growth");
     var cs[40];
-    _msk_zero(&cs, 40);
+    memset(&cs, 0, 40);
     var t11, v11 = msk_spiking_network_set_inputs(&g, &cs, 5);
     assert_eq(v11 == MSK_ERR_OUT_OF_MEMORY && g.n_external == 1, 1, "set_inputs");
     var d: MskSpikingNetwork;
@@ -1353,6 +1352,75 @@ fn network_aliasing_and_emptied() {
     return 0;
 }
 
+# The arrivals and the synapse indices of heap_pop_order's events: few of each, so most events tie on one or both.
+var _heap_arrivals: i64[8] = {
+    0xFFF0000000000000, 0xBFF0000000000000, 0x8000000000000000, 0,
+    0x3FF0000000000000, 0x4014000000000000, 0x7FF0000000000000, 0x7FF8000000000000
+};
+var _heap_indices: i64[6] = { 0, 1, 2, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF };
+
+# 1 when event (arrival number a, index number i) comes strictly before (b, j) in the order the tables are listed in:
+# _heap_arrivals is written in f64::total_cmp's order and _heap_indices in a usize's.
+fn _heap_before(a, i, b, j) {
+    if (a != b) { return a < b; }
+    return i < j;
+}
+
+# The heap against a search: 8,000 pushes and pops of up to 60 events, each pop the first event a scan of a plain list
+# finds. The order is Rust's (total_cmp, then the usize index), so an index at or past 2^63 pops after every smaller
+# one.
+fn heap_pop_order() {
+    test_group("spiking: the heap pops the first event, whatever its index");
+    var owner = msk_freelist_alloc();
+    var slot: i64[3];
+    slot[0] = 0;
+    slot[1] = 0;
+    slot[2] = 0;
+    var la: i64[64];
+    var li: i64[64];
+    var n = 0;
+    var seed = 0x9E3779B97F4A7C15;
+    var bad = 0;
+    var pops = 0;
+    var step = 0;
+    while (step < 8000) {
+        seed = seed ^ (seed << 13);
+        seed = seed ^ (seed >> 7);
+        seed = seed ^ (seed << 17);
+        var up = (seed & 1) == 0;
+        if (step >= 7000) { up = 0; }
+        if ((up == 1 || n == 0) && n < 60 && step < 7000) {
+            var a = (seed >> 8) & 7;
+            var i = ((seed >> 16) & 0xFFFF) % 6;
+            if (_msk_sh_push(owner, &slot, _heap_arrivals[a], _heap_indices[i]) != 0) { bad = bad + 1; }
+            la[n] = a;
+            li[n] = i;
+            n = n + 1;
+        } elif (n > 0) {
+            var f = 0;
+            var k = 1;
+            while (k < n) {
+                if (_heap_before(la[k], li[k], la[f], li[f]) == 1) { f = k; }
+                k = k + 1;
+            }
+            var out: i64[2];
+            _msk_sh_pop(&slot, &out);
+            if (out[0] != _heap_arrivals[la[f]] || out[1] != _heap_indices[li[f]]) { bad = bad + 1; }
+            n = n - 1;
+            la[f] = la[n];
+            li[f] = li[n];
+            pops = pops + 1;
+        }
+        if (slot[1] != n) { bad = bad + 1; }
+        step = step + 1;
+    }
+    assert_eq(n, 0, "every event popped");
+    assert_eq(pops > 3000, 1, "thousands of pops");
+    assert_eq(bad, 0, "each the first of the events held");
+    _msk_buf_free(owner, &slot);
+    return 0;
+}
+
 # Runs the spiking suite; returns the number of failed assertions.
 fn main() {
     alloc_init();
@@ -1400,6 +1468,7 @@ fn main() {
     network_refused_growth();
     network_events();
     network_aliasing_and_emptied();
+    heap_pop_order();
     return assert_summary();
 }
 
